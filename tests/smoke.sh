@@ -4523,7 +4523,7 @@ lvfresh() { rm -f "$wl" "$WK"; : >"$WK"; }
 # header) cites must be a REAL seam — the header once cited a phantom MULTIPI_TOOL_MS
 # that operators and tests key off.
 expect "watch script: every MULTIPI_* token cited is a real seam (no phantom names)" \
-  "$(printf '%s\n' MULTIPI_APPROVE_NOW_MS MULTIPI_INTERRUPT_TTY MULTIPI_STATUS_STALE_MS MULTIPI_WATCH_BLOCKED_MS MULTIPI_WATCH_NOW_MS MULTIPI_WATCH_TOOL_MS | sort -u)" \
+  "$(printf '%s\n' MULTIPI_APPROVE_NOW_MS MULTIPI_INTERRUPT_TTY MULTIPI_STATUS_STALE_MS MULTIPI_WATCH_BLOCKED_MS MULTIPI_WATCH_NOW_MS MULTIPI_WATCH_TOOL_MS MULTIPI_WATCH_UPGRADE_CAP_MS MULTIPI_WATCH_UPGRADE_STEP_MS | sort -u)" \
   "$(grep -oE 'MULTIPI_[A-Z0-9_]+' "$plugin/scripts/multipi-watch.sh" | sort -u)"
 lvfresh
 mkstate idle 1000 0 0
@@ -4785,6 +4785,161 @@ while [ "$_i" -lt 25 ] && kill -0 "$WD_PID" 2>/dev/null; do sleep 0.2; _i=$((_i 
 kill -9 "$WD_PID" 2>/dev/null || true
 wait "$WD_PID" 2>/dev/null || true
 [ -f "$lvstate/watch.pid" ] && fail "the daemon left its pidfile behind" || pass "watch daemon: the pidfile is released on exit"
+pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true   # no stragglers may leak past this section
+# (d2) watch --daemon: the pidfile is VERSION-STAMPED (ticket #149). The incident: a
+# resident daemon predates the script that would replace it — bash parses the script once
+# at startup, and a liveness-only pidfile can never notice. The pidfile becomes one line
+# "<pid>\t<16-hex>" (16 hex = first 16 of the sha256 of the "<sha256>:<path>" lines of the
+# scripts the daemon runs). A live resident the launcher cannot verify — a legacy
+# numeric-only line (stamp UNKNOWN) or a different stamp — is UPGRADE-replaced: TERM, a
+# bounded wait for release, acquire. A same-stamp resident still wins (exit 0, no kill,
+# no re-stamp); a dead pid (either form) is swept cleanly with no upgrade; a cap timeout
+# keeps the single-instance invariant (rc 4, pidfile untouched, no second daemon).
+pid_dead() { ! kill -0 "$1" 2>/dev/null; }
+pidfile_stamped() { # 0 iff FILE is exactly one line "<digits>\t<16-hex>"
+  local f=$1 line pid rest
+  [ -f "$f" ] || return 1
+  line=$(cat "$f" 2>/dev/null) || return 1
+  case "$line" in *$'\n'*) return 1 ;; esac
+  pid=${line%%$'\t'*}; rest=${line#*$'\t'}
+  [ "$rest" != "$line" ] || return 1
+  case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+  [ ${#rest} -eq 16 ] || return 1
+  case "$rest" in *[!0-9a-f]*) return 1 ;; esac
+  return 0
+}
+lvdaemon_teardown() { # lvdaemon_teardown JOB — bounded TERM + KILL backstop, no straggler
+  kill "$1" 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 25 ] && kill -0 "$1" 2>/dev/null; do sleep 0.2; _i=$((_i + 1)); done
+  kill -9 "$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+}
+# (d2.1) legacy numeric pidfile + a LIVE stand-in resident → the current code must replace
+# it: the old pid dies, the pidfile is re-stamped with the new daemon's OWN pid, exactly
+# one loop runs, and the log carries UPGRADE (never UPGRADE-TIMEOUT) naming the old pid.
+lvfresh
+mkstate idle 1000 0 0
+sleep 300 & WUP_LEGACY=$!
+kill -0 "$WUP_LEGACY" 2>/dev/null || fail "watch daemon upgrade: the stand-in 'old daemon' never started"
+printf '%s\n' "$WUP_LEGACY" >"$lvstate/watch.pid"
+env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=4000 \
+  bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD3_PID=$!
+wait_for 5000 pid_dead "$WUP_LEGACY" \
+  || fail "watch daemon upgrade (legacy line): the old resident survived the replacement"
+# Backstop: if the implementation never killed the resident, this test must stay finite
+# (a bare `wait` on the 300 s sleep would hang the suite with a red pin).
+pid_dead "$WUP_LEGACY" 2>/dev/null || kill -9 "$WUP_LEGACY" 2>/dev/null || true
+wait "$WUP_LEGACY" 2>/dev/null || true
+settle_one_loop \
+  && pass "watch daemon upgrade (legacy line): exactly ONE loop runs after the replacement (no doubling)" \
+  || fail "watch daemon upgrade (legacy line): exactly ONE loop runs (settled count=$(daemon_loop_count))"
+wait_for 5000 pidfile_stamped "$lvstate/watch.pid" \
+  || fail "watch daemon upgrade (legacy line): the pidfile is not stamped '<pid>\t<16-hex>' after replacement (got: $(cat "$lvstate/watch.pid" 2>/dev/null))"
+expect "watch daemon upgrade (legacy line): the stamped pid is the NEW daemon's own pid" \
+  "$WD3_PID" "${$(cat "$lvstate/watch.pid")%%$'\t'*}"
+expect "watch daemon upgrade (legacy line): the log records UPGRADE naming the old pid and the new hash" \
+  "1" "$(grep -cF "UPGRADE old=$WUP_LEGACY new-hash=" "$wl" 2>/dev/null)"
+expect "watch daemon upgrade (legacy line): no UPGRADE-TIMEOUT on the replacement path" \
+  "0" "$(grep -cF 'UPGRADE-TIMEOUT' "$wl" 2>/dev/null)"
+lvdaemon_teardown "$WD3_PID"
+[ -f "$lvstate/watch.pid" ] && fail "watch daemon upgrade (legacy line): the pidfile leaked on teardown" \
+  || pass "watch daemon upgrade (legacy line): the pidfile is released on exit"
+# (d2.2) stamped pidfile, live pid, SAME hash → already running: exit 0, no kill, no
+# re-stamp, no UPGRADE line.
+lvfresh
+mkstate idle 1000 0 0
+env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD4_PID=$!
+wait_for 5000 pidfile_stamped "$lvstate/watch.pid" \
+  || fail "watch daemon same-stamp: the first launch never wrote a stamped pidfile"
+wd4_line=$(cat "$lvstate/watch.pid")
+dl_same=$(env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 2>&1); dl_same_rc=$?
+expect "watch daemon same-stamp: the second launch exits 0" "0" "$dl_same_rc"
+echo "$dl_same" | grep -qF "already running" \
+  && pass "watch daemon same-stamp: the second launch says so" || fail "second-launch text: $dl_same"
+kill -0 "$WD4_PID" 2>/dev/null \
+  && pass "watch daemon same-stamp: the resident was NOT killed" \
+  || fail "watch daemon same-stamp: the same-stamp resident was killed"
+expect "watch daemon same-stamp: the pidfile is byte-identical (no re-stamp)" "$wd4_line" "$(cat "$lvstate/watch.pid")"
+expect "watch daemon same-stamp: no UPGRADE log line" "0" "$(grep -cF 'UPGRADE' "$wl" 2>/dev/null)"
+lvdaemon_teardown "$WD4_PID"
+# (d2.3) stamped pidfile, live pid, DIFFERENT hash → the replacement path (same
+# assertions as d2.1).
+lvfresh
+mkstate idle 1000 0 0
+sleep 300 & WUP_FOREIGN=$!
+kill -0 "$WUP_FOREIGN" 2>/dev/null || fail "watch daemon upgrade: the stand-in 'old daemon' never started"
+printf '%s\t%s\n' "$WUP_FOREIGN" "0123456789abcdef" >"$lvstate/watch.pid"
+env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=4000 \
+  bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD5_PID=$!
+wait_for 5000 pid_dead "$WUP_FOREIGN" \
+  || fail "watch daemon upgrade (different stamp): the old resident survived the replacement"
+pid_dead "$WUP_FOREIGN" 2>/dev/null || kill -9 "$WUP_FOREIGN" 2>/dev/null || true
+wait "$WUP_FOREIGN" 2>/dev/null || true
+settle_one_loop \
+  && pass "watch daemon upgrade (different stamp): exactly ONE loop runs after the replacement (no doubling)" \
+  || fail "watch daemon upgrade (different stamp): exactly ONE loop runs (settled count=$(daemon_loop_count))"
+wait_for 5000 pidfile_stamped "$lvstate/watch.pid" \
+  || fail "watch daemon upgrade (different stamp): the pidfile is not stamped after replacement (got: $(cat "$lvstate/watch.pid" 2>/dev/null))"
+expect "watch daemon upgrade (different stamp): the stamped pid is the NEW daemon's own pid" \
+  "$WD5_PID" "${$(cat "$lvstate/watch.pid")%%$'\t'*}"
+expect "watch daemon upgrade (different stamp): the log records UPGRADE naming the old pid and the new hash" \
+  "1" "$(grep -cF "UPGRADE old=$WUP_FOREIGN new-hash=" "$wl" 2>/dev/null)"
+expect "watch daemon upgrade (different stamp): no UPGRADE-TIMEOUT on the replacement path" \
+  "0" "$(grep -cF 'UPGRADE-TIMEOUT' "$wl" 2>/dev/null)"
+lvdaemon_teardown "$WD5_PID"
+# (d2.4) dead pid in the pidfile (either form) → clean acquisition: the new daemon's
+# own pid, stamped — and NO UPGRADE line (a dead pid is swept, not replaced).
+lvfresh
+mkstate idle 1000 0 0
+sleep 0.2 & WUP_DEAD=$!; wait "$WUP_DEAD" 2>/dev/null || true
+printf '%s\n' "$WUP_DEAD" >"$lvstate/watch.pid"
+env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD6_PID=$!
+wait_for 5000 pidfile_stamped "$lvstate/watch.pid" \
+  || fail "watch daemon dead-legacy line: acquisition never stamped the pidfile"
+expect "watch daemon dead-legacy line: the pidfile carries the NEW daemon's own pid" \
+  "$WD6_PID" "${$(cat "$lvstate/watch.pid")%%$'\t'*}"
+expect "watch daemon dead-legacy line: a dead pid is swept, not upgraded (no UPGRADE line)" \
+  "0" "$(grep -cF 'UPGRADE' "$wl" 2>/dev/null)"
+lvdaemon_teardown "$WD6_PID"
+lvfresh
+mkstate idle 1000 0 0
+sleep 0.2 & WUP_DEAD2=$!; wait "$WUP_DEAD2" 2>/dev/null || true
+printf '%s\t%s\n' "$WUP_DEAD2" "ffffffffffffffff" >"$lvstate/watch.pid"
+env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD7_PID=$!
+wait_for 5000 pidfile_stamped "$lvstate/watch.pid" \
+  || fail "watch daemon dead-stamped line: acquisition never stamped the pidfile"
+expect "watch daemon dead-stamped line: the pidfile carries the NEW daemon's own pid" \
+  "$WD7_PID" "${$(cat "$lvstate/watch.pid")%%$'\t'*}"
+expect "watch daemon dead-stamped line: a dead pid is swept, not upgraded (no UPGRADE line)" \
+  "0" "$(grep -cF 'UPGRADE' "$wl" 2>/dev/null)"
+lvdaemon_teardown "$WD7_PID"
+# (d2.5) the old resident IGNORES TERM: the cap must give up — rc 4, UPGRADE and
+# UPGRADE-TIMEOUT logged, the pidfile untouched, no second daemon. Once the stubborn
+# resident is gone, the next launch acquires cleanly.
+lvfresh
+mkstate idle 1000 0 0
+bash -c 'trap "" TERM; while :; do sleep 1; done' & WUP_TERMRESIST=$!
+printf '%s\n' "$WUP_TERMRESIST" >"$lvstate/watch.pid"
+dl_up_timeout=$(env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=800 \
+  bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 2>&1); dl_up_timeout_rc=$?
+expect "watch daemon upgrade timeout: the launch exits rc 4 (never two daemons)" "4" "$dl_up_timeout_rc"
+kill -0 "$WUP_TERMRESIST" 2>/dev/null \
+  && pass "watch daemon upgrade timeout: the TERM-resistant resident is still alive" \
+  || fail "watch daemon upgrade timeout: the TERM-resistant resident died unexpectedly"
+expect "watch daemon upgrade timeout: the pidfile still holds the OLD pid (untouched)" \
+  "$WUP_TERMRESIST" "$(cat "$lvstate/watch.pid")"
+expect "watch daemon upgrade timeout: the log records UPGRADE and UPGRADE-TIMEOUT naming the old pid" \
+  "1" "$(grep -cF "UPGRADE-TIMEOUT old=$WUP_TERMRESIST" "$wl" 2>/dev/null)"
+expect "watch daemon upgrade timeout: no daemon was started" "0" "$(daemon_loop_count)"
+kill -9 "$WUP_TERMRESIST" 2>/dev/null || true
+wait "$WUP_TERMRESIST" 2>/dev/null || true
+env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD8_PID=$!
+wait_for 5000 pidfile_stamped "$lvstate/watch.pid" \
+  || fail "watch daemon post-timeout: the next launch never acquired the freed pidfile"
+expect "watch daemon post-timeout: the freed pidfile is acquired by the next launch" \
+  "$WD8_PID" "${$(cat "$lvstate/watch.pid")%%$'\t'*}"
+lvdaemon_teardown "$WD8_PID"
 pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true   # no stragglers may leak past this section
 # (e) watch --daemon + a malformed clock seam (#80, the #78 review tail): the daemon loop's
 # CHECK-FAILED used to re-invoke lv_now, re-emitting the SAME refusal line a second time onto
