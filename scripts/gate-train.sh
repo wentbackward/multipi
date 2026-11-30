@@ -149,6 +149,10 @@ resolve_decisions() {
   for ((i = 0; i < p; i++)); do printf '%s\n' "${a[$i]}"; done
   local seen drop btmp ctmp d cs cn
   seen=$(mktemp); drop=$(mktemp); btmp=$(mktemp); ctmp=$(mktemp)
+  # Seed the dedup map with the shared head: a tail entry the context ALREADY
+  # carries in the prefix must not be re-appended (dedup against the context,
+  # not only against the tails).
+  { for ((i = 0; i < p; i++)); do printf '%s\n' "${a[i]}"; done } >"$seen"
   { for ((i = 0; i < m; i++)); do printf '%s\n' "${b[i]}"; done } >"$btmp"
   { for ((i = p; i < clen; i++)); do printf '%s\n' "${c[i]}"; done } >"$ctmp"
   # stale/novel as the block above describes; dates parallel the line arrays.
