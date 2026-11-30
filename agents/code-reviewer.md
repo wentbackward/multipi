@@ -40,8 +40,8 @@ self-review: assume nothing it says is true and check the diff against the ticke
   with real impact (wrong behaviour, security, data loss, broken contract).
 - A should-fix does not block: an unlikely or low-impact failure — file:line and the suggestion.
 - Nits have no failure scenario: batch them at the end of your output; they never block.
-- Findings about tests, comments or docs alone go to the polish backlog once; a review of a
-  polish-backlog ticket never creates another backlog ticket.
+- Findings about tests, comments or docs alone park as a comment on the reviewed ticket once —
+  the ticket's own comment thread is the record, and no polish-backlog ticket is ever created.
 - Approve is a claim: it means you checked every criterion and found no must-fix. If you did not check
   something, say so in your output instead of approving silently.
 

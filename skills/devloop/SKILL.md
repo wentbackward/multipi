@@ -162,10 +162,11 @@ the implementer. Never skip it; never merge on the implementer's self-review.
   - `scripts/polish-tail.sh <ticket> <area> <findings-file>` counts the rounds against
     `review.max_followup_depth` (default 2) and makes the deterministic decision:
     - **Below the cap (rc 10)** — re-dispatch the implementer for the should-fixes (marker comment).
-    - **At/over the cap (rc 0) — accept the tail**: the findings are parked verbatim in the single
-      per-area `Polish backlog — <area>` ticket (created on first use, appended thereafter) and the
-      ticket is labelled `dl/approved` and proceeds to the gate. No further implementer round for
-      should-fixes: the tail is accepted, the backlog is where the polish converges.
+    - **At/over the cap (rc 0) — accept the tail**: the findings park verbatim as a comment on
+      the reviewed ticket — the ticket's own comment thread is the record, and no polish-backlog
+      ticket is ever created. The ticket is labelled `dl/approved` and proceeds to the gate. No
+      further implementer round for should-fixes: the tail is accepted, the comment is where
+      the polish converges.
   - Must-fix findings are NEVER subject to the budget: they re-dispatch until APPROVE-clean
     regardless of depth (correctness is not negotiable).
 

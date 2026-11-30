@@ -282,9 +282,10 @@ Guarded roles (the role guard, §4): `implementer`, `code-reviewer`, `verifier`.
 
 **The review loop** is mechanical and bounded: CHANGES REQUIRED → comment the must-fix list
 verbatim → re-dispatch the same implementer → re-review. Must-fix rounds never count toward the
-budget; at/over `review.max_followup_depth` the should-fix tail is ACCEPTED and parked verbatim
-in the per-area `Polish backlog — <area>` ticket (`scripts/polish-tail.sh`), the ticket proceeds
-as `dl/approved`. Terminus: the backlog is where polish converges (see `docs/LEARNINGS.md`).
+budget; at/over `review.max_followup_depth` the should-fix tail is ACCEPTED (`scripts/polish-tail.sh`)
+and parks verbatim as a comment on the reviewed ticket — the ticket's own comment thread is the
+record, and no polish-backlog ticket is ever created — while the ticket proceeds as `dl/approved`.
+Terminus: the comment is where polish converges (see `docs/LEARNINGS.md`).
 
 ## 9. Dark factory: scenario store, stage, guard
 
