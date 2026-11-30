@@ -456,6 +456,329 @@ expect "gate-train stops on a conflict and names the branch" "3 TRAIN rebase con
 
 git checkout -q main
 
+# --- gate-train.sh: codified conflict auto-resolution (ticket #134) ------------
+# The gate's rebase step applies deterministic rules BEFORE escalating, but only when
+# EVERY conflicted file is rule-covered: docs/DECISIONS.md = chronological-union (keep
+# both additions, ordered by date line, the lower train branch breaking ties),
+# tests/smoke.sh = additive-both (an additive hunk on either side survives). Each
+# resolution is logged `auto-resolved: <rule> on <file>` and the train proceeds; a
+# semantic conflict still refuses with the named branch (exit 3, unchanged).
+# The fixture project gains the three files the rules key off; they are inert for the
+# checks (the unit check only greps src.txt).
+mkdir -p docs tests extension/src
+cat >docs/DECISIONS.md <<'EOF'
+# Decisions
+- 2026-01-01 — base entry
+EOF
+cat >tests/smoke.sh <<'EOF'
+# fixture smoke
+section one
+EOF
+printf 'const one = 1;\n' >extension/src/tools.ts
+git add . && git commit -q -m "chore: area files for the conflict-rule pins (Refs #134)" && git push -q origin main
+
+# DECISIONS chronological union: interleaved dates end up sorted by DATE LINE, not by
+# arrival order (branch A's 01-05 lands between branch B's 01-03 and 01-07).
+git checkout -q -B feat/134-dec-a origin/main
+printf -- '- 2026-01-05 — branch A entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: A entry (Refs #134)" && git push -q -u origin feat/134-dec-a
+git checkout -q -B feat/134-dec-b origin/main
+printf -- '- 2026-01-03 — branch B early entry\n- 2026-01-07 — branch B late entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: B entries (Refs #134)" && git push -q -u origin feat/134-dec-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-dec-a feat/134-dec-b 2>&1)
+rc=$?
+echo "$out"
+expect "a DECISIONS collision auto-resolves and the train proceeds" "0" "$rc"
+echo "$out" | grep -qF 'auto-resolved: decisions-chronological-union on docs/DECISIONS.md' &&
+  pass "the DECISIONS auto-resolution is logged with rule and file" ||
+  fail "no auto-resolved line for docs/DECISIONS.md"
+expect "the resolved DECISIONS file is the chronological union" \
+'# Decisions
+- 2026-01-01 — base entry
+- 2026-01-03 — branch B early entry
+- 2026-01-05 — branch A entry
+- 2026-01-07 — branch B late entry' \
+"$(git -C "$gate" show train-feat/134-dec-b:docs/DECISIONS.md)"
+
+# smoke.sh additive-both: each branch appends its own section; both survive,
+# the lower train branch first (file order under the union rule).
+git checkout -q -B feat/134-smk-a origin/main
+echo "section A" >>tests/smoke.sh
+git commit -q -am "test: section A (Refs #134)" && git push -q -u origin feat/134-smk-a
+git checkout -q -B feat/134-smk-b origin/main
+echo "section B" >>tests/smoke.sh
+git commit -q -am "test: section B (Refs #134)" && git push -q -u origin feat/134-smk-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-smk-a feat/134-smk-b 2>&1)
+rc=$?
+echo "$out"
+expect "an additive smoke.sh collision auto-resolves and the train proceeds" "0" "$rc"
+echo "$out" | grep -qF 'auto-resolved: smoke-additive-both on tests/smoke.sh' &&
+  pass "the smoke.sh auto-resolution is logged with rule and file" ||
+  fail "no auto-resolved line for tests/smoke.sh"
+expect "the resolved smoke file keeps BOTH sections, lower branch first" \
+'# fixture smoke
+section one
+section A
+section B' \
+"$(git -C "$gate" show train-feat/134-smk-b:tests/smoke.sh)"
+
+# Duplicate DECISIONS entry (the second branch re-logs what the first landed, plus
+# its own): a genuine three-way tail collision whose only resolution is the rule's
+# dedup — the identical line lands once, each distinct line once, the train green.
+git checkout -q -B feat/134-dup-a origin/main
+printf -- '- 2026-01-09 — shared entry\n- 2026-01-10 — A distinct entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: shared + A distinct entry (Refs #134)" && git push -q -u origin feat/134-dup-a
+git checkout -q -B feat/134-dup-b origin/main
+printf -- '- 2026-01-09 — shared entry\n- 2026-01-11 — B distinct entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: shared + B distinct entry (Refs #134)" && git push -q -u origin feat/134-dup-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-dup-a feat/134-dup-b 2>&1)
+rc=$?
+echo "$out"
+expect "a duplicate-plus-distinct DECISIONS collision auto-resolves and the train proceeds" "0" "$rc"
+echo "$out" | grep -qF 'auto-resolved: decisions-chronological-union on docs/DECISIONS.md' &&
+  pass "the dedup collision is logged with rule and file" ||
+  fail "no auto-resolved line for the duplicate-plus-distinct replay"
+expect "the shared entry lands once, the distinct entries keep their order" \
+'# Decisions
+- 2026-01-01 — base entry
+- 2026-01-09 — shared entry
+- 2026-01-10 — A distinct entry
+- 2026-01-11 — B distinct entry' \
+"$(git -C "$gate" show train-feat/134-dup-b:docs/DECISIONS.md)"
+expect "both branches still ride the green train record" "2" \
+"$(wc -l <"$work/home/project/train-green.txt" | tr -d ' ')"
+
+# Add/add conflict shape (both branches CREATE docs/DECISIONS.md — the shared base
+# stage does not exist): the rule still applies (an empty base IS the add/add base)
+# and the gate output must not leak a `git cat-file` fatal for the missing stage-1 blob.
+git checkout -q main
+git rm -q docs/DECISIONS.md
+git commit -q -m "chore: drop the decisions fixture for the add/add pin (Refs #134)"
+git push -q origin main
+git checkout -q -B feat/134-add-a origin/main
+mkdir -p docs
+printf '# Decisions\n- 2026-01-15 — A only entry\n- 2026-01-16 — shared add/add entry\n' >docs/DECISIONS.md
+git add docs/DECISIONS.md && git commit -q -m "docs: create decisions A (Refs #134)" && git push -q -u origin feat/134-add-a
+git checkout -q -B feat/134-add-b origin/main
+mkdir -p docs
+printf '# Decisions\n- 2026-01-16 — shared add/add entry\n- 2026-01-17 — B only entry\n' >docs/DECISIONS.md
+git add docs/DECISIONS.md && git commit -q -m "docs: create decisions B (Refs #134)" && git push -q -u origin feat/134-add-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-add-a feat/134-add-b 2>&1)
+rc=$?
+echo "$out"
+expect "an add/add DECISIONS collision auto-resolves (missing base stage) and the train proceeds" "0" "$rc"
+echo "$out" | grep -qF 'auto-resolved: decisions-chronological-union on docs/DECISIONS.md' &&
+  pass "the add/add resolution is logged with rule and file" ||
+  fail "no auto-resolved line for the add/add replay"
+expect "the add/add union keeps both branches' entries, the shared one once" \
+'# Decisions
+- 2026-01-15 — A only entry
+- 2026-01-16 — shared add/add entry
+- 2026-01-17 — B only entry' \
+"$(git -C "$gate" show train-feat/134-add-b:docs/DECISIONS.md)"
+echo "$out" | grep -q '^fatal:' &&
+  fail "the add/add resolution leaked a cat-file fatal into the gate output" ||
+  pass "the add/add resolution leaks no fatal into the gate output"
+# Restore the fixture (byte-identical tree) so the later pins branch from the same tree.
+# Explicit add: the file is UNTRACKED after the drop commit, so -am would not stage it.
+git checkout -q main
+mkdir -p docs
+printf '# Decisions\n- 2026-01-01 — base entry\n' >docs/DECISIONS.md
+git add docs/DECISIONS.md
+git commit -q -m "chore: restore the decisions fixture (Refs #134)"
+git push -q origin main
+
+# Modify-vs-append (ticket #145 folded into #134): the lower branch appends a dated
+# entry; the upper branch appends the SAME entry, and a fix commit amends that very
+# line. Replaying the fix must keep the amended line and drop the stale original —
+# never a stale duplicate beside its own fix.
+git checkout -q -B feat/134-mva-a origin/main
+printf -- '- 2026-01-11 — branch A entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: A entry (Refs #134)" && git push -q -u origin feat/134-mva-a
+git checkout -q -B feat/134-mva-b origin/main
+printf -- '- 2026-01-12 — branch B entry\n' >>docs/DECISIONS.md
+git add docs/DECISIONS.md && git commit -q -m "docs: B entry (Refs #134)"
+# The fix commit MODIFIES (not appends) the line its predecessor appended.
+{
+  head -n -1 docs/DECISIONS.md
+  printf -- '- 2026-01-12 — branch B entry (amended)\n'
+} >docs/DECISIONS.md.new && mv docs/DECISIONS.md.new docs/DECISIONS.md
+git commit -q -am "docs: B entry fix (Refs #134)" && git push -q -u origin feat/134-mva-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-mva-a feat/134-mva-b 2>&1)
+rc=$?
+echo "$out"
+expect "a modify-vs-append DECISIONS collision auto-resolves and the train proceeds" "0" "$rc"
+expect "the amended line survives and the stale duplicate is dropped" \
+'# Decisions
+- 2026-01-01 — base entry
+- 2026-01-11 — branch A entry
+- 2026-01-12 — branch B entry (amended)' \
+"$(git -C "$gate" show train-feat/134-mva-b:docs/DECISIONS.md)"
+echo "$out" | grep -qF 'auto-resolved: decisions-chronological-union on docs/DECISIONS.md' &&
+  pass "the modify-vs-append resolution is logged with rule and file" ||
+  fail "no auto-resolved line for the modify-vs-append replay"
+grep -qF '— branch B entry (amended)' \
+  "$work/home/project/logs/rebase-auto-feat%2F134-mva-b-docs%2FDECISIONS%2Emd.txt" &&
+  pass "the keep-beside-logs artifact carries the amended line" ||
+  fail "the auto-resolution artifact lacks the amended line"
+
+# Semantic collision (the ticket's tools.ts case): still refuses, branch named,
+# exit 3 — the refusal contract is untouched.
+git checkout -q -B feat/134-sem-a origin/main
+printf 'const one = 10;\n' >extension/src/tools.ts
+git commit -q -am "feat: ten (Refs #134)" && git push -q -u origin feat/134-sem-a
+git checkout -q -B feat/134-sem-b origin/main
+printf 'const one = 20;\n' >extension/src/tools.ts
+git commit -q -am "feat: twenty (Refs #134)" && git push -q -u origin feat/134-sem-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-sem-a feat/134-sem-b 2>&1)
+rc=$?
+echo "$out"
+expect "a semantic tools.ts collision still refuses and names the branch" \
+  "3 TRAIN rebase conflict at feat/134-sem-b" "$rc $(echo "$out" | tail -1)"
+echo "$out" | grep -q "auto-resolved" &&
+  fail "a refused train logged an auto-resolution" ||
+  pass "a refused train logs no auto-resolution"
+
+# Mixed conflict (one covered file + one uncovered): the rules need FULL coverage —
+# a rule-covered file never resolves when a sibling file has no rule.
+git checkout -q -B feat/134-mix-a origin/main
+echo "section M-A" >>tests/smoke.sh
+printf 'const one = 11;\n' >extension/src/tools.ts
+git commit -q -am "feat: mix A (Refs #134)" && git push -q -u origin feat/134-mix-a
+git checkout -q -B feat/134-mix-b origin/main
+echo "section M-B" >>tests/smoke.sh
+printf 'const one = 12;\n' >extension/src/tools.ts
+git commit -q -am "feat: mix B (Refs #134)" && git push -q -u origin feat/134-mix-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-mix-a feat/134-mix-b 2>&1)
+rc=$?
+echo "$out"
+expect "a mixed covered+uncovered conflict refuses (full coverage required)" \
+  "3 TRAIN rebase conflict at feat/134-mix-b" "$rc $(echo "$out" | tail -1)"
+echo "$out" | grep -q "auto-resolved" &&
+  fail "a partially covered refusal logged an auto-resolution" ||
+  pass "a partially covered refusal logs no auto-resolution"
+
+# Shared-context dedup (review round 2, must-fix 1): an entry the SHARED CONTEXT
+# already carries in the head is not re-appended — the dedup map is seeded from
+# the shared head. The re-logged line must land ONCE; without the seed this pin
+# is red (the re-logged head line prints beside its head copy).
+git checkout -q -B feat/134-dctx-a origin/main
+printf -- '- 2026-01-02 — A dedup entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: A dedup entry (Refs #134)" && git push -q -u origin feat/134-dctx-a
+git checkout -q -B feat/134-dctx-b origin/main
+printf -- '- 2026-01-01 — base entry\n- 2026-01-04 — B dedup entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: re-log base + B dedup entry (Refs #134)" && git push -q -u origin feat/134-dctx-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-dctx-a feat/134-dctx-b 2>&1)
+rc=$?
+echo "$out"
+expect "a re-logged shared-context entry auto-resolves and the train proceeds" "0" "$rc"
+echo "$out" | grep -qF 'auto-resolved: decisions-chronological-union on docs/DECISIONS.md' &&
+  pass "the shared-context dedup is logged with rule and file" ||
+  fail "no auto-resolved line for the shared-context replay"
+expect "the re-logged head entry lands ONCE (dedup against the shared context)" \
+'# Decisions
+- 2026-01-01 — base entry
+- 2026-01-02 — A dedup entry
+- 2026-01-04 — B dedup entry' \
+"$(git -C "$gate" show train-feat/134-dctx-b:docs/DECISIONS.md)"
+
+# Same-date tie (unpinned clause): all date keys equal — the LOWER (earlier-stacked)
+# train branch's entry precedes the upper branch's. Every earlier pin uses distinct
+# dates, so a flip of the rank key would pass them all.
+git checkout -q -B feat/134-tie-a origin/main
+printf -- '- 2026-03-01 — A tie entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: A tie entry (Refs #134)" && git push -q -u origin feat/134-tie-a
+git checkout -q -B feat/134-tie-b origin/main
+printf -- '- 2026-03-01 — B tie entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: B tie entry (Refs #134)" && git push -q -u origin feat/134-tie-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-tie-a feat/134-tie-b 2>&1)
+rc=$?
+echo "$out"
+expect "a same-date tie auto-resolves and the train proceeds" "0" "$rc"
+expect "a same-date tie keeps the LOWER train branch first" \
+'# Decisions
+- 2026-01-01 — base entry
+- 2026-03-01 — A tie entry
+- 2026-03-01 — B tie entry' \
+"$(git -C "$gate" show train-feat/134-tie-b:docs/DECISIONS.md)"
+
+# Empty-commit skip (unpinned clause): a resolution byte-identical to the current
+# state is SKIPPED, not applied and not refused. The lower branch appends W + Y;
+# the upper appends only Y — a genuine tail collision whose rule resolution equals
+# the context (the duplicate Y dedups, W is untouched), so the replayed commit
+# lands nowhere (the auto-resolved line proves the rule RAN — a clean merge that
+# silently drops the duplicate would print none).
+git checkout -q -B feat/134-skip-a origin/main
+printf -- '- 2026-02-02 — W entry\n- 2026-02-03 — Y entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: W + Y (Refs #134)" && git push -q -u origin feat/134-skip-a
+git checkout -q -B feat/134-skip-b origin/main
+printf -- '- 2026-02-03 — Y entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: Y duplicate (Refs #134)" && git push -q -u origin feat/134-skip-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-skip-a feat/134-skip-b 2>&1)
+rc=$?
+echo "$out"
+expect "a current-state-reproducing resolution auto-resolves and the train proceeds" "0" "$rc"
+echo "$out" | grep -qF 'auto-resolved: decisions-chronological-union on docs/DECISIONS.md' &&
+  pass "the empty-commit-skip replay logged its auto-resolution (the rule ran)" ||
+  fail "the empty-commit-skip replay logged no auto-resolution"
+expect "the skipped replay leaves the file with W and Y once each" \
+'# Decisions
+- 2026-01-01 — base entry
+- 2026-02-02 — W entry
+- 2026-02-03 — Y entry' \
+"$(git -C "$gate" show train-feat/134-skip-b:docs/DECISIONS.md)"
+expect "the skipped commit leaves the lower branch's single commit on the train" "1" \
+"$(git -C "$gate" rev-list --count origin/main..train-feat/134-skip-b)"
+
+# Deletion shapes on a rule-covered file (review round 2, must-fix 2): a missing
+# STAGE 2 or STAGE 3 is a deletion (delete/modify, modify/delete) — the rule never
+# swallows one. Both flavours refuse exactly as an uncovered file: exit 3, branch
+# named, no auto-resolution. Only a missing STAGE 1 (add/add) resolves against the
+# empty side.
+git checkout -q -B feat/134-delmod-a origin/main
+git rm -q docs/DECISIONS.md
+git commit -q -m "chore: drop decisions (Refs #134)" && git push -q -u origin feat/134-delmod-a
+git checkout -q -B feat/134-delmod-b origin/main
+printf -- '- 2026-01-05 — B modify entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: B modify entry (Refs #134)" && git push -q -u origin feat/134-delmod-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-delmod-a feat/134-delmod-b 2>&1)
+rc=$?
+echo "$out"
+expect "a delete/modify collision on a covered file refuses and names the branch" \
+  "3 TRAIN rebase conflict at feat/134-delmod-b" "$rc $(echo "$out" | tail -1)"
+echo "$out" | grep -q "auto-resolved" &&
+  fail "a delete/modify refusal logged an auto-resolution" ||
+  pass "a delete/modify refusal logs no auto-resolution"
+git checkout -q -B feat/134-moddel-a origin/main
+printf -- '- 2026-01-06 — A modify entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: A modify entry (Refs #134)" && git push -q -u origin feat/134-moddel-a
+git checkout -q -B feat/134-moddel-b origin/main
+git rm -q docs/DECISIONS.md
+git commit -q -m "chore: drop decisions (Refs #134)" && git push -q -u origin feat/134-moddel-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-moddel-a feat/134-moddel-b 2>&1)
+rc=$?
+echo "$out"
+expect "a modify/delete collision on a covered file refuses and names the branch" \
+  "3 TRAIN rebase conflict at feat/134-moddel-b" "$rc $(echo "$out" | tail -1)"
+echo "$out" | grep -q "auto-resolved" &&
+  fail "a modify/delete refusal logged an auto-resolution" ||
+  pass "a modify/delete refusal logs no auto-resolution"
+
+# The two policy halves of #134, pinned like the other skill doctrine: the
+# rebase-on-approval step (who performs it + the standing instruction) and the
+# area-aware scheduling rule (label vocabulary + serialization of critical areas).
+for sk in "$plugin/skills/devloop/SKILL.md" "$plugin/.pi/skills/devloop/SKILL.md"; do
+  grep -qiF "rebase-on-approval" "$sk" && grep -qiF "standing rebase instruction" "$sk" &&
+    pass "the skill documents rebase-on-approval (${sk#$plugin/})" ||
+    fail "the skill lacks the rebase-on-approval step (${sk#$plugin/})"
+  grep -qiF "area-aware scheduling" "$sk" && grep -qF "dl/area/extension" "$sk" &&
+    grep -qF "dl/area/smoke" "$sk" && grep -qF "dl/area/skills" "$sk" && grep -qiF "serializ" "$sk" &&
+    pass "the skill documents area-aware scheduling (${sk#$plugin/})" ||
+    fail "the skill lacks the area-aware scheduling rule (${sk#$plugin/})"
+done
+
+git checkout -q main
+
 # --- gate-train.sh x policy-shim PATH scrub (ticket #70) ---------------------------
 # Authority separation: the dogfood policy-shims protect the loop's SESSIONS; they must
 # never veto the loop's own verification. A wrapper dir whose git and gh are INTERPRETED
