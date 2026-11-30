@@ -120,6 +120,14 @@ stage_blob() {
   git ls-files -u -- "$1" | awk -v s="$2" '$3 == s { print $2; exit }'
 }
 
+# enc_name — percent-encode the ref/path characters a filename needs escaped ('%'
+# first, then '/' and '.'): injective — '%' never occurs in a valid git refname,
+# so branches like feat/a/b and feat/a.b no longer collapse onto the same
+# keep-beside-logs artifact (the old tr collapsed both to '_').
+enc_name() {
+  printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/\//%2F/g' -e 's/\./%2E/g'
+}
+
 # resolve_decisions BASE-TMP OURS-TMP THEIRS-TMP — the chronological union described
 # above, with the modify-vs-append extension (ticket #145 folded into #134). Shared
 # head lines print verbatim; then every entry of either tail sorted by date, branch
@@ -245,7 +253,7 @@ stack_branch() {
       covered+=("$file|$rule|$sb|$so|$st")
     done <<<"$unmerged"
     [ -z "$unresolved" ] || break
-    d=$logs/rebase-auto-$(printf '%s' "$branch" | tr '/' '_').d
+    d=$logs/rebase-auto-$(enc_name "$branch").d
     mkdir -p "$d"
     for entry in "${covered[@]}"; do
       IFS='|' read -r file rule sb so st <<<"$entry"
@@ -261,7 +269,7 @@ stack_branch() {
       esac
       cp -f "$d/resolved" "$file"
       git add -- "$file"
-      cp -f "$d/resolved" "$logs/rebase-auto-$(printf '%s' "$branch" | tr '/' '_')-$(printf '%s' "$file" | tr '/.' '__').txt"
+      cp -f "$d/resolved" "$logs/rebase-auto-$(enc_name "$branch")-$(enc_name "$file").txt"
       printf 'auto-resolved: %s on %s\n' "$rule" "$file"
     done
     rm -rf "$d"
