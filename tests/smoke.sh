@@ -658,6 +658,112 @@ echo "$out" | grep -q "auto-resolved" &&
   fail "a partially covered refusal logged an auto-resolution" ||
   pass "a partially covered refusal logs no auto-resolution"
 
+# Shared-context dedup (review round 2, must-fix 1): an entry the SHARED CONTEXT
+# already carries in the head is not re-appended — the dedup map is seeded from
+# the shared head. The re-logged line must land ONCE; without the seed this pin
+# is red (the re-logged head line prints beside its head copy).
+git checkout -q -B feat/134-dctx-a origin/main
+printf -- '- 2026-01-02 — A dedup entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: A dedup entry (Refs #134)" && git push -q -u origin feat/134-dctx-a
+git checkout -q -B feat/134-dctx-b origin/main
+printf -- '- 2026-01-01 — base entry\n- 2026-01-04 — B dedup entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: re-log base + B dedup entry (Refs #134)" && git push -q -u origin feat/134-dctx-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-dctx-a feat/134-dctx-b 2>&1)
+rc=$?
+echo "$out"
+expect "a re-logged shared-context entry auto-resolves and the train proceeds" "0" "$rc"
+echo "$out" | grep -qF 'auto-resolved: decisions-chronological-union on docs/DECISIONS.md' &&
+  pass "the shared-context dedup is logged with rule and file" ||
+  fail "no auto-resolved line for the shared-context replay"
+expect "the re-logged head entry lands ONCE (dedup against the shared context)" \
+'# Decisions
+- 2026-01-01 — base entry
+- 2026-01-02 — A dedup entry
+- 2026-01-04 — B dedup entry' \
+"$(git -C "$gate" show train-feat/134-dctx-b:docs/DECISIONS.md)"
+
+# Same-date tie (unpinned clause): all date keys equal — the LOWER (earlier-stacked)
+# train branch's entry precedes the upper branch's. Every earlier pin uses distinct
+# dates, so a flip of the rank key would pass them all.
+git checkout -q -B feat/134-tie-a origin/main
+printf -- '- 2026-03-01 — A tie entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: A tie entry (Refs #134)" && git push -q -u origin feat/134-tie-a
+git checkout -q -B feat/134-tie-b origin/main
+printf -- '- 2026-03-01 — B tie entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: B tie entry (Refs #134)" && git push -q -u origin feat/134-tie-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-tie-a feat/134-tie-b 2>&1)
+rc=$?
+echo "$out"
+expect "a same-date tie auto-resolves and the train proceeds" "0" "$rc"
+expect "a same-date tie keeps the LOWER train branch first" \
+'# Decisions
+- 2026-01-01 — base entry
+- 2026-03-01 — A tie entry
+- 2026-03-01 — B tie entry' \
+"$(git -C "$gate" show train-feat/134-tie-b:docs/DECISIONS.md)"
+
+# Empty-commit skip (unpinned clause): a resolution byte-identical to the current
+# state is SKIPPED, not applied and not refused. The lower branch appends W + Y;
+# the upper appends only Y — a genuine tail collision whose rule resolution equals
+# the context (the duplicate Y dedups, W is untouched), so the replayed commit
+# lands nowhere (the auto-resolved line proves the rule RAN — a clean merge that
+# silently drops the duplicate would print none).
+git checkout -q -B feat/134-skip-a origin/main
+printf -- '- 2026-02-02 — W entry\n- 2026-02-03 — Y entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: W + Y (Refs #134)" && git push -q -u origin feat/134-skip-a
+git checkout -q -B feat/134-skip-b origin/main
+printf -- '- 2026-02-03 — Y entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: Y duplicate (Refs #134)" && git push -q -u origin feat/134-skip-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-skip-a feat/134-skip-b 2>&1)
+rc=$?
+echo "$out"
+expect "a current-state-reproducing resolution auto-resolves and the train proceeds" "0" "$rc"
+echo "$out" | grep -qF 'auto-resolved: decisions-chronological-union on docs/DECISIONS.md' &&
+  pass "the empty-commit-skip replay logged its auto-resolution (the rule ran)" ||
+  fail "the empty-commit-skip replay logged no auto-resolution"
+expect "the skipped replay leaves the file with W and Y once each" \
+'# Decisions
+- 2026-01-01 — base entry
+- 2026-02-02 — W entry
+- 2026-02-03 — Y entry' \
+"$(git -C "$gate" show train-feat/134-skip-b:docs/DECISIONS.md)"
+expect "the skipped commit leaves the lower branch's single commit on the train" "1" \
+"$(git -C "$gate" rev-list --count origin/main..train-feat/134-skip-b)"
+
+# Deletion shapes on a rule-covered file (review round 2, must-fix 2): a missing
+# STAGE 2 or STAGE 3 is a deletion (delete/modify, modify/delete) — the rule never
+# swallows one. Both flavours refuse exactly as an uncovered file: exit 3, branch
+# named, no auto-resolution. Only a missing STAGE 1 (add/add) resolves against the
+# empty side.
+git checkout -q -B feat/134-delmod-a origin/main
+git rm -q docs/DECISIONS.md
+git commit -q -m "chore: drop decisions (Refs #134)" && git push -q -u origin feat/134-delmod-a
+git checkout -q -B feat/134-delmod-b origin/main
+printf -- '- 2026-01-05 — B modify entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: B modify entry (Refs #134)" && git push -q -u origin feat/134-delmod-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-delmod-a feat/134-delmod-b 2>&1)
+rc=$?
+echo "$out"
+expect "a delete/modify collision on a covered file refuses and names the branch" \
+  "3 TRAIN rebase conflict at feat/134-delmod-b" "$rc $(echo "$out" | tail -1)"
+echo "$out" | grep -q "auto-resolved" &&
+  fail "a delete/modify refusal logged an auto-resolution" ||
+  pass "a delete/modify refusal logs no auto-resolution"
+git checkout -q -B feat/134-moddel-a origin/main
+printf -- '- 2026-01-06 — A modify entry\n' >>docs/DECISIONS.md
+git commit -q -am "docs: A modify entry (Refs #134)" && git push -q -u origin feat/134-moddel-a
+git checkout -q -B feat/134-moddel-b origin/main
+git rm -q docs/DECISIONS.md
+git commit -q -m "chore: drop decisions (Refs #134)" && git push -q -u origin feat/134-moddel-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/134-moddel-a feat/134-moddel-b 2>&1)
+rc=$?
+echo "$out"
+expect "a modify/delete collision on a covered file refuses and names the branch" \
+  "3 TRAIN rebase conflict at feat/134-moddel-b" "$rc $(echo "$out" | tail -1)"
+echo "$out" | grep -q "auto-resolved" &&
+  fail "a modify/delete refusal logged an auto-resolution" ||
+  pass "a modify/delete refusal logs no auto-resolution"
+
 # The two policy halves of #134, pinned like the other skill doctrine: the
 # rebase-on-approval step (who performs it + the standing instruction) and the
 # area-aware scheduling rule (label vocabulary + serialization of critical areas).
