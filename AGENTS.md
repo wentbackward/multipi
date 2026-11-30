@@ -215,6 +215,24 @@ is a seam; never introduce undocumented ones.
   `MULTIPI_PROBE_TOOL_NAMES` (colon-separated; empty = unset) is the diagnostic
   seam that what-ifs a name change without shipping it — the doctor's probe and
   the session_start seat both honour it.
+- `MULTIPI_WATCH_UPGRADE_STEP_MS` / `MULTIPI_WATCH_UPGRADE_CAP_MS` — daemon
+  pidfile version-stamp upgrade (ticket #149), NOT child seams: the resident
+  daemon's pidfile is one line `<pid>\t<16-hex>` (first 16 of the sha256 of the
+  `<sha256>:<path>` lines of the scripts the daemon runs) — a second launch of the
+  SAME script sees a live same-stamp resident and exits 0 ("already running", no
+  kill); a launch that cannot verify the resident's code — a legacy numeric-only
+  line (stamp UNKNOWN) or a different stamp — UPGRADE-replaces it: `UPGRADE
+  old=<pid> new-hash=<16hex>` to watch.log, TERM, then a poll for release — every
+  `MULTIPI_WATCH_UPGRADE_STEP_MS` (canonical decimal ms, default 5000; malformed ⇒
+  silent default, the runtime-threshold posture), capped at
+  `MULTIPI_WATCH_UPGRADE_CAP_MS` (default 120000 = 2× the 60 s interval — the old
+  daemon's TERM trap is deferred until its in-flight sleep returns, so the cap
+  must absorb one full interval). Cap exceeded: `UPGRADE-TIMEOUT old=<pid>`
+  logged and the launcher exits rc 4 (the single-instance invariant — never two
+  daemons; the extension's auto-start stays liveness-only, so a launch of a
+  newer script self-replaces the older daemon; manual start once the old one
+  exits). A dead pid (either line form) is swept quietly; a corrupt line is
+  removed (DECISIONS.md 2026-11-30, #149).
 
 **Config keys (`.devloop.json`):** `"factory"` (`"collaborative"` | `"dark"`, default
 `"collaborative"` — a preset that only sets defaults; an explicit option always wins), the
