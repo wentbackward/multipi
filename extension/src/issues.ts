@@ -136,20 +136,25 @@ export const LIFECYCLE_LABELS: readonly string[] = [
 ];
 
 /**
- * Set the ticket's current lifecycle state: remove every OTHER lifecycle label the issue
- * carries, then add `label`. Idempotent — re-setting the carried label is a no-op — and
- * tolerant of absent labels: nothing present means nothing removed, so a first-ever
- * transition never throws. Every lifecycle transition goes through here (the bare
- * addLabel accumulates and would leave a done ticket carrying its whole history).
+ * Set the ticket's current lifecycle state: ADD `label` first, then remove
+ * every OTHER lifecycle label the issue carries. Idempotent — re-setting the
+ * carried label is a no-op — and tolerant of absent labels: nothing present
+ * means nothing removed, so a first-ever transition never throws. Every
+ * lifecycle transition goes through here (the bare addLabel accumulates and
+ * would leave a done ticket carrying its whole history). The add-before-remove
+ * order is deliberate: a partial failure leaves a DETECTABLE accumulation
+ * (the doctor's stale-lifecycle note fires) instead of a zero-label blank that
+ * silently shows no current state. The success-time final state is exactly one
+ * lifecycle label present.
  */
 export function setLifecycleLabel(repo: string, number: number, label: string): void {
+	addLabel(repo, number, label);
 	const present = issueLabels(repo, number);
 	for (const other of LIFECYCLE_LABELS) {
 		if (other !== label && present.includes(other)) {
 			removeLabel(repo, number, other);
 		}
 	}
-	addLabel(repo, number, label);
 }
 
 export function addComment(repo: string, number: number, body: string): void {
