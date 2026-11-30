@@ -39,6 +39,14 @@ export const DEFAULT_MAX_FOLLOWUP_DEPTH = 2;
  * with blocked reachable from any phase. A new label enters here AND in SPEC.md in the same change. */
 export const LOOP_LABELS = ["dl/in-progress", "dl/in-review", "dl/approved", "dl/gated", "dl/merged", "dl/blocked"] as const;
 
+/** The documented label FAMILY heads (the complement to `LOOP_LABELS`, ticket #143).
+ * Family labels CLASSIFY — the affected area of a ticket — and are NOT part of the
+ * lifecycle state machine: the doctor's lifecycle scan (and the label-driven loop
+ * logic) exempts them. The spec-freshness drift sweep accepts a family HEAD token
+ * (`dl/area`) as covered by its head + "/", so every `dl/area/<x>` label is exempt
+ * without being enumerated one by one. Pure data; no behaviour. */
+export const LOOP_LABEL_FAMILIES = ["dl/area/"] as const;
+
 /** Every key of `.devloop.json` the loop ACCEPTS — the single source of truth for the config
  * schema (ticket #110). Dot-path form, nested groups listed before their leaves; `checks[].*`
  * are the element keys of the `checks` array. `cleanup.stale_days` is read shell-side by

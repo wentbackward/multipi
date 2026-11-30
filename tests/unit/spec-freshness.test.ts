@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTools } from "../../extension/src/tools.ts";
 import { REGISTERED_TOOL_NAMES } from "../../extension/src/toolnames.ts";
-import { DEVLOOP_CONFIG_KEYS, LOOP_LABELS } from "../../extension/src/config.ts";
+import { DEVLOOP_CONFIG_KEYS, LOOP_LABELS, LOOP_LABEL_FAMILIES } from "../../extension/src/config.ts";
 
 /**
  * Spec-freshness pins (ticket #110 — the durable part of the living spec): when a
@@ -76,11 +76,22 @@ test("SPEC.md documents every label of the loop state machine", () => {
 });
 
 test("no loop code uses a label outside the documented vocabulary (drift sweep)", () => {
+	// The sweep's accept predicate: a token is documented when it is a LOOP_LABELS
+	// entry OR a family head covered by LOOP_LABEL_FAMILIES (head + "/" in the
+	// family list — the regex below only ever captures the head token dl/area,
+	// so covering the head covers the whole dl/area/<x> family).
+	const isDocumentedLabel = (token: string): boolean =>
+		(LOOP_LABELS as readonly string[]).includes(token) || (LOOP_LABEL_FAMILIES as readonly string[]).includes(token + "/");
+	// The predicate must discriminate — a tolerance looser than this defeats the pin.
+	assert.ok(isDocumentedLabel("dl/area"), "family head dl/area is covered by the family head dl/area/");
+	assert.ok(isDocumentedLabel("dl/merged"), "a LOOP_LABELS entry is accepted");
+	assert.ok(!isDocumentedLabel("dl/bogus"), "an undocumented label token stays red");
+	assert.ok(!isDocumentedLabel("dl"), "a bare head prefix stays red");
 	const files = [...walk(path.join(ROOT, "extension", "src"), [".ts"]), ...walk(path.join(ROOT, "scripts"), [".sh"])];
 	const found = new Set<string>();
 	for (const f of files) for (const m of readFileSync(f, "utf8").matchAll(/\bdl\/([a-z][a-z-]*)/g)) found.add(`dl/${m[1]}`);
-	const unknown = [...found].filter((l) => !(LOOP_LABELS as readonly string[]).includes(l)).sort();
-	assert.deepEqual(unknown, [], `code uses labels outside the documented vocabulary (document them in SPEC.md + LOOP_LABELS): ${unknown.join(", ")}`);
+	const unknown = [...found].filter((l) => !isDocumentedLabel(l)).sort();
+	assert.deepEqual(unknown, [], `code uses labels outside the documented vocabulary (document them in SPEC.md + LOOP_LABELS/LOOP_LABEL_FAMILIES): ${unknown.join(", ")}`);
 });
 
 // --- exit-code contracts: SPEC.md ↔ the pinned tables --------------------------
