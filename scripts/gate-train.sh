@@ -99,8 +99,10 @@ upstream_of() {
 #     (`git merge-file --union` keeps both, in file order, lower branch first).
 # Each resolution is logged `auto-resolved: <rule> on <file>` (the gate output) and
 # the resolved file is kept beside the gate logs. An uncovered file, or one with no
-# stage blob at all, refuses exactly as before; a missing single stage (add/add: no
-# base, delete/modify: no ours/theirs) resolves against an empty side.
+# stage blob at all, refuses exactly as before. Only a missing BASE stage (add/add)
+# resolves against an empty side; a missing ours/theirs stage is a deletion
+# (delete/modify, modify/delete) and refuses exactly like an uncovered file — a
+# codified rule never swallows a deletion.
 
 RULE_DECISIONS="decisions-chronological-union"
 RULE_SMOKE="smoke-additive-both"
@@ -233,7 +235,10 @@ stack_branch() {
       [ -n "$file" ] || continue
       rule=$(conflict_rule "$file")
       sb=$(stage_blob "$file" 1); so=$(stage_blob "$file" 2); st=$(stage_blob "$file" 3)
-      if [ -z "$rule" ] || [ -z "$sb$so$st" ]; then
+      # A missing STAGE 2 or STAGE 3 is a deletion shape (delete/modify,
+      # modify/delete): refuse exactly like an uncovered file. Only a missing
+      # STAGE 1 (add/add) proceeds — resolved against the empty base side.
+      if [ -z "$rule" ] || [ -z "$so" ] || [ -z "$st" ]; then
         unresolved=$file
         break
       fi
@@ -244,12 +249,12 @@ stack_branch() {
     mkdir -p "$d"
     for entry in "${covered[@]}"; do
       IFS='|' read -r file rule sb so st <<<"$entry"
-      # A missing stage blob (add/add: no base; delete/modify: no ours/theirs) is an
-      # EMPTY side — resolve against it; a bare cat-file would print a fatal into the
-      # gate output.
+      # Only the BASE stage can be missing here (add/add): that side is EMPTY —
+      # resolve against it (the guard keeps a cat-file fatal out of the gate
+      # output). Missing ours/theirs was already refused above.
       [ -n "$sb" ] && git cat-file blob "$sb" >"$d/base" || : >"$d/base"
-      [ -n "$so" ] && git cat-file blob "$so" >"$d/ours" || : >"$d/ours"
-      [ -n "$st" ] && git cat-file blob "$st" >"$d/theirs" || : >"$d/theirs"
+      git cat-file blob "$so" >"$d/ours"
+      git cat-file blob "$st" >"$d/theirs"
       case "$rule" in
         "$RULE_DECISIONS") resolve_decisions "$d/base" "$d/ours" "$d/theirs" >"$d/resolved" ;;
         "$RULE_SMOKE") git merge-file -p --union "$d/ours" "$d/base" "$d/theirs" >"$d/resolved" ;;
