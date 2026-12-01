@@ -166,11 +166,13 @@ When the set of `dl/approved` branches stabilises (nothing new expected this pas
 3. Red: nothing merges. Read the tail, identify the owning ticket(s), dispatch the implementer(s) to
    fix, and re-gate the whole train when they are back.
 4. Conflict at branch X: the gate's rebase step first applies the codified conflict rules — when
-   EVERY conflicted file is rule-covered (docs/DECISIONS.md chronological-union, tests/smoke.sh
-   additive-both) the conflict is resolved in place, logged `auto-resolved: <rule> on <file>` in
-   the gate output, and the train proceeds. Anything semantic still refuses (exit 3,
-   `TRAIN rebase conflict at X`): gate the rest without X; send X's implementer the standing
-   rebase instruction (§4, on the lower branches); re-gate.
+   EVERY conflicted file is rule-covered AND its divergence is tail-class (docs/DECISIONS.md
+   chronological-union; a divergence above the file's last dated-entry line is NOT tail-class
+   and refuses, ticket #154; tests/smoke.sh additive-both) the conflict is resolved in place,
+   logged `auto-resolved: <rule> on <file>` in the gate output, and the train proceeds.
+   Anything semantic still refuses (exit 3, `TRAIN rebase conflict at X`): gate the rest
+   without X; send X's implementer the standing rebase instruction (§4, on the lower
+   branches); re-gate.
 
 ## 6. Merge
 
