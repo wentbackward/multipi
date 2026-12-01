@@ -67,6 +67,8 @@
 #   4  bad usage / the sidecar file exists but is unreadable / (--daemon) the
 #      upgrade-replace wait exhausted its cap: a live foreign-stamp resident the new
 #      launcher cannot displace (never two daemons; manual start once the old one exits)
+#      / a refused MULTIPI_WATCH_UPGRADE_STEP_MS=0 (a zero step would spin the
+#      launcher — rejected at startup before the pidfile is touched)
 #   5  nothing to wake: no sidecar, unreadable-adjacent state, or state not active|idle
 #   6  a wake was due but no usable TTY (the kill-and-resume fallback is printed)
 #
@@ -111,7 +113,9 @@
 #                             MULTIPI_APPROVE_NOW_MS) — tests drive wake choice without sleeping
 #   MULTIPI_INTERRUPT_TTY     the injection target override (shared with multipi-interrupt.sh)
 #   MULTIPI_WATCH_UPGRADE_STEP_MS integer ms; the upgrade-replace poll step (default
-#                             5000 = 5 s; malformed ⇒ the default, the runtime-threshold
+#                             5000 = 5 s; 0 is refused at startup — the launcher exits
+#                             rc 4 before touching the pidfile: a zero step would spin
+#                             it; malformed ⇒ the default, the runtime-threshold
 #                             posture)
 #   MULTIPI_WATCH_UPGRADE_CAP_MS  integer ms; the upgrade-replace poll cap (default
 #                             120000 = 2x the 60 s interval — the old daemon's deferred
@@ -657,6 +661,13 @@ upgrade_replace() {
 }
 
 if [ "$daemon" = 1 ]; then
+  # MULTIPI_WATCH_UPGRADE_STEP_MS=0 is refused before ANY side effect (pidfile, TERM,
+  # log): a zero step never advances the cap, so the launcher would spin on
+  # `sleep 0.000` forever. Usage class, exactly like `--interval 0` — rc 4
+  # (ticket #149 review round 1).
+  case "$(int_or "${MULTIPI_WATCH_UPGRADE_STEP_MS:-}" 5000)" in
+    0) echo "multipi-watch: MULTIPI_WATCH_UPGRADE_STEP_MS must be a positive integer ms" >&2; exit 4 ;;
+  esac
   pidfile="$DL_STATE/watch.pid"
   my_stamp=$(watch_stamp)
   if [ -f "$pidfile" ]; then
