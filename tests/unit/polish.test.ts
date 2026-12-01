@@ -3,9 +3,10 @@
 // Acceptance covered here:
 //  (1) the depth counter increments per should-fix round and trips at the configured cap
 //      (pure functions, no tracker);
-//  (2) at the cap, a review's should-fixes land in a per-area backlog ticket (CREATED or
-//      APPENDED) and the original ticket goes dl/approved — gate-ready (engine driven
-//      offline against fake-gh);
+//  (2) at the cap, a review's should-fixes park verbatim AS A COMMENT ON THE REVIEWED
+//      TICKET (the ticket's own comment thread is the record — no backlog ticket is ever
+//      created) and the ticket goes dl/approved — gate-ready (engine driven offline
+//      against fake-gh);
 //  (3) must-fix rounds never count against the cap (correctness is not budgeted);
 //  (5) config validation: a negative/non-integer depth falls back to the default WITH a
 //      warning and never crashes.
@@ -22,7 +23,6 @@ import { createIssue } from "../../extension/src/issues.ts";
 import {
 	countShouldFixRounds,
 	acceptTailDue,
-	polishBacklogTitle,
 	acceptTail,
 	SHOULD_FIX_FOLLOWUP_MARKER,
 } from "../../extension/src/polish.ts";
@@ -83,11 +83,6 @@ test("acceptTailDue: trips exactly AT the configured cap and never under", () =>
 	assert.equal(acceptTailDue(3, 2), true, "over the cap stays at the cap");
 	assert.equal(acceptTailDue(0, 0), true, "a cap of 0 accepts the tail immediately (a valid, explicit choice)");
 	assert.equal(acceptTailDue(1, 1), true);
-});
-
-test("polishBacklogTitle: one stable title per area", () => {
-	assert.equal(polishBacklogTitle("cache"), "Polish backlog — cache");
-	assert.notEqual(polishBacklogTitle("cache"), polishBacklogTitle("auth"));
 });
 
 // ---------------------------------------------------------------------------
@@ -231,7 +226,7 @@ test("createIssue calls gh with --title/--body (the real CLI's contract), not po
 	} finally { fx.cleanup(); }
 });
 
-test("at the cap (default 2), acceptTail CREATES the area backlog, parks the findings and approves the ticket", () => {
+test("at the cap (default 2), acceptTail PARKS THE FINDINGS AS A COMMENT ON THE REVIEWED TICKET and approves it", () => {
 	const fx = tailFx('{"base_branch":"main"}');
 	try {
 		const n = createTicket(fx, "Cache layer");
@@ -241,68 +236,48 @@ test("at the cap (default 2), acceptTail CREATES the area backlog, parks the fin
 		assert.equal(res.action, "accepted");
 		assert.equal(res.rounds, 2);
 		assert.equal(res.cap, 2);
-		assert.equal(res.backlogAction, "created");
-		assert.equal(res.backlogTitle, "Polish backlog — cache");
 
 		const open = openRows(fx, "number,title,labels");
-		const backlog = open.find((i) => i.title === res.backlogTitle);
-		assert.ok(backlog, "the backlog ticket exists and is open");
-		assert.notEqual(backlog!.number, n);
-		assert.equal(res.backlogNumber, backlog!.number);
+		assert.equal(open.length, 1, "no backlog ticket is created — the reviewed ticket's own comment thread is the record");
 		const mine = open.find((i) => i.number === n)!;
 		assert.ok(mine.labels.some((l) => l.name === "dl/approved"), "the original ticket is dl/approved — gate-ready");
 
-		const withBody = openRows(fx, "number,title,body").find((i) => i.number === backlog!.number)!;
-		assert.equal(
-			withBody.body!,
-			`#${n}\n${FINDINGS}`,
-			"the parked entry is byte-stable: source ticket, a newline, the findings — NO wall-clock date (determinism pin, review round 2)",
-		);
-		assert.ok(withBody.body!.includes(`#${n}`), "the parked entry names its source ticket");
-
 		const bodies = commentBodies(fx, n);
+		const entries = bodies.filter((b) => b === `#${n}\n${FINDINGS}`);
+		assert.equal(entries.length, 1, "the parked entry is byte-stable on the ticket: source ticket, a newline, the findings — NO wall-clock date (determinism pin)");
+
 		const verdict = bodies.find((b) => b.startsWith("accept-tail"));
 		assert.ok(verdict, "the verdict is commented on the ticket (audit trail)");
-		assert.ok(verdict!.includes(`#${backlog!.number}`), "the verdict names the backlog ticket it parked into");
+		assert.ok(verdict!.includes("parked as a comment"), "the verdict names the parking target: the reviewed ticket's own comment thread");
 	} finally { fx.cleanup(); }
 });
 
-test("a second tail APPENDS to the same backlog — never a second backlog ticket", () => {
+test("a second tail at the cap: same findings is a NO-OP (the entry stays exactly once); new findings park as a new entry", () => {
 	const fx = tailFx('{"base_branch":"main"}');
 	try {
 		const n = createTicket(fx, "Cache layer");
 		roundComment(fx, n, 1);
 		roundComment(fx, n, 2);
-		const first = acceptTail({ root: fx.repo, repo: "", ticket: n, area: "cache", findings: FINDINGS });
-		assert.equal(first.backlogAction, "created");
+		acceptTail({ root: fx.repo, repo: "", ticket: n, area: "cache", findings: FINDINGS });
 
-		roundComment(fx, n, 3); // over the cap now
-		const second = acceptTail({ root: fx.repo, repo: "", ticket: n, area: "cache", findings: "second-round finding" });
+		roundComment(fx, n, 3); // over the cap now; the same findings arrive again
+		const second = acceptTail({ root: fx.repo, repo: "", ticket: n, area: "cache", findings: FINDINGS });
 		assert.equal(second.action, "accepted");
-		assert.equal(second.backlogAction, "appended");
-		assert.equal(second.backlogNumber, first.backlogNumber, "the SAME backlog ticket");
 
-		assert.equal(openRows(fx).filter((i) => i.title === "Polish backlog — cache").length, 1, "exactly one backlog per area");
-		assert.ok(
-			commentBodies(fx, first.backlogNumber!).some((b) => b.includes("second-round finding")),
-			"the appended findings ride as a comment on the backlog",
-		);
+		let bodies = commentBodies(fx, n);
+		assert.equal(bodies.filter((b) => b === `#${n}\n${FINDINGS}`).length, 1, "the already-parked entry is not posted a second time");
+
+		roundComment(fx, n, 4); // a genuinely NEW tail lands a new entry — findings are never lost
+		acceptTail({ root: fx.repo, repo: "", ticket: n, area: "cache", findings: "second-round finding" });
+		bodies = commentBodies(fx, n);
+		assert.equal(bodies.filter((b) => b === `#${n}\n${FINDINGS}`).length, 1);
+		assert.equal(bodies.filter((b) => b === `#${n}\nsecond-round finding`).length, 1, "new findings park once on the same ticket");
+		assert.equal(bodies.filter((b) => b.startsWith("accept-tail")).length, 1, "the verdict is posted once, not per acceptance");
+		assert.equal(openRows(fx).length, 1, "still no backlog ticket anywhere");
 	} finally { fx.cleanup(); }
 });
 
-test("different areas get their own backlog tickets", () => {
-	const fx = tailFx('{"base_branch":"main"}');
-	try {
-		const na = createTicket(fx, "Cache layer");
-		const nb = createTicket(fx, "Auth token expiry");
-		for (const n of [na, nb]) { roundComment(fx, n, 1); roundComment(fx, n, 2); }
-		acceptTail({ root: fx.repo, repo: "", ticket: na, area: "cache", findings: "a" });
-		acceptTail({ root: fx.repo, repo: "", ticket: nb, area: "auth", findings: "b" });
-		assert.equal(openRows(fx).filter((i) => i.title.startsWith("Polish backlog —")).length, 2);
-	} finally { fx.cleanup(); }
-});
-
-test("below the cap, acceptTail changes NOTHING (no backlog, no label, no verdict comment)", () => {
+test("below the cap, acceptTail changes NOTHING (no entry, no label, no verdict comment)", () => {
 	const fx = tailFx('{"base_branch":"main"}');
 	try {
 		const n = createTicket(fx, "Cache layer");
@@ -311,11 +286,12 @@ test("below the cap, acceptTail changes NOTHING (no backlog, no label, no verdic
 		assert.equal(res.action, "below-cap");
 		assert.equal(res.rounds, 1);
 		assert.equal(res.cap, 2);
-		assert.equal(res.backlogNumber, undefined);
 
-		assert.equal(openRows(fx).filter((i) => i.title.startsWith("Polish backlog —")).length, 0, "no backlog created");
+		assert.equal(openRows(fx).length, 1, "no backlog created, nothing else opened");
 		assert.equal(openRows(fx).find((i) => i.number === n)!.labels.length, 0, "no label applied");
-		assert.ok(!commentBodies(fx, n).some((b) => b.startsWith("accept-tail")), "no verdict comment");
+		const bodies = commentBodies(fx, n);
+		assert.ok(!bodies.some((b) => b.startsWith("accept-tail")), "no verdict comment");
+		assert.ok(!bodies.some((b) => b === `#${n}\n${FINDINGS}`), "no findings entry parked below the cap");
 	} finally { fx.cleanup(); }
 });
 
@@ -357,13 +333,10 @@ test("a re-run with the SAME findings parks ONCE: no duplicate entry, one verdic
 
 		const second = acceptTail({ root: fx.repo, repo: "", ticket: n, area: "cache", findings: FINDINGS });
 		assert.equal(second.action, "accepted", "a re-run is still an acceptance, not an error");
-		assert.equal(second.backlogNumber, first.backlogNumber, "the same backlog ticket");
-		assert.equal(second.backlogAction, "unchanged", "nothing was parked twice");
 
-		const entries = commentBodies(fx, first.backlogNumber!).filter((b) => b.includes("rename the hot path"));
-		assert.equal(entries.length, 0, "the findings stayed in the backlog BODY; the re-run appended nothing");
-		const verdicts = commentBodies(fx, n).filter((b) => b.startsWith("accept-tail"));
-		assert.equal(verdicts.length, 1, "exactly one verdict comment, not one per run");
+		const bodies = commentBodies(fx, n);
+		assert.equal(bodies.filter((b) => b === `#${n}\n${FINDINGS}`).length, 1, "the entry is posted once; the re-run added nothing");
+		assert.equal(bodies.filter((b) => b.startsWith("accept-tail")).length, 1, "exactly one verdict comment, not one per run");
 		const mine = openRows(fx, "number,title,labels").find((i) => i.number === n)!;
 		assert.equal(mine.labels.filter((l) => l.name === "dl/approved").length, 1, "the label is applied once");
 	} finally { fx.cleanup(); }
@@ -375,17 +348,15 @@ test("a re-run after a PARTIAL failure (parked, verdict never posted) heals with
 		const n = createTicket(fx, "Cache layer");
 		roundComment(fx, n, 1);
 		roundComment(fx, n, 2);
-		// Simulate the crash BETWEEN parking and the verdict: the backlog exists with the
-		// entry parked as its first (comment) entry, but the ticket carries no verdict.
-		const b = Number(gh(fx, ["issue", "create", "Polish backlog — cache", ""]).trim().split("/").pop());
-		gh(fx, ["issue", "comment", String(b), "--body", `#${n}\n${FINDINGS}`]);
+		// Simulate the crash BETWEEN parking and the verdict: the entry is on the ticket
+		// already, but the ticket carries no verdict comment.
+		gh(fx, ["issue", "comment", String(n), "--body", `#${n}\n${FINDINGS}`]);
 
 		const res = acceptTail({ root: fx.repo, repo: "", ticket: n, area: "cache", findings: FINDINGS });
 		assert.equal(res.action, "accepted");
-		assert.equal(res.backlogNumber, b);
-		assert.equal(res.backlogAction, "unchanged", "the already-parked entry is not appended a second time");
-		assert.equal(commentBodies(fx, b).filter((c) => c === `#${n}\n${FINDINGS}`).length, 1, "the entry occurs exactly once");
-		assert.equal(commentBodies(fx, n).filter((c) => c.startsWith("accept-tail")).length, 1, "the missing verdict is posted exactly once");
+		const bodies = commentBodies(fx, n);
+		assert.equal(bodies.filter((c) => c === `#${n}\n${FINDINGS}`).length, 1, "the entry occurs exactly once");
+		assert.equal(bodies.filter((c) => c.startsWith("accept-tail")).length, 1, "the missing verdict is posted exactly once");
 		const mine = openRows(fx, "number,title,labels").find((i) => i.number === n)!;
 		assert.ok(mine.labels.some((l) => l.name === "dl/approved"), "the ticket still lands dl/approved");
 	} finally { fx.cleanup(); }

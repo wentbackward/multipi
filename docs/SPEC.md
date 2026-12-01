@@ -145,6 +145,12 @@ open → dl/in-progress → dl/in-review → dl/approved → dl/gated → dl/mer
 | `dl/merged` | squash-merged into the base | the orchestrator, after `devloop_merge` |
 | `dl/blocked` | needs a human decision; the body/comment states the question | the orchestrator (triage) or on a `STATUS: BLOCKED` report |
 
+One lifecycle label at a time: `dl/blocked` and `dl/area/*` aside, a ticket carries exactly
+ONE of the five lifecycle labels — every transition retires the previous one (the loop's own
+transitions go through `setLifecycleLabel`, which adds the new label and removes every other
+lifecycle label present; skill §1.2 states the same rule for manual edits, and
+`scripts/doctor.sh` notes any issue still carrying a stale pile).
+
 Closing is MANUAL: once the squash merge is confirmed the orchestrator runs
 `gh issue close <n> --comment …`. The PR's `Closes #n` body is not the close mechanism (the
 keyword only fires on MERGE), and the delete-then-push rebase path is a trap: **deleting a
@@ -282,9 +288,10 @@ Guarded roles (the role guard, §4): `implementer`, `code-reviewer`, `verifier`.
 
 **The review loop** is mechanical and bounded: CHANGES REQUIRED → comment the must-fix list
 verbatim → re-dispatch the same implementer → re-review. Must-fix rounds never count toward the
-budget; at/over `review.max_followup_depth` the should-fix tail is ACCEPTED and parked verbatim
-in the per-area `Polish backlog — <area>` ticket (`scripts/polish-tail.sh`), the ticket proceeds
-as `dl/approved`. Terminus: the backlog is where polish converges (see `docs/LEARNINGS.md`).
+budget; at/over `review.max_followup_depth` the should-fix tail is ACCEPTED (`scripts/polish-tail.sh`)
+and parks verbatim as a comment on the reviewed ticket — the ticket's own comment thread is the
+record, and no polish-backlog ticket is ever created — while the ticket proceeds as `dl/approved`.
+Terminus: the comment is where polish converges (see `docs/LEARNINGS.md`).
 
 ## 9. Dark factory: scenario store, stage, guard
 

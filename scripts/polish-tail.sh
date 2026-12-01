@@ -10,22 +10,24 @@
 #     like "should-fix follow-ups are welcome" from counting). THAT comment is the round
 #     the next call counts; a re-dispatch comment that forgets the marker is invisible to
 #     the counter and the brake never trips (an unbudgeted extra round).
-#   AT/OVER CAP (rc 0) — the tail is ACCEPTED: the findings are parked verbatim
-#     in the single "Polish backlog — <area>" ticket (created on first use,
-#     appended thereafter), the verdict is commented on the ticket, the ticket
-#     is labelled dl/approved, and it proceeds to the gate with no further
-#     should-fix implementer round.
+#   AT/OVER CAP (rc 0) — the tail is ACCEPTED: the findings park verbatim as a comment
+#     on the reviewed ticket (the ticket's own comment thread is the record — no
+#     polish-backlog ticket is ever created), the verdict is commented on the ticket,
+#     the ticket is labelled dl/approved, and it proceeds to the gate with no further
+#     should-fix implementer round. A re-run with the same findings is a no-op (the
+#     entry is recognised by its own bytes and posted at most once).
 # Must-fix findings never reach this script: they re-dispatch until
 # APPROVE-clean regardless of depth — correctness is not budgeted.
 #
 # Usage: polish-tail.sh <ticket> <area> <findings-file>
 #   <ticket>         issue number of the ticket under review
-#   <area>           non-empty kebab-case area word (one backlog ticket per area)
+#   <area>           non-empty kebab-case area word (CLI contract; it no longer
+#                    addresses a backlog ticket)
 #   <findings-file>  file holding the should-fix findings verbatim ('-' = stdin)
 #
 # The decision runs the pure extension modules (extension/src/polish.ts via
 # node, doctor's one-shot pattern) so the count, the config validation and the
-# backlog bookkeeping share ONE implementation with the unit tests.
+# bookkeeping share ONE implementation with the unit tests.
 #
 # Exit codes: 0 accepted (parked + dl/approved) · 10 below cap (re-dispatch)
 #             2 bad usage / no config / no node · 3 tracker or import error
@@ -86,12 +88,9 @@ process.stdout.write(JSON.stringify(acceptTail({
 action=$(json_get action <<<"$pt_json")
 rounds=$(json_get rounds <<<"$pt_json")
 cap=$(json_get cap <<<"$pt_json")
-title=$(json_get backlogTitle <<<"$pt_json")
-bn=$(json_get backlogNumber <<<"$pt_json")
-ba=$(json_get backlogAction <<<"$pt_json")
 case "$action" in
   accepted)
-    echo "ACCEPT-TAIL: #${ticket} at the cap (${rounds} round(s) >= ${cap}) — findings parked in \"${title}\" (#${bn}, ${ba}); the ticket is dl/approved. Proceed to the gate."
+    echo "ACCEPT-TAIL: #${ticket} at the cap (${rounds} round(s) >= ${cap}) — findings parked as a comment on the reviewed ticket; the ticket is dl/approved. Proceed to the gate."
     exit 0
     ;;
   below-cap)
