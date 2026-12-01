@@ -372,13 +372,19 @@ own rc 2. The named scripts remain fully standalone.
   The daemon's pidfile is VERSION-STAMPED (ticket #149 — the stale-resident incident: bash
   parses the script once at startup, so a liveness-only pidfile can never notice a resident
   running an older file): one line `<pid>\t<16-hex>` — the stamp is the first 16 of the
-  sha256 of the `<sha256>:<path>` lines of the scripts the daemon runs (the script and the
-  `lib/*.sh` it sources), written once at acquisition and removed by the daemon's traps.
-  A second launch of the SAME script sees a live same-stamp resident and exits 0
-  ("already running", no kill); a launch that cannot verify the resident's code — a legacy
-  numeric-only line (stamp UNKNOWN) or a different stamp — UPGRADE-replaces it: `UPGRADE
+  sha256 of the `<sha256>:<path>` lines of the scripts the daemon runs (the script and
+  the glob of `lib/*.sh` it sources), written once at acquisition and removed by the
+  daemon's traps. The launcher also verifies the PID ITSELF (ticket #149 review round
+  1): a live pid whose cmdline does not carry `multipi-watch.sh` + `--daemon` (a
+  recycled pid — an innocent process) is swept like a dead line and never TERMed,
+  whatever the stamp says. Within a verified daemon: a second launch of the SAME
+  script sees a live same-stamp resident and exits 0 ("already running", no kill);
+  a launch that cannot verify the resident's code — a legacy numeric-only line
+  (stamp UNKNOWN) or a different stamp — UPGRADE-replaces it: `UPGRADE
   old=<pid> new-hash=<16hex>` is logged, TERM is sent, the launcher polls for release
-  (every `MULTIPI_WATCH_UPGRADE_STEP_MS`, default 5 s, capped at
+  (every `MULTIPI_WATCH_UPGRADE_STEP_MS`, default 5 s — 0 is refused at startup,
+  rc 4, before the pidfile is touched: a zero step would spin the launcher;
+  capped at
   `MULTIPI_WATCH_UPGRADE_CAP_MS`, default 120 s = 2× the 60 s interval — the old daemon's
   deferred TERM trap means a live resident may ignore the TERM for up to one full interval)
   and acquires; cap exceeded → `UPGRADE-TIMEOUT old=<pid>` logged and the launcher exits
@@ -432,7 +438,7 @@ operator = set for the operator's own sessions/checks):
 | `MULTIPI_SHIM_REAL_GH` / `MULTIPI_SHIM_REAL_GIT` | loop-spawned processes | shim real-binary resolution override (fail closed, never a PATH fallback) |
 | `MULTIPI_STATUS_STALE_MS` / `MULTIPI_STATUS_MEMINFO` / `MULTIPI_STATUS_PI_PAT` | operator | status-script test seams |
 | `MULTIPI_WATCH_TOOL_MS` / `MULTIPI_WATCH_NOW_MS` / `MULTIPI_WATCH_BLOCKED_MS` | operator | watchdog cadence/threshold overrides |
-| `MULTIPI_WATCH_UPGRADE_STEP_MS` / `MULTIPI_WATCH_UPGRADE_CAP_MS` | operator | the daemon upgrade-replace poll step (default 5 s) and cap (default 120 s = 2× the interval; a TERM-resistant resident then yields rc 4) |
+| `MULTIPI_WATCH_UPGRADE_STEP_MS` / `MULTIPI_WATCH_UPGRADE_CAP_MS` | operator | the daemon upgrade-replace poll step (default 5 s; 0 is refused — rc 4, a zero step would spin) and cap (default 120 s = 2× the interval; a TERM-resistant verified resident then yields rc 4) |
 | `MULTIPI_BOARD_REPO` / `MULTIPI_BOARD_CHILD_BOUND_MIN` | operator | board tracker-slug override; over-bound child threshold (default 480 min) |
 | `MULTIPI_INTERRUPT_TTY` | operator | interrupt-paste target override, shared with multipi-watch.sh (smoke tests; trusted — bypasses the /dev/tty or /dev/pts check) |
 | `MULTIPI_GH_SETTLE_SECONDS` | loop-spawned processes | merge-train: sleep between PR open and the merge-wait poll (default 3 s) |
