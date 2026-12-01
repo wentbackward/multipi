@@ -56,9 +56,18 @@
 #     stop-gate turn. Missing or corrupt dispatch state reads as NO REPORTS (soft read,
 #     the state surface's "history is lossy" stance — never a spurious wake). The one-shot
 #     rc table is untouched (a due-but-undeliverable report is the existing rc 6 row).
+#   Targeting (ticket #153): every wake resolves its injection target FRESH per check —
+#   the MULTIPI_INTERRUPT_TTY seam still wins when set; otherwise the sessions registry
+#   (<state>/orchestrator-sessions.json, maintained by the extension's liveness seat:
+#   session_start adds, session_shutdown removes) supplies the newest LIVE session with a
+#   usable TTY — the CURRENT orchestrator, not the daemon's launcher; the sidecar's pid is
+#   the documented fallback (a missing/empty/corrupt registry, or a registry whose
+#   sessions all lack a TTY, degrades to exactly the pre-#153 targeting). A change of the
+#   resolved pid is ledgered in the watch log: TARGET on the first recorded resolution,
+#   RETARGET thereafter (the audit trail of which session received the wake).
 #   Every check appends one line to <state>/watch.log: "<now-ms> <HEALTHY|WAKE|WEDGE|
 #   SUPPRESSED:<reason>|IDLE:<reason>|NOTTY|BUMP-FAILED|BLOCKED…|BL-PROBE|BL-THROTTLED|
-#   REPORT|REPORT-SKIP|REPORT-NO-TTY]. BUMP-FAILED: a WAKE was due and
+#   REPORT|REPORT-SKIP|REPORT-NO-TTY|TARGET|RETARGET]. BUMP-FAILED: a WAKE was due and
 #   injected but its lastWakeSeq bump failed (e.g. no python3) — the 3600 s wall axis caps
 #   the damage, the log surfaces the lost seq axis.
 #
@@ -338,7 +347,7 @@ bl_check() {
     msg="BLOCKED (multipi-watch): #$num has awaited a human decision for $(lv_human_dur "$age") — \"$q\"."
     [ "$resumed" = 1 ] && msg="$msg Its dependencies are all closed — now resumable."
     msg="$msg Resume or drop it."
-    lv_inject_target "$pid"
+    resolve_target "$pid"
     # The nudge APPENDS to its target: byte-identical to a truncate-write on a real TTY,
     # and on a file sink (the tests' seam target) one line per nudge accumulates, so the
     # injection count is observable. A target path that does not exist is a NO-USABLE-TTY
@@ -355,6 +364,38 @@ bl_check() {
     fi
     i=$((i + 1))
   done
+  return 0
+}
+
+# resolve_target SIDECAR_PID — the #153 retargeting: the wake goes to the CURRENT
+# orchestrator session, not the daemon's launcher (whose mounted terminal once swallowed
+# report wakes invisibly — successful delivery, permanent dedupe, the later session never
+# woken). Resolution order: the MULTIPI_INTERRUPT_TTY seam (trusted; the smoke tests drive
+# it) wins outright; else the registry's newest live session with a usable TTY
+# (liveness.sh's lv_pick_session_pid), whose sidecar-pid fallback degrades to exactly the
+# pre-#153 targeting. A change of the resolved pid is ledgered: TARGET on the first
+# recorded resolution, RETARGET thereafter — the audit of which session received the
+# wake. Sets LV_TARGET ("" when unusable), LV_TARGET_PID and LV_TTY_RAW
+# (diagnostics). Only a resolved TTY-bearing target reaches the ledger (an undeliverable
+# target already has its own NOTTY/REPORT-NO-TTY line).
+resolve_target() {
+  local pid=$1 last
+  if [ -n "${MULTIPI_INTERRUPT_TTY:-}" ]; then
+    LV_TARGET=$MULTIPI_INTERRUPT_TTY
+    LV_TARGET_PID=""
+    return 0
+  fi
+  LV_TARGET_PID=$(lv_pick_session_pid "$pid")
+  [ -n "$LV_TARGET_PID" ] || { LV_TARGET=""; return 0; }
+  lv_tty "$LV_TARGET_PID"
+  LV_TARGET=$LV_TTY
+  [ -n "$LV_TARGET" ] || return 0
+  last=$(lv_last_target_pid "$log")
+  if [ "$last" -eq 0 ]; then
+    wlog "$(lv_now 2>/dev/null || date +%s%3N)" "TARGET pid=$LV_TARGET_PID"
+  elif [ "$last" -ne "$LV_TARGET_PID" ]; then
+    wlog "$(lv_now 2>/dev/null || date +%s%3N)" "RETARGET pid=$LV_TARGET_PID"
+  fi
   return 0
 }
 
@@ -435,7 +476,7 @@ core_check() {
     return 0
   fi
 
-  lv_inject_target "$pid"
+  resolve_target "$pid"
   if [ -z "$LV_TARGET" ]; then
     wlog "$now" "NOTTY"
     lv_no_tty_fallback "$pid" "$LV_TTY_RAW"
@@ -541,7 +582,7 @@ report_check() {
     fi
   done <<<"$reports"
   [ -n "$newlines" ] || return 0
-  lv_inject_target "$pid"
+  resolve_target "$pid"
   local due_keys=""
   while IFS=$'\t' read -r rk rr rs rt; do
     [ -n "$rk" ] && due_keys="$due_keys $rk"
