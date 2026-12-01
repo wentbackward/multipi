@@ -67,7 +67,7 @@ Then dispatch implementers per the normal rules. If the analyst came back `STATU
 - **One lifecycle label at a time.** A lifecycle label is one of `dl/in-progress`,
   `dl/in-review`, `dl/approved`, `dl/gated`, `dl/merged`; ADDING one REMOVES the previous
   one — a replace, never an accumulate. The loop's own transitions go through
-  `setLifecycleLabel` (retire, then add), and `scripts/doctor.sh` notes any issue still
+  `setLifecycleLabel` (adds the new one first, then retires the others), and `scripts/doctor.sh` notes any issue still
   carrying a stale pile. A green report retires `dl/in-progress` when it sets
   `dl/in-review`; a merged, closed issue ends carrying `dl/merged` + `dl/area/*` only.
   When you set a lifecycle label by hand, do both halves in one edit:
