@@ -594,11 +594,14 @@ one_shot() {
 # of the concatenated "<sha256>:<path>" lines of the scripts this daemon actually runs
 # (this script + every lib it sources, resolved from the script's own dir). Any change
 # to any of the files changes the stamp, so a launcher can verify a live resident runs
-# the same code it was started from.
+# the same code it was started from. The lib list is a GLOB (review round 1): a
+# future lib the script sources cannot stay invisible to the stamp; the cost — an
+# unrelated lib edit changes the stamp and forces at most one bounded, LOGGED
+# restart — is the trade. Ordering is the lexicographic glob, deterministic.
 watch_stamp() {
   local s h
   {
-    for s in "$scripts_dir/multipi-watch.sh" "$scripts_dir/lib/common.sh" "$scripts_dir/lib/liveness.sh"; do
+    for s in "$scripts_dir/multipi-watch.sh" "$scripts_dir"/lib/*.sh; do
       [ -r "$s" ] || continue
       h=$(sha256sum "$s" | cut -c1-64)
       printf '%s:%s\n' "$h" "$s"
