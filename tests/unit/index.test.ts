@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import devloopExtension, { testSeams, resolveWatchScript } from "../../extension/index.ts";
 import { GUARD_REFUSAL } from "../../extension/src/guard.ts";
-import { loadState, sidecarPath, writeState } from "../../extension/src/liveness.ts";
+import { loadSessions, loadState, sidecarPath, writeState } from "../../extension/src/liveness.ts";
 import { BASE_CONFIG, makeFixture } from "../fixtures.ts";
 
 interface HookRec { name: string; fn: (event: unknown, ctx: unknown) => unknown; }
@@ -648,6 +648,57 @@ test("orchestrator liveness: session_start seeds the sidecar, tool_execution_* d
 
 			await fire("session_shutdown", { reason: "quit" });
 			assert.equal(loadState(stDir)!.state, "ended", "shutdown writes state:ended");
+		});
+	} finally {
+		if (savedHome === undefined) delete process.env.MULTIPI_HOME;
+		else process.env.MULTIPI_HOME = savedHome;
+		if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
+		else process.env.MULTIPI_CHILD = savedChild;
+		if (savedRole === undefined) delete process.env.MULTIPI_CHILD_ROLE;
+		else process.env.MULTIPI_CHILD_ROLE = savedRole;
+		fx.cleanup();
+	}
+});
+
+test("orchestrator liveness (#153): the sessions registry is kept in sync — start registers, a newer session supersedes, shutdown removes", async () => {
+	const fx = makeFixture(BASE_CONFIG);
+	const home = path.join(fx.dir, "home");
+	const stDir = path.join(home, "proj");
+	const savedHome = process.env.MULTIPI_HOME;
+	const savedChild = process.env.MULTIPI_CHILD;
+	const savedRole = process.env.MULTIPI_CHILD_ROLE;
+	process.env.MULTIPI_HOME = home;
+	delete process.env.MULTIPI_CHILD;
+	delete process.env.MULTIPI_CHILD_ROLE;
+	try {
+		await withCwd(fx.repo, async () => {
+			const { hooks } = fakePiLoadOrchestrator();
+			const ctxOf = (id: string) =>
+				({ cwd: fx.repo, hasUI: false, mode: "rpc", sessionManager: { getSessionId: () => id } }) as never;
+			const fire = (name: string, event: unknown, ctx: never) =>
+				Promise.all(hooks.filter((h) => h.name === name).map((h) => h.fn(event, ctx)));
+
+			const ctxA = ctxOf("sess-reg-a");
+			await fire("session_start", { reason: "startup" }, ctxA);
+			let reg = loadSessions(stDir);
+			assert.ok(reg, "session_start writes the sessions registry");
+			assert.deepEqual(Object.keys(reg!), ["sess-reg-a"], "exactly the new session is registered");
+			assert.equal(reg!["sess-reg-a"].pid, process.pid, "the registry carries the in-process pid (the watchdog's target)");
+			assert.equal(typeof reg!["sess-reg-a"].startedAt, "number");
+			assert.ok(reg!["sess-reg-a"].startedAt > 0, "startedAt is an epoch-ms timestamp");
+			assert.equal(loadState(stDir)!.state, "active", "the sidecar seeding is untouched by the registry work");
+
+			// A LATER session in the same repo: the watchdog must target it, not the
+			// launcher — so the superseded entry is dropped at the new start.
+			const ctxB = ctxOf("sess-reg-b");
+			await fire("session_start", { reason: "startup" }, ctxB);
+			reg = loadSessions(stDir);
+			assert.deepEqual(Object.keys(reg!).sort(), ["sess-reg-b"], "a new session_start drops the superseded session's entry");
+			assert.equal(reg!["sess-reg-b"].pid, process.pid);
+
+			await fire("session_shutdown", { reason: "quit" }, ctxB);
+			assert.deepEqual(loadSessions(stDir)!, {}, "shutdown removes its entry (an empty registry stays valid)");
+			assert.equal(loadState(stDir)!.state, "ended", "the sidecar tombstone is untouched by the registry work");
 		});
 	} finally {
 		if (savedHome === undefined) delete process.env.MULTIPI_HOME;

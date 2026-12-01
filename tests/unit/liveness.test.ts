@@ -6,10 +6,13 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import {
 	heartbeatOf,
+	loadSessions,
 	loadState,
+	publishSessions,
 	publishState,
 	renderStatus,
 	resolveToolTimeoutMs,
+	sessionsPath,
 	sidecarPath,
 	timeoutText,
 	withTimeout,
@@ -108,6 +111,63 @@ test("writeState is atomic: concurrent writers never publish a torn document", a
 		// No abandoned tmp files: the writer cleans up after rename.
 		const leftovers = readdirSync(d).filter((f) => f.includes(".tmp."));
 		assert.deepEqual(leftovers, [], "no tmp residue after the writes settled");
+	} finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+// --- sessions registry (ticket #153: the watchdog targets the CURRENT session) ----
+
+test("sessionsPath: the registry lives in the state dir as orchestrator-sessions.json", () => {
+	assert.equal(sessionsPath("/home/op/.multipi/demo"), path.join("/home/op/.multipi/demo", "orchestrator-sessions.json"));
+});
+
+test("loadSessions: missing and corrupt registries read as null (fail soft, like loadState)", () => {
+	const d = mkdtemp();
+	try {
+		assert.equal(loadSessions(d), null, "missing registry reads as null");
+		writeFileSync(sessionsPath(d), '{"schema":1,"sessions":{"ses');
+		assert.equal(loadSessions(d), null, "a torn/corrupt registry reads as null, never a throw");
+		writeFileSync(sessionsPath(d), '{"sessions":{"a":{"pid":1,"startedAt":2}}}');
+		assert.equal(loadSessions(d), null, "a wrong-schema document is not a registry");
+	} finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test("publishSessions: adds an entry over nothing, and a second session merge-preserves the first", () => {
+	const d = mkdtemp();
+	try {
+		assert.equal(publishSessions(d, "sess-A", { pid: 111, startedAt: 1_000 }), true);
+		assert.deepEqual(loadSessions(d), { "sess-A": { pid: 111, startedAt: 1_000 } }, "a fresh registry carries exactly the new session");
+		// Session B publishes after A's entry landed: the current file is the base, so A
+		// survives B's publish (the two-extension coexistence this fix depends on).
+		assert.equal(publishSessions(d, "sess-B", { pid: 222, startedAt: 2_000 }), true);
+		assert.deepEqual(loadSessions(d), { "sess-A": { pid: 111, startedAt: 1_000 }, "sess-B": { pid: 222, startedAt: 2_000 } });
+		// Re-registering the SAME session overwrites its entry (a resumed session, new pid).
+		assert.equal(publishSessions(d, "sess-A", { pid: 333, startedAt: 3_000 }), true);
+		assert.deepEqual(loadSessions(d)!["sess-A"], { pid: 333, startedAt: 3_000 });
+		assert.deepEqual(loadSessions(d)!["sess-B"], { pid: 222, startedAt: 2_000 }, "the merge never drops the foreign entry");
+	} finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test("publishSessions: entry=null removes the session, leaving the registry (possibly empty) intact", () => {
+	const d = mkdtemp();
+	try {
+		publishSessions(d, "sess-A", { pid: 111, startedAt: 1_000 });
+		publishSessions(d, "sess-B", { pid: 222, startedAt: 2_000 });
+		assert.equal(publishSessions(d, "sess-A", null), true, "session_shutdown removes its own entry");
+		assert.deepEqual(loadSessions(d), { "sess-B": { pid: 222, startedAt: 2_000 } }, "the surviving session is untouched");
+		publishSessions(d, "sess-B", null);
+		assert.deepEqual(loadSessions(d), {}, "an empty registry stays a VALID document (schema 1)");
+		// Removing an unknown session is a no-op, not an error.
+		assert.equal(publishSessions(d, "sess-gone", null), true);
+		assert.deepEqual(loadSessions(d), {});
+	} finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test("publishSessions: a corrupt registry adopts a fresh base (lossy history, never a crash or a write of the stale bytes)", () => {
+	const d = mkdtemp();
+	try {
+		writeFileSync(sessionsPath(d), 'not json at all{');
+		assert.equal(publishSessions(d, "sess-A", { pid: 111, startedAt: 1_000 }), true);
+		assert.deepEqual(loadSessions(d), { "sess-A": { pid: 111, startedAt: 1_000 } });
 	} finally { rmSync(d, { recursive: true, force: true }); }
 });
 
