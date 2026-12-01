@@ -81,10 +81,14 @@
 # "<sha256>:<path>" lines of the scripts the daemon actually runs (this script + the
 # lib/*.sh it sources, resolved from the script's own dir), written once at acquisition
 # and removed by the existing traps (no clobber hazard). bash parses the script once at
-# startup, so a launcher verifies a live resident the same way the pidfile did: a live
-# SAME-stamp resident still wins ("already running", exit 0, no kill); a live resident
-# the launcher CANNOT verify as the same code — a legacy numeric-only line (stamp
-# UNKNOWN) or a different stamp — is UPGRADE-replaced: the launcher logs
+# startup, so a launcher verifies a live resident the same way the pidfile did — and
+# the PID ITSELF must verify: a live pid whose cmdline does not carry
+# "multipi-watch.sh" + "--daemon" (a recycled pid — an innocent process) is swept like
+# a dead line and NEVER TERMed, whatever the stamp says (ticket #149 review round 1).
+# Within a verified daemon: a live SAME-stamp resident still wins ("already running",
+# exit 0, no kill); a live resident the launcher CANNOT verify as the same code — a
+# legacy numeric-only line (stamp UNKNOWN) or a different stamp — is UPGRADE-replaced:
+# the launcher logs
 # `UPGRADE old=<pid> new-hash=<16hex>` to watch.log, sends TERM and polls (every
 # MULTIPI_WATCH_UPGRADE_STEP_MS, default 5000; capped at MULTIPI_WATCH_UPGRADE_CAP_MS,
 # default 120000 = 2x the 60 s interval — the old daemon's TERM trap is deferred until
@@ -598,6 +602,23 @@ watch_stamp() {
   } | sha256sum | cut -c1-16
 }
 
+# lv_watch_daemon PID: 0 iff the process's cmdline (NUL separators -> spaces) carries
+# BOTH "multipi-watch.sh" and "--daemon" — the identity a pidfile line must EARN before
+# the launcher trusts its pid (ticket #149 review round 1): the daemon dies
+# abnormally (OOM/SIGKILL leaves the pidfile line) and the kernel may recycle the pid
+# to an innocent process; such a line is stale and must be swept (pidfile removed,
+# acquire) — never TERMed. It reads the command line, not what runs — best effort by
+# design; an unreadable or non-matching cmdline is "not a watch daemon" (the sweep,
+# same as a dead line).
+lv_watch_daemon() {
+  local cmd
+  cmd=$(tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null) || return 1
+  case "$cmd" in
+    *multipi-watch.sh*--daemon* | *--daemon*multipi-watch.sh*) return 0 ;;
+  esac
+  return 1
+}
+
 # upgrade_wait OLD_PID — poll for the release of a UPGRADE-replaced resident: the pid
 # dies or the pidfile disappears. Step MULTIPI_WATCH_UPGRADE_STEP_MS (default 5000),
 # capped at MULTIPI_WATCH_UPGRADE_CAP_MS (default 120000 = 2x the 60 s interval — the
@@ -651,18 +672,21 @@ if [ "$daemon" = 1 ]; then
       *)
         same_stamped=0
         [[ "$old_hash" =~ ^[0-9a-f]{16}$ ]] && [ "$old_hash" = "$my_stamp" ] && same_stamped=1
-        if [ "$same_stamped" = 1 ]; then
-          if lv_pid_alive "$old_pid"; then
-            echo "multipi-watch: already running (pid ${old_pid})"
-            exit 0
-          fi
-          rm -f "$pidfile"                # dead pid
-        elif lv_pid_alive "$old_pid"; then
-          # A live resident the launcher cannot verify as the same code (legacy unknown
+        # A pidfile line is trustworthy only if the pid is alive AND its cmdline
+        # verifies as a watch daemon: a dead daemon's line is stale, and a REUSED pid
+        # (recycled after an abnormal death) belongs to an innocent process we must
+        # never TERM — the line is swept like a dead one (ticket #149 review round 1).
+        live_verified=0
+        lv_pid_alive "$old_pid" && lv_watch_daemon "$old_pid" && live_verified=1
+        if [ "$live_verified" = 1 ] && [ "$same_stamped" = 1 ]; then
+          echo "multipi-watch: already running (pid ${old_pid})"
+          exit 0
+        elif [ "$live_verified" = 1 ]; then
+          # A live daemon the launcher cannot verify as the same code (legacy unknown
           # stamp or a different stamp): UPGRADE-replace it (header, ticket #149).
           upgrade_replace "$old_pid" || exit 4
         else
-          rm -f "$pidfile"                # dead pid
+          rm -f "$pidfile"                # dead pid — or a live pid that failed identity
         fi
         ;;
     esac
