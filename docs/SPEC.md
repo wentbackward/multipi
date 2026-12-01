@@ -329,7 +329,10 @@ Trusted programs (loop scripts in a checkout of THIS repo, verified by a `/proc`
 identity walk) are exempted from ONLY the base-branch/force-push denials and the
 `gh pr merge` ask; the tag asks are never lifted. The gate scrubs the shims off its own PATH
 (`MULTIPI_GATE_SCRUB_POLICY_SHIMS`, default on) — authority separation: the shims protect the
-loop's sessions, never the loop's verification. `scripts/multipi-approve` mints
+loop's sessions, never the loop's verification. `tests/smoke.sh` self-scrubs the same way at
+entry (ticket #151: an ad-hoc smoke inherited from a dogfood loop session used to drown its
+fixture pins in `DENIED oneshot:foreign-repo` under the armed PATH), and its P3 section
+re-arms explicitly, per invocation, on its own fixture's shim dir. `scripts/multipi-approve` mints
 single-use ask-tokens (TTL from `policy.token_ttl_minutes`; `MULTIPI_APPROVE_NOW_MS` is the
 issuing-clock test seam). Honest limits are documented in the permission-policy spec §9.
 
