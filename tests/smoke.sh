@@ -4,11 +4,27 @@
 # observes forwarding at the shim boundary and so requires a COMPILED `gh` on PATH (bootstrap-box
 # contract, ticket #68) — its absence is a "broken test environment" (the pin fails loudly), not a
 # vacuous pass. Run: bash tests/smoke.sh
+#
+# The suite scrubs the dogfood policy shims off its OWN PATH before the first git call (ticket
+# #151, authority separation): it IS the loop's verification, and the shims deny the fixtures'
+# throwaway (foreign) repo git ops. The P3 section re-arms explicitly, per invocation, on its
+# own fixture's shim dir.
 set -u
 plugin=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/multipi-smoke.XXXXXX")
 export MULTIPI_HOME="$work/home" MULTIPI_LOCK_DIR="$work/locks" MULTIPI_GH_SETTLE_SECONDS=0
 export FAKE_GH_DIR="$work/gh" GIT_CONFIG_GLOBAL="$work/gitconfig"
+
+# Authority separation (ticket #70, enforced for this suite by #151): a gate-driven run arrives
+# already scrubbed by gate-train (MULTIPI_GATE_SCRUB_POLICY_SHIMS=1 default), but an ad-hoc run
+# inherited from a dogfood loop session arrives ARMED — its PATH carries the policy-shims dir,
+# and every fixture mutation died `DENIED oneshot:foreign-repo` (185+ pins, before the first
+# section finished). Apply the SAME scrub rule as the gate here, before the first git call: the
+# shims never adjudicate the loop's own verification. $work/bin (fake-gh) is prepended AFTERWARD,
+# so it is never on PATH when the scrub runs; the shims' P3 area opts back in per invocation.
+. "$plugin/scripts/lib/common.sh"
+export PATH="$(dl_scrub_policy_shims "$PATH")"
+
 git config --global user.name tester
 git config --global user.email tester@example.invalid
 git config --global init.defaultBranch main
@@ -16,11 +32,11 @@ mkdir -p "$work/bin" && ln -s "$plugin/tests/fake-gh" "$work/bin/gh"
 export PATH="$work/bin:$PATH"
 
 # Shared resolution rule from the policy shims (#68): its git fixtures must resolve the
-# real git the same wrapper-agnostic way the shims do — never `command -v`. The pin is
-# posture-agnostic: the sanctioned gate-driven run is SCRUBBED of the policy shims
-# (ticket #70, authority separation), while a smoke run inherited from a dogfood loop
-# session is ARMED (its PATH carries the policy-shims dir, so `command -v git` IS the
-# shim). Sourcing the library is side-effect free.
+# real git the same wrapper-agnostic way the shims do — never `command -v`. By the time we
+# reach here the PATH has been self-scrubbed (ticket #151) — no interpreted git/gh wrapper
+# stands on it — but the resolution is kept as the belt: it still refuses any wrapper that
+# slipped in, and names the broken-environment case (no compiled git at all). Sourcing the
+# library is side-effect free.
 shim_dir="$plugin/scripts/policy-shims"
 . "$shim_dir/lib/policyshim.sh"
 # Consumed across the file boundary: the sourced shim_find_real reads SIM_SHIM_DIR to anchor
