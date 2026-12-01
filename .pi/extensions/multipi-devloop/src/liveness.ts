@@ -99,6 +99,77 @@ export function heartbeatOf(state: LivenessState): number {
 }
 
 // ---------------------------------------------------------------------------
+// Sessions registry (ticket #153): which ORCHESTRATOR sessions are live in this repo.
+// Keyed by pi session id. The extension's liveness seat maintains it (session_start
+// adds the entry, session_shutdown removes it) and the watchdog reads it to target its
+// wakes at the CURRENT session — not the daemon's launcher, whose mounted terminal once
+// swallowed every report wake invisibly (the #153 incident).
+// ---------------------------------------------------------------------------
+
+export const SESSIONS_FILE = "orchestrator-sessions.json";
+
+export interface SessionEntry {
+	pid: number;
+	startedAt: number;
+}
+
+export function sessionsPath(stateDir: string): string {
+	return path.join(stateDir, SESSIONS_FILE);
+}
+
+/** Missing or corrupt registry reads as null (fail soft, like loadState: the watchdog
+ * degrades to the sidecar's pid when no usable registry is available). */
+export function loadSessions(stateDir: string): Record<string, SessionEntry> | null {
+	try {
+		const doc = JSON.parse(readFileSync(sessionsPath(stateDir), "utf8")) as { schema?: unknown; sessions?: unknown };
+		if (typeof doc !== "object" || doc === null || doc.schema !== 1 || typeof doc.sessions !== "object" || doc.sessions === null) return null;
+		return doc.sessions as Record<string, SessionEntry>;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Merge-safe sessions-registry publisher (ticket #153). Several orchestrator extensions
+ * can be CO-RESIDENT in one repo (an abandoned launcher + the working session), so this is
+ * a read–merge–write against the CURRENT file inside a bounded CAS loop (≤ 3), the
+ * publishState pattern: snapshot the bytes, apply our mutation (add/replace the entry, or
+ * remove it when entry is null) onto the file's OWN map, re-snapshot, and rename ONLY if
+ * the file is unchanged. Returns false and writes NOTHING on exhaustion — the give-up is
+ * bounded: the next session_start re-asserts the entry, and a stale registry only degrades
+ * targeting to the sidecar fallback, never to a wrong session's terminal.
+ */
+export function publishSessions(stateDir: string, sessionId: string, entry: SessionEntry | null): boolean {
+	mkdirSync(stateDir, { recursive: true });
+	const final = sessionsPath(stateDir);
+	for (let attempt = 0; attempt < 3; attempt++) {
+		let snapshot: string | null = null;
+		let sessions: Record<string, SessionEntry> = {};
+		try {
+			snapshot = readFileSync(final, "utf8");
+			const doc = JSON.parse(snapshot) as { schema?: unknown; sessions?: unknown };
+			if (doc && typeof doc === "object" && doc.schema === 1 && doc.sessions && typeof doc.sessions === "object") {
+				sessions = { ...(doc.sessions as Record<string, SessionEntry>) };
+			}
+		} catch { /* missing or corrupt registry: publish a fresh doc over it */ }
+		if (entry === null) delete sessions[sessionId];
+		else sessions[sessionId] = entry;
+		const tmp = `${final}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+		writeFileSync(tmp, JSON.stringify({ schema: 1, sessions }, null, 2));
+		let current: string | null = null;
+		try { current = readFileSync(final, "utf8"); } catch { /* still missing */ }
+		if (current === snapshot) {
+			renameSync(tmp, final);
+			return true;
+		}
+		// Stale: a co-resident session's publish landed between the snapshot and the re-read
+		// — retry against the fresh base instead of dropping its entry.
+		try { unlinkSync(tmp); } catch { /* best-effort sweep of the abandoned tmp */ }
+	}
+	return false;
+}
+
+// ---------------------------------------------------------------------------
 // Status render (the PINNED rc table of spec §1a — mirrored in scripts/multipi-status.sh)
 // ---------------------------------------------------------------------------
 
