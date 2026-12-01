@@ -97,6 +97,13 @@ bootstrap another project, the **`devloop-setup` skill**.
   (`scripts/multipi-watch.sh --daemon`, auto-started by TUI sessions, single-instance
   pidfile, `MULTIPI_WATCH_TOOL_MS`/`MULTIPI_WATCH_NOW_MS` seams) wakes a tool in flight > 12 min
   or a heartbeat silent > 10 min — deduped to one wake per tool-seq and per 3600 s.
+  Targeting (ticket #153): every wake resolves its injection target FRESH per check — the
+  sessions registry (`<state>/orchestrator-sessions.json`, maintained by the extension's
+  liveness seat: session_start adds, session_shutdown removes) supplies the newest LIVE
+  session with a usable TTY — the current orchestrator, not the daemon's launcher; the
+  sidecar's pid is the fallback; a resolved-pid change is ledgered in the watch log as
+  `TARGET pid=<n>` / `RETARGET pid=<n>`, and a DEAD daemon pidfile is swept at the next
+  launch (repo-owned daemon, not launcher-owned).
   A report-landing wake (ticket #133, fire-and-poll dispatch) is the third condition: a
   child entry that turned terminal in `dispatch.json` with an uncollected report (its
   generation missing from the ack ledger `reconcile-seen.json`) gets one appended
