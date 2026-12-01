@@ -4835,12 +4835,22 @@ lvdaemon_teardown() { # lvdaemon_teardown JOB — bounded TERM + KILL backstop, 
   kill -9 "$1" 2>/dev/null || true
   wait "$1" 2>/dev/null || true
 }
+standin_daemon() { # standin_daemon CMD — PRINTS the pid of a stand-in "old daemon": a
+  # `bash -c` whose extra arguments join its cmdline as "multipi-watch.sh --daemon",
+  # so the launcher's /proc cmdline identity check (ticket #149 review) PASSES while
+  # the process does CMD (a sleep loop — TERM kills it; a trapped TERM models the
+  # TERM-resistant resident). Running the real script as stand-in is the wrong shape:
+  # its stamp would match the launcher's and take the already-running path. The fds
+  # must be redirected or the inherited pipe write-end holds the caller's $(...)
+  # capture open until the stand-in dies.
+  bash -c "$1" multipi-watch.sh --daemon </dev/null >/dev/null 2>&1 & echo "$!"
+}
 # (d2.1) legacy numeric pidfile + a LIVE stand-in resident → the current code must replace
 # it: the old pid dies, the pidfile is re-stamped with the new daemon's OWN pid, exactly
 # one loop runs, and the log carries UPGRADE (never UPGRADE-TIMEOUT) naming the old pid.
 lvfresh
 mkstate idle 1000 0 0
-sleep 300 & WUP_LEGACY=$!
+WUP_LEGACY=$(standin_daemon 'while :; do sleep 1; done')
 kill -0 "$WUP_LEGACY" 2>/dev/null || fail "watch daemon upgrade: the stand-in 'old daemon' never started"
 printf '%s\n' "$WUP_LEGACY" >"$lvstate/watch.pid"
 ( export MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=4000;
@@ -4885,7 +4895,7 @@ lvdaemon_teardown "$WD4_PID"
 # assertions as d2.1).
 lvfresh
 mkstate idle 1000 0 0
-sleep 300 & WUP_FOREIGN=$!
+WUP_FOREIGN=$(standin_daemon 'while :; do sleep 1; done')
 kill -0 "$WUP_FOREIGN" 2>/dev/null || fail "watch daemon upgrade: the stand-in 'old daemon' never started"
 printf '%s\t%s\n' "$WUP_FOREIGN" "0123456789abcdef" >"$lvstate/watch.pid"
 ( export MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=4000;
@@ -4939,7 +4949,7 @@ lvdaemon_teardown "$WD7_PID"
 # resident is gone, the next launch acquires cleanly.
 lvfresh
 mkstate idle 1000 0 0
-bash -c 'trap "" TERM; while :; do sleep 1; done' & WUP_TERMRESIST=$!
+WUP_TERMRESIST=$(standin_daemon 'trap "" TERM; while :; do sleep 1; done')
 printf '%s\n' "$WUP_TERMRESIST" >"$lvstate/watch.pid"
 dl_up_timeout=$(env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=800 \
   bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 2>&1); dl_up_timeout_rc=$?
@@ -4958,6 +4968,70 @@ wait "$WUP_TERMRESIST" 2>/dev/null || true
 wait_for 5000 pidfile_mine "$lvstate/watch.pid" "$WD8_PID" \
   || fail "watch daemon post-timeout: the next launch never acquired the freed pidfile"
 lvdaemon_teardown "$WD8_PID"
+# (d2.6) a LIVE INNOCENT pid planted in the pidfile (legacy line) must SURVIVE the
+# launch: the daemon dies abnormally (OOM/SIGKILL — the documented death mode — leaves
+# the line) and the kernel recycles the pid; the launcher never TERMs a process it
+# cannot verify as a watch daemon — it sweeps the line like a dead one and acquires
+# (ticket #149 review round 1).
+lvfresh
+mkstate idle 1000 0 0
+sleep 300 & WUP_INNOCENT=$!
+kill -0 "$WUP_INNOCENT" 2>/dev/null || fail "watch daemon pid-reuse: the stand-in innocent process never started"
+printf '%s\n' "$WUP_INNOCENT" >"$lvstate/watch.pid"
+( export MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=4000;
+  exec bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 ) >/dev/null 2>&1 & WD9_PID=$!
+wait_for 5000 pidfile_mine "$lvstate/watch.pid" "$WD9_PID" \
+  || fail "watch daemon pid-reuse (legacy line): the innocent line must be swept and acquired (pidfile: $(cat "$lvstate/watch.pid" 2>/dev/null))"
+kill -0 "$WUP_INNOCENT" 2>/dev/null \
+  || fail "watch daemon pid-reuse (legacy line): the launcher killed a process it could not verify as a watch daemon"
+u6=0; u6=$(grep -cF 'UPGRADE' "$wl" 2>/dev/null) || u6=0
+expect "watch daemon pid-reuse (legacy line): the sweep is quiet (no UPGRADE line)" "0" "$u6"
+settle_one_loop \
+  && pass "watch daemon pid-reuse (legacy line): exactly ONE loop runs after the sweep" \
+  || fail "watch daemon pid-reuse (legacy line): exactly ONE loop runs (settled count=$(daemon_loop_count))"
+lvdaemon_teardown "$WD9_PID"
+kill "$WUP_INNOCENT" 2>/dev/null || true
+wait "$WUP_INNOCENT" 2>/dev/null || true
+# (d2.7) the same guard on a STAMPED line: a reused pid holding OUR current stamp must
+# not read as "already running" — the stamp binds to the CODE, not the process.
+# Sweep, acquire, the innocent survives, no UPGRADE line.
+lvfresh
+mkstate idle 1000 0 0
+( export MULTIPI_HOME="$lvhome"; exec bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 ) >/dev/null 2>&1 & WDCAP_PID=$!
+wait_for 5000 pidfile_stamped "$lvstate/watch.pid" \
+  || fail "watch daemon pid-reuse (same-stamp line): no reference daemon to borrow the stamp from"
+ref_line=$(cat "$lvstate/watch.pid")
+lvdaemon_teardown "$WDCAP_PID"
+reuse_stamp=${ref_line#*$'\t'}
+sleep 300 & WUP_REUSE=$!
+kill -0 "$WUP_REUSE" 2>/dev/null || fail "watch daemon pid-reuse: the stand-in innocent process never started"
+printf '%s\t%s\n' "$WUP_REUSE" "$reuse_stamp" >"$lvstate/watch.pid"
+( export MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=4000;
+  exec bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 ) >/dev/null 2>&1 & WD10_PID=$!
+wait_for 5000 pidfile_mine "$lvstate/watch.pid" "$WD10_PID" \
+  || fail "watch daemon pid-reuse (same-stamp line): a reused pid holding our stamp must be swept, not trusted (pidfile: $(cat "$lvstate/watch.pid" 2>/dev/null))"
+kill -0 "$WUP_REUSE" 2>/dev/null \
+  || fail "watch daemon pid-reuse (same-stamp line): the launcher killed a process it could not verify as a watch daemon"
+u7=0; u7=$(grep -cF 'UPGRADE' "$wl" 2>/dev/null) || u7=0
+expect "watch daemon pid-reuse (same-stamp line): the sweep is quiet (no UPGRADE line)" "0" "$u7"
+lvdaemon_teardown "$WD10_PID"
+kill "$WUP_REUSE" 2>/dev/null || true
+wait "$WUP_REUSE" 2>/dev/null || true
+# (d2.8) MULTIPI_WATCH_UPGRADE_STEP_MS=0 is refused at STARTUP (like `--interval 0`):
+# a zero step never advances the cap and the launcher would spin on `sleep 0.000`
+# (ticket #149 review). The refusal is usage-class rc 4, prompt — the pin back-stops
+# itself so a spinning regression cannot hang the suite — before the pidfile is touched.
+lvfresh
+mkstate idle 1000 0 0
+( export MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=0 MULTIPI_WATCH_UPGRADE_CAP_MS=120000;
+  exec bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 ) >/dev/null 2>&1 & WDS_PID=$!
+wait_for 3000 pid_dead "$WDS_PID" || kill -9 "$WDS_PID" 2>/dev/null || true
+wait "$WDS_PID" 2>/dev/null; zstep_rc=$?
+expect "watch daemon zero step: a zero poll step is refused with rc 4 (usage class; the 3 s bound held)" \
+  "4" "$zstep_rc"
+expect "watch daemon zero step: no daemon loop was started" "0" "$(daemon_loop_count)"
+u8=0; u8=$(grep -cF 'UPGRADE' "$wl" 2>/dev/null) || u8=0
+expect "watch daemon zero step: a refused launch leaves no UPGRADE side effects" "0" "$u8"
 pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true   # no stragglers may leak past this section
 # (e) watch --daemon + a malformed clock seam (#80, the #78 review tail): the daemon loop's
 # CHECK-FAILED used to re-invoke lv_now, re-emitting the SAME refusal line a second time onto
