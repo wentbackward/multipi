@@ -94,7 +94,13 @@ upstream_of() {
 #     already present in the shared context collapse (union, not concatenation) — and a
 #     context entry that the upper side rewrote to a same-dated amendment is dropped
 #     together with its stale twin (modify-vs-append, ticket #145 folded into #134):
-#     the upper side's final line survives, a stale duplicate never does.
+#     the upper side's final line survives, a stale duplicate never does. ONLY in the
+#     tail-append shape: if either side deviates from BASE above the base's last
+#     dated-entry line (a mid-file divergence), the file is UNCOVERED and the whole
+#     conflict refuses exactly as an uncovered file (ticket #154) — the re-emit sorts
+#     the dated entries and pushes the non-entry remainder to the tail, reordering
+#     body content (a section header landed at the tail of the 2026-11-30 feat/134
+#     rebase) instead of refusing.
 #   tests/smoke.sh — smoke-additive-both: an additive hunk on either side survives
 #     (`git merge-file --union` keeps both, in file order, lower branch first).
 # Each resolution is logged `auto-resolved: <rule> on <file>` (the gate output) and
@@ -156,6 +162,26 @@ resolve_decisions() {
   while [ "$p" -lt "$n" ] && [ "$p" -lt "$m" ] && [ "${a[$p]}" = "${b[$p]}" ]; do
     p=$((p + 1))
   done
+  # MID-FILE REFUSAL (ticket #154): the re-emit prints the shared head verbatim, then
+  # the dated entries sorted by date line, then any non-entry tail lines LAST — that
+  # preserves file order only when the divergence is TAIL-CLASS, i.e. neither side
+  # deviates from BASE above the base's last dated-entry line. Measured against the
+  # base (not the ours/theirs shared head, whose last entry index is always BELOW the
+  # divergence index by construction — the literal head-relative test can never fire):
+  # either side's common prefix with the base ending above that line puts body content
+  # into the re-emitted region → UNCOVERED → refuse (caller exits 3, branch named).
+  # A base with no dated-entry line (add/add, prose-only) has no reference line and
+  # stays ruled; the boundary (prefix exactly AT the last entry line) is the
+  # modify-vs-append amend shape the #145 fold handles, and stays ruled.
+  if [ "$clen" -gt 0 ]; then
+    local eb=-1 k p1=0 p2=0
+    for ((k = 0; k < clen; k++)); do [[ "${c[k]}" =~ $DECISIONS_ENTRY_RE ]] && eb=$k; done
+    if [ "$eb" -ge 0 ]; then
+      while [ "$p1" -lt "$clen" ] && [ "$p1" -lt "$n" ] && [ "${c[$p1]}" = "${a[$p1]}" ]; do p1=$((p1 + 1)); done
+      while [ "$p2" -lt "$clen" ] && [ "$p2" -lt "$m" ] && [ "${c[$p2]}" = "${b[$p2]}" ]; do p2=$((p2 + 1)); done
+      { [ "$p1" -lt "$eb" ] || [ "$p2" -lt "$eb" ]; } && return 1
+    fi
+  fi
   for ((i = 0; i < p; i++)); do printf '%s\n' "${a[$i]}"; done
   local seen drop btmp ctmp d cs cn
   seen=$(mktemp); drop=$(mktemp); btmp=$(mktemp); ctmp=$(mktemp)
@@ -225,7 +251,7 @@ resolve_decisions() {
 # conflicts (logging each), refuse everything else (exit 3, branch named — the
 # original contract). $logs holds the resolved-file artifacts.
 stack_branch() {
-  local branch=$1 advance rule file entry sb so st d unmerged unresolved
+  local branch=$1 advance rule file entry sb so st d unmerged unresolved refused
   local -a covered=()
   advance=rebase
   while :; do
@@ -239,6 +265,7 @@ stack_branch() {
     [ -n "$unmerged" ] || break
     covered=()
     unresolved=""
+    refused=""
     while IFS= read -r file; do
       [ -n "$file" ] || continue
       rule=$(conflict_rule "$file")
@@ -264,7 +291,15 @@ stack_branch() {
       git cat-file blob "$so" >"$d/ours"
       git cat-file blob "$st" >"$d/theirs"
       case "$rule" in
-        "$RULE_DECISIONS") resolve_decisions "$d/base" "$d/ours" "$d/theirs" >"$d/resolved" ;;
+        "$RULE_DECISIONS")
+          resolve_decisions "$d/base" "$d/ours" "$d/theirs" >"$d/resolved" || {
+            # Ticket #154: the divergence from the base sits above the file's last
+            # dated-entry line — a mid-file shape the rule cannot re-emit in order:
+            # UNCOVERED, refuse exactly like an uncovered file.
+            refused=$file
+            break
+          }
+          ;;
         "$RULE_SMOKE") git merge-file -p --union "$d/ours" "$d/base" "$d/theirs" >"$d/resolved" ;;
       esac
       cp -f "$d/resolved" "$file"
@@ -272,6 +307,11 @@ stack_branch() {
       cp -f "$d/resolved" "$logs/rebase-auto-$(enc_name "$branch")-$(enc_name "$file").txt"
       printf 'auto-resolved: %s on %s\n' "$rule" "$file"
     done
+    if [ -n "$refused" ]; then
+      rm -rf "$d"
+      printf 'auto-resolve refused: %s (mid-file divergence — not a tail-append shape)\n' "$refused"
+      break
+    fi
     rm -rf "$d"
     if git diff --cached --quiet; then
       # The resolution reproduces the current state: the commit is empty — skip it.

@@ -702,6 +702,53 @@ expect "a same-date tie keeps the LOWER train branch first" \
 - 2026-03-01 — B tie entry' \
 "$(git -C "$gate" show train-feat/134-tie-b:docs/DECISIONS.md)"
 
+# Mid-file divergence (ticket #154): a rule-covered file is only tail-class when
+# NEITHER side deviates from BASE above the base's last dated-entry line. Here both
+# branches rewrite the top entry, ABove the "## Artifacts" header and the entry
+# below it — the resolver would sort the dated entries and re-emit the non-entry
+# remainder LAST (the header lands at the tail), exit 0. Refuse it exactly like an
+# uncovered file: exit 3, branch named, no auto-resolution.
+git checkout -q main
+cat >docs/DECISIONS.md <<'EOF'
+# Decisions
+- 2026-01-01 — base entry
+## Artifacts
+- 2026-04-01 — artifact entry
+EOF
+git commit -q -am "chore: mid-file fixture for the #154 pin (Refs #154)" && git push -q origin main
+git checkout -q -B feat/154-mid-a origin/main
+cat >docs/DECISIONS.md <<'EOF'
+# Decisions
+- 2026-01-01 — base entry (rewritten by a)
+## Artifacts
+- 2026-04-01 — artifact entry
+EOF
+git commit -q -am "docs: mid rewrite by a (Refs #154)" && git push -q -u origin feat/154-mid-a
+git checkout -q -B feat/154-mid-b origin/main
+cat >docs/DECISIONS.md <<'EOF'
+# Decisions
+- 2026-01-01 — base entry (rewritten by b)
+## Artifacts
+- 2026-04-01 — artifact entry
+EOF
+git commit -q -am "docs: mid rewrite by b (Refs #154)" && git push -q -u origin feat/154-mid-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/154-mid-a feat/154-mid-b 2>&1)
+rc=$?
+echo "$out"
+expect "a mid-file divergence in a covered DECISIONS file refuses and names the branch" \
+  "3 TRAIN rebase conflict at feat/154-mid-b" "$rc $(echo "$out" | tail -1)"
+echo "$out" | grep -q "auto-resolved" &&
+  fail "a mid-file divergence refusal logged an auto-resolution" ||
+  pass "a mid-file divergence refusal logs no auto-resolution"
+# Pre-fix the resolved file was written and kept beside the gate logs; a refusal
+# must leave no such artifact behind.
+[ ! -e "$work/home/project/logs/rebase-auto-feat%2F154-mid-b-docs%2FDECISIONS%2Emd.txt" ] &&
+  pass "a mid-file divergence refusal writes no keep-beside-logs artifact" ||
+  fail "a mid-file divergence refusal wrote a keep-beside-logs artifact"
+git checkout -q main
+printf '# Decisions\n- 2026-01-01 — base entry\n' >docs/DECISIONS.md
+git commit -q -am "chore: restore the decisions fixture (Refs #154)" && git push -q origin main
+
 # Empty-commit skip (unpinned clause): a resolution byte-identical to the current
 # state is SKIPPED, not applied and not refused. The lower branch appends W + Y;
 # the upper appends only Y — a genuine tail collision whose rule resolution equals
