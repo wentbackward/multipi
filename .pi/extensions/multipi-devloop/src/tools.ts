@@ -245,9 +245,12 @@ async function implementerCompletion(ctx: ToolContext, key: string, entry: Dispa
 				env: process.env,
 				stdio: ["ignore", "pipe", "pipe"],
 			});
+			// The try covers BOTH the PR open and the lifecycle label set; the warn names the
+			// step neutrally (ticket #143 review round 2: a label failure after a successful
+			// PR open must not read as a PR failure).
 			setLifecycleLabel(ctx.repoSlug, ticket, "dl/in-review");
 		} catch (e) {
-			warns.push(`could not open the PR: ${(e as Error).message.split("\n")[0]}`);
+			warns.push(`PR/label step failed: ${(e as Error).message.split("\n")[0]}`);
 		}
 	} else if (verdict === "blocked") {
 		try {
