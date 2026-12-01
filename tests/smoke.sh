@@ -1096,8 +1096,9 @@ expect "open-pr is idempotent when the PR exists" "0" \
 
 # --- polish-tail.sh: the accept-tail brake (ticket #105) -----------------------
 # review.max_followup_depth defaults to 2: a ticket with TWO "should-fix follow-up"
-# comments is AT the cap — the next should-fix tail is accepted (findings parked in
-# the single per-area "Polish backlog — <area>" ticket, verdict commented, ticket
+# comments is AT the cap — the next should-fix tail is accepted (findings parked
+# verbatim AS A COMMENT ON THE REVIEWED TICKET — the ticket's own comment thread is
+# the record, no polish-backlog ticket is ever created — verdict commented, ticket
 # labelled dl/approved) instead of re-dispatching. Below the cap the script exits 10
 # and changes nothing. fake-gh offline; node runs the pure decision modules.
 if ! command -v node >/dev/null 2>&1; then
@@ -1112,31 +1113,32 @@ else
   expect "accept-tail at the cap parks the tail and approves (rc 0)" "0" "$rc"
   echo "$out" | grep -qF "ACCEPT-TAIL" && pass "the accept-tail verdict is announced" ||
     fail "no ACCEPT-TAIL line: $out"
-  echo "$out" | grep -qF "Polish backlog — cache" && pass "the backlog title is named" ||
-    fail "backlog title missing: $out"
-  echo "$out" | grep -qF "created" && pass "the first tail creates the backlog" ||
-    fail "creation not announced: $out"
-  pt_backlog=$(gh issue list --state open --json number,title | grep -oE '\{"number":[0-9]+,"title":"Polish backlog — cache"\}' | grep -oE '[0-9]+' | head -1)
-  [ -n "$pt_backlog" ] && [ "$pt_backlog" != "$pt_n" ] && pass "the area backlog ticket was created" ||
-    fail "no distinct backlog ticket (pt=$pt_n backlog=${pt_backlog:-none})"
-  gh issue list --state open --json number,title,body | grep -qF "rename the hot path" &&
-    pass "the findings landed verbatim" || fail "findings missing from the tracker"
+  echo "$out" | grep -qF "parked as a comment on the reviewed ticket" &&
+    pass "the announcement names the parking target (the reviewed ticket's own comment thread)" ||
+    fail "parking target missing from the announcement: $out"
+  gh issue view "$pt_n" --json title,comments | grep -oF "rename the hot path" | wc -l | tr -d ' ' |
+    grep -qx 1 && pass "the findings comment is on the reviewed ticket (exactly once)" ||
+    fail "findings entry not exactly once on the reviewed ticket"
+  expect "no polish-backlog ticket was created (vehicle retired)" "0" \
+    "$(gh issue list --state open --json title | grep -oF "Polish backlog —" | wc -l | tr -d ' ')"
   gh issue view "$pt_n" --json title,comments | grep -qF "accept-tail" &&
     pass "the verdict was commented on the ticket" || fail "no verdict comment on the ticket"
   gh issue list --state open --json number,labels | grep -F "\"number\":$pt_n," | grep -qF '"dl/approved"' &&
     pass "the ticket is dl/approved (gate-ready)" || fail "dl/approved not applied"
-  # An explicit smaller cap is honoured: the same ticket (three rounds planted) is
-  # accepted under review.max_followup_depth = 1, into the SAME backlog (append).
+  # A re-run with the SAME findings at an explicit smaller cap (the ticket now carries
+  # three rounds) is a NO-OP: still accepted (rc 0), but the entry is posted exactly
+  # ONCE — the entry is recognised by its own bytes, never parked twice.
   cp .devloop.json "$work/.smoke-pt-backup"
   printf '{"base_branch":"main","review":{"max_followup_depth":1},"fast_check":"test ! -e fast-fail"}' >.devloop.json
-  printf 'second-round finding\n' >"$work/findings-105b.txt"
-  out=$(bash "$plugin/scripts/polish-tail.sh" "$pt_n" cache "$work/findings-105b.txt" 2>&1); rc=$?
+  out=$(bash "$plugin/scripts/polish-tail.sh" "$pt_n" cache "$work/findings-105.txt" 2>&1); rc=$?
   echo "$out"
   expect "an explicit cap of 1 trips at one round (rc 0)" "0" "$rc"
-  echo "$out" | grep -qF "appended" && pass "the second tail appends to the existing backlog" ||
-    fail "append not announced: $out"
-  expect "still exactly one backlog ticket for the area" "1" \
-    "$(gh issue list --state open --json title | grep -oF "Polish backlog — cache" | wc -l | tr -d ' ')"
+  gh issue view "$pt_n" --json title,comments | grep -oF "rename the hot path" | wc -l | tr -d ' ' |
+    grep -qx 1 && pass "the second at-cap run is a no-op (the entry is still exactly once)" ||
+    fail "the second at-cap run parked the entry again"
+  gh issue view "$pt_n" --json title,comments | grep -oF "accept-tail" | wc -l | tr -d ' ' |
+    grep -qx 1 && pass "the verdict comment is still exactly once" ||
+    fail "the re-run double-posted the verdict"
   mv "$work/.smoke-pt-backup" .devloop.json
   # Below the cap: re-dispatch stands, nothing is parked, labelled or commented.
   pt_n2=$(gh issue create "Auth expiry" "acceptance body" | sed 's|.*/issues/||')
@@ -1148,10 +1150,10 @@ else
     fail "no BELOW-CAP line: $out"
   gh issue view "$pt_n2" --json title,comments | grep -qF "accept-tail" &&
     fail "a verdict comment appeared on a below-cap ticket" || pass "no verdict comment below the cap"
+  gh issue view "$pt_n2" --json title,comments | grep -qF "rename the hot path" &&
+    fail "a findings entry was parked on a below-cap ticket" || pass "no findings entry below the cap"
   [ ! -f "$FAKE_GH_DIR/labels/$pt_n2" ] && pass "no label applied below the cap" ||
     fail "a label was applied below the cap"
-  expect "the below-cap run created no backlog of its own" "1" \
-    "$(gh issue list --state open --json title | grep -oF "Polish backlog —" | wc -l | tr -d ' ')"
   # Usage: no args is a named usage error (rc 2).
   out=$(bash "$plugin/scripts/polish-tail.sh" 2>&1); rc=$?
   expect "polish-tail with no args is a usage error" "2" "$rc"
@@ -1160,7 +1162,6 @@ else
   # Close the section's tickets: later sections count the OPEN issues (the worktree-cleanup
   # board expects exactly its own four), so this section must leave the tracker as it found it.
   gh issue close "$pt_n" >/dev/null
-  gh issue close "$pt_backlog" >/dev/null
   gh issue close "$pt_n2" >/dev/null
 fi
 
