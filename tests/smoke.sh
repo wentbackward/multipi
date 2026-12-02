@@ -5123,7 +5123,7 @@ if wait_for 5000 grep -qF " HEALTHY" "$wl"; then
 else
   fail "watch daemon (stale pidfile): no HEALTHY within 5 s (dead pidfile $DPID blocked the launch?) pidfile=[$(cat "$lvstate/watch.pid" 2>/dev/null)]"
 fi
-expect "watch daemon (stale pidfile): the new daemon took the pidfile (not the dead pid)" "$WD3_PID" "$(cat "$lvstate/watch.pid" 2>/dev/null)"
+expect "watch daemon (stale pidfile): the new daemon took the pidfile (not the dead pid)" "$WD3_PID" "$(pidfile_pid "$lvstate/watch.pid")"
 kill "$WD3_PID" 2>/dev/null || true
 _i=0
 while [ "$_i" -lt 25 ] && kill -0 "$WD3_PID" 2>/dev/null; do sleep 0.2; _i=$((_i + 1)); done
