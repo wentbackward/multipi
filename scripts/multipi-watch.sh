@@ -64,7 +64,11 @@
 #
 # ONE-SHOT RC (pinned in this header and the smoke):
 #   0  check completed (healthy no-op, dedupe-suppressed, or a wake was injected)
-#   4  bad usage / the sidecar file exists but is unreadable
+#   4  bad usage / the sidecar file exists but is unreadable / (--daemon) the
+#      upgrade-replace wait exhausted its cap: a live foreign-stamp resident the new
+#      launcher cannot displace (never two daemons; manual start once the old one exits)
+#      / a refused MULTIPI_WATCH_UPGRADE_STEP_MS=0 (a zero step would spin the
+#      launcher — rejected at startup before the pidfile is touched)
 #   5  nothing to wake: no sidecar, unreadable-adjacent state, or state not active|idle
 #   6  a wake was due but no usable TTY (the kill-and-resume fallback is printed)
 #
@@ -73,6 +77,27 @@
 # --interval (default 60 s), repeat; its output goes to <state>/watch.log. Auto-started
 # detached by the extension's session_start (TUI sessions only); it serves the NEXT session
 # too and self-idles (IDLE:no-sidecar) when nothing is active.
+#
+# The pidfile is VERSION-STAMPED (ticket #149 — the stale-resident incident): one line
+# "<pid>\t<16-hex>". The stamp is the first 16 hex of the sha256 of the concatenated
+# "<sha256>:<path>" lines of the scripts the daemon actually runs (this script + the
+# lib/*.sh it sources, resolved from the script's own dir), written once at acquisition
+# and removed by the existing traps (no clobber hazard). bash parses the script once at
+# startup, so a launcher verifies a live resident the same way the pidfile did — and
+# the PID ITSELF must verify: a live pid whose cmdline does not carry
+# "multipi-watch.sh" + "--daemon" (a recycled pid — an innocent process) is swept like
+# a dead line and NEVER TERMed, whatever the stamp says (ticket #149 review round 1).
+# Within a verified daemon: a live SAME-stamp resident still wins ("already running",
+# exit 0, no kill); a live resident the launcher CANNOT verify as the same code — a
+# legacy numeric-only line (stamp UNKNOWN) or a different stamp — is UPGRADE-replaced:
+# the launcher logs
+# `UPGRADE old=<pid> new-hash=<16hex>` to watch.log, sends TERM and polls (every
+# MULTIPI_WATCH_UPGRADE_STEP_MS, default 5000; capped at MULTIPI_WATCH_UPGRADE_CAP_MS,
+# default 120000 = 2x the 60 s interval — the old daemon's TERM trap is deferred until
+# its in-flight sleep returns, so the cap must absorb one full interval) until the
+# pidfile disappears or the pid dies, then acquires; cap exceeded → `UPGRADE-TIMEOUT
+# old=<pid>` logged and the launcher exits 4 (manual start after the old one exits).
+# A dead pid (either line form) is swept quietly; a corrupt line is removed.
 # Manual --daemon launches need `setsid bash scripts/multipi-watch.sh --daemon &` (or
 # nohup): the script does NOT self-daemonize (left optional on purpose) — the extension's
 # detached spawn is the designed path, and a plain background job dies with its terminal.
@@ -87,6 +112,15 @@
 #                             refused, never read as octal); the issuing clock (same pattern as
 #                             MULTIPI_APPROVE_NOW_MS) — tests drive wake choice without sleeping
 #   MULTIPI_INTERRUPT_TTY     the injection target override (shared with multipi-interrupt.sh)
+#   MULTIPI_WATCH_UPGRADE_STEP_MS integer ms; the upgrade-replace poll step (default
+#                             5000 = 5 s; 0 is refused at startup — the launcher exits
+#                             rc 4 before touching the pidfile: a zero step would spin
+#                             it; malformed ⇒ the default, the runtime-threshold
+#                             posture)
+#   MULTIPI_WATCH_UPGRADE_CAP_MS  integer ms; the upgrade-replace poll cap (default
+#                             120000 = 2x the 60 s interval — the old daemon's deferred
+#                             TERM trap means a live resident may ignore our TERM for up to
+#                             one full interval; malformed ⇒ the default)
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -556,22 +590,122 @@ one_shot() {
   return "$rc"
 }
 
+# watch_stamp: the pidfile version stamp (ticket #149) — the first 16 hex of the sha256
+# of the concatenated "<sha256>:<path>" lines of the scripts this daemon actually runs
+# (this script + every lib it sources, resolved from the script's own dir). Any change
+# to any of the files changes the stamp, so a launcher can verify a live resident runs
+# the same code it was started from. The lib list is a GLOB (review round 1): a
+# future lib the script sources cannot stay invisible to the stamp; the cost — an
+# unrelated lib edit changes the stamp and forces at most one bounded, LOGGED
+# restart — is the trade. Ordering is the lexicographic glob, deterministic.
+watch_stamp() {
+  local s h
+  {
+    for s in "$scripts_dir/multipi-watch.sh" "$scripts_dir"/lib/*.sh; do
+      [ -r "$s" ] || continue
+      h=$(sha256sum "$s" | cut -c1-64)
+      printf '%s:%s\n' "$h" "$s"
+    done
+  } | sha256sum | cut -c1-16
+}
+
+# lv_watch_daemon PID: 0 iff the process's cmdline (NUL separators -> spaces) carries
+# BOTH "multipi-watch.sh" and "--daemon" — the identity a pidfile line must EARN before
+# the launcher trusts its pid (ticket #149 review round 1): the daemon dies
+# abnormally (OOM/SIGKILL leaves the pidfile line) and the kernel may recycle the pid
+# to an innocent process; such a line is stale and must be swept (pidfile removed,
+# acquire) — never TERMed. It reads the command line, not what runs — best effort by
+# design; an unreadable or non-matching cmdline is "not a watch daemon" (the sweep,
+# same as a dead line).
+lv_watch_daemon() {
+  local cmd
+  cmd=$(tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null) || return 1
+  case "$cmd" in
+    *multipi-watch.sh*--daemon* | *--daemon*multipi-watch.sh*) return 0 ;;
+  esac
+  return 1
+}
+
+# upgrade_wait OLD_PID — poll for the release of a UPGRADE-replaced resident: the pid
+# dies or the pidfile disappears. Step MULTIPI_WATCH_UPGRADE_STEP_MS (default 5000),
+# capped at MULTIPI_WATCH_UPGRADE_CAP_MS (default 120000 = 2x the 60 s interval — the
+# old daemon's TERM trap is deferred until its in-flight sleep returns, so the cap must
+# absorb one full interval). rc 0 = released; 1 = cap hit.
+upgrade_wait() {
+  local old=$1 step_ms cap_ms slept=0 tick
+  step_ms=$(int_or "${MULTIPI_WATCH_UPGRADE_STEP_MS:-}" 5000)
+  cap_ms=$(int_or "${MULTIPI_WATCH_UPGRADE_CAP_MS:-}" 120000)
+  tick="$(printf '%d.%03d' $((step_ms / 1000)) $((step_ms % 1000)))"
+  while :; do
+    lv_pid_alive "$old" || return 0
+    [ -f "$pidfile" ] || return 0
+    [ "$slept" -ge "$cap_ms" ] && return 1
+    sleep "$tick"
+    slept=$((slept + step_ms))
+  done
+}
+
+# upgrade_replace OLD_PID — the UPGRADE line, TERM to the old resident, the bounded
+# wait; the pidfile is cleared when the resident releases it. rc 0 = released (the
+# caller acquires); rc 1 = cap hit (UPGRADE-TIMEOUT logged, the caller exits 4 — the
+# single-instance invariant, never two daemons).
+upgrade_replace() {
+  local old=$1 nw rc
+  nw=$(lv_now 2>/dev/null || date +%s%3N)
+  wlog "$nw" "UPGRADE old=${old} new-hash=${my_stamp}"
+  kill -TERM "$old" 2>/dev/null || true
+  rc=0
+  upgrade_wait "$old" || rc=1
+  if [ "$rc" = 0 ]; then rm -f "$pidfile"; else
+    nw=$(lv_now 2>/dev/null || date +%s%3N)
+    wlog "$nw" "UPGRADE-TIMEOUT old=${old}"
+  fi
+  return "$rc"
+}
+
 if [ "$daemon" = 1 ]; then
+  # MULTIPI_WATCH_UPGRADE_STEP_MS=0 is refused before ANY side effect (pidfile, TERM,
+  # log): a zero step never advances the cap, so the launcher would spin on
+  # `sleep 0.000` forever. Usage class, exactly like `--interval 0` — rc 4
+  # (ticket #149 review round 1).
+  case "$(int_or "${MULTIPI_WATCH_UPGRADE_STEP_MS:-}" 5000)" in
+    0) echo "multipi-watch: MULTIPI_WATCH_UPGRADE_STEP_MS must be a positive integer ms" >&2; exit 4 ;;
+  esac
   pidfile="$DL_STATE/watch.pid"
+  my_stamp=$(watch_stamp)
   if [ -f "$pidfile" ]; then
     old=$(cat "$pidfile" 2>/dev/null || true)
+    # "<pid>\t<16-hex>"; a numeric-only line is the LEGACY form (stamp UNKNOWN);
+    # anything else is corrupt.
     case "$old" in
-      '' | *[!0-9]*) rm -f "$pidfile" ;;
+      *$'\t'*) old_pid="${old%%$'\t'*}"; old_hash="${old#*$'\t'}" ;;
+      *)       old_pid="$old";          old_hash="legacy" ;;
+    esac
+    case "$old_pid" in
+      '' | *[!0-9]*) rm -f "$pidfile" ;;   # corrupt line (unchanged)
       *)
-        if lv_pid_alive "$old"; then
-          echo "multipi-watch: already running (pid ${old})"
+        same_stamped=0
+        [[ "$old_hash" =~ ^[0-9a-f]{16}$ ]] && [ "$old_hash" = "$my_stamp" ] && same_stamped=1
+        # A pidfile line is trustworthy only if the pid is alive AND its cmdline
+        # verifies as a watch daemon: a dead daemon's line is stale, and a REUSED pid
+        # (recycled after an abnormal death) belongs to an innocent process we must
+        # never TERM — the line is swept like a dead one (ticket #149 review round 1).
+        live_verified=0
+        lv_pid_alive "$old_pid" && lv_watch_daemon "$old_pid" && live_verified=1
+        if [ "$live_verified" = 1 ] && [ "$same_stamped" = 1 ]; then
+          echo "multipi-watch: already running (pid ${old_pid})"
           exit 0
+        elif [ "$live_verified" = 1 ]; then
+          # A live daemon the launcher cannot verify as the same code (legacy unknown
+          # stamp or a different stamp): UPGRADE-replace it (header, ticket #149).
+          upgrade_replace "$old_pid" || exit 4
+        else
+          rm -f "$pidfile"                # dead pid — or a live pid that failed identity
         fi
-        rm -f "$pidfile"   # stale
         ;;
     esac
   fi
-  printf '%s\n' "$$" >"$pidfile"
+  printf '%s\t%s\n' "$$" "$my_stamp" >"$pidfile"
   trap 'rm -f "$pidfile"' EXIT
   # A trapped TERM must EXIT: bash runs the handler and CONTINUES otherwise (verified),
   # which would turn every `kill` into a pidfile release with a still-running loop.
