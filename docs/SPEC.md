@@ -366,9 +366,21 @@ own rc 2. The named scripts remain fully standalone.
   → at most one nudge per ticket per 24 h, naming the ticket and its question, with
   "now resumable" wording only when every `Depends on #k` is verifiably CLOSED. Deduped: one
   wake per tool-seq AND per 3600 s on the wall axis; blocked and report ledgers are the watch
-  log itself. As `--daemon` (auto-started by TUI sessions, single-instance pidfile) it ticks
-  on a cadence (`MULTIPI_WATCH_NOW_MS` seam). The one-shot rc table is untouched by all of
-  this.
+  log itself. Targeting (ticket #153): every wake resolves its injection target FRESH per
+  check — the `MULTIPI_INTERRUPT_TTY` seam still wins when set; otherwise the sessions
+  registry (`<state>/orchestrator-sessions.json`, schema 1: sessionId → {pid, startedAt} —
+  maintained by the extension's liveness seat: session_start adds, session_shutdown removes;
+  a merge-safe bounded-CAS publish, so co-resident sessions never drop each other's entries)
+  supplies the newest LIVE session with a usable TTY — the CURRENT orchestrator, not the
+  daemon's launcher (whose mounted terminal once swallowed report wakes invisibly); the
+  sidecar's pid is the fallback (a missing/empty/corrupt registry, or a registry whose
+  sessions all lack a TTY, degrades to the pre-#153 targeting). A change of the resolved pid
+  is ledgered in the watch log: `TARGET pid=<n>` on the first recorded resolution,
+  `RETARGET pid=<n>` thereafter (the audit of which session received the wake). The daemon is
+  repo-owned, not launcher-owned: its pidfile is the only ownership token — a live pidfile
+  wins (a second launch, from any TUI session, is a no-op), and a DEAD pidfile is swept at
+  the next launch and taken over; a launcher's death never kills the daemon, and the daemon
+  serves whatever session is current through the registry.
   The daemon's pidfile is VERSION-STAMPED (ticket #149 — the stale-resident incident: bash
   parses the script once at startup, so a liveness-only pidfile can never notice a resident
   running an older file): one line `<pid>\t<16-hex>` — the stamp is the first 16 of the
@@ -391,6 +403,9 @@ own rc 2. The named scripts remain fully standalone.
   rc 4 (never two daemons — the extension's auto-start stays liveness-only, so a launch of
   a newer script self-replaces the older daemon; manual start once the old one exits).
   A dead pid (either line form) is swept quietly; a corrupt line is removed.
+  As `--daemon` (auto-started by TUI sessions, single-instance pidfile) it ticks
+  on a cadence (`MULTIPI_WATCH_NOW_MS` seam). The one-shot rc table is untouched by all of
+  this.
 - `multipi-board.sh` — the one-glance dashboard for a human product owner: pure-read,
   offline-friendly (gh degrades to a local-only render). rc 0 nothing needs the human · 1 ≥1
   `dl/blocked` (rendered first, with its question) · 2 last gate RED or an over-bound child

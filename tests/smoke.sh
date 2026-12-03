@@ -4713,6 +4713,84 @@ expect "watch: a corrupt dispatch.json never wakes (history is lossy)" "1" "$(gr
 rm -f "$lvstate/dispatch.json"
 lvfresh
 
+# (c-s) retargeting (ticket #153): the wake follows the CURRENT session, not the daemon's
+# launcher. The sidecar still names the LAUNCHER's pid (as in the incident) while the
+# extension's sessions registry says a NEWER session is live: the wake flips to it, the flip
+# is ledgered (TARGET → RETARGET), and the per-report marker lands exactly once across the
+# flip. Two real ptys: script(1) listeners, the (b) idiom — their typescripts flush on exit,
+# so the capture asserts come last. `stty cols 400` keeps the long wake line from wrapping
+# at the pty width (the driver wraps at the terminal's columns).
+script -qec 'stty cols 400 rows 24 2>/dev/null; sleep 25' "$work/lv-ptyA.out" >/dev/null 2>&1 & SPIDA=$!
+script -qec 'stty cols 400 rows 24 2>/dev/null; sleep 25' "$work/lv-ptyB.out" >/dev/null 2>&1 & SPIDB=$!
+_ra=""; _rb=""
+for _ in $(seq 1 50); do
+  _ra=$(listener_child_pts "$SPIDA" 2>/dev/null || true)
+  _rb=$(listener_child_pts "$SPIDB" 2>/dev/null || true)
+  [ -n "$_ra" ] && [ -n "$_rb" ] && break; sleep 0.2
+done
+PA_TTY=$(printf '%s\n' "$_ra" | sed -n 1p); PA_PID=$(printf '%s\n' "$_ra" | sed -n 2p)
+PB_TTY=$(printf '%s\n' "$_rb" | sed -n 1p); PB_PID=$(printf '%s\n' "$_rb" | sed -n 2p)
+[ -n "$PA_TTY" ] && [ -n "$PB_TTY" ] && pass "retarget: two captured listeners with distinct ptys are up (A=$PA_TTY B=$PB_TTY)" \
+  || fail "retarget: could not capture two listener ptys (A='$_ra' B='$_rb')"
+lvfresh
+LV_NOW=1000000000000
+LV_REG="$lvstate/orchestrator-sessions.json"
+# The sidecar still names the LAUNCHER session (pid A) — as in the incident. Tick 1: the
+# registry says A too, so delivery establishes the TARGET ledger baseline.
+mkstate idle 1000 0 0 "$PA_PID"
+printf '{"schema":1,"sessions":{"sess-A":{"pid":%s,"startedAt":1700000000000}}}\n' "$PA_PID" >"$LV_REG"
+plant_report_entry 71 implementer done
+lvwatch MULTIPI_INTERRUPT_TTY=
+expect "retarget rc 0: a due report under the registry target is delivered" "0" "$LV_RC"
+expect "retarget log: the first resolution is ledgered as TARGET (the launcher's pid)" "1" "$(grep -cF " TARGET pid=$PA_PID" "$wl" 2>/dev/null)"
+expect "retarget log: the report's marker lands (once)" "1" "$(grep -cF 'REPORT n=71 t=999999000000' "$wl" 2>/dev/null)"
+# Session B joins (newer startedAt). The sidecar is STILL the launcher's (A) — pre-#153
+# would keep waking A's mounted-but-abandoned terminal; now the wake flips to B.
+printf '{"schema":1,"sessions":{"sess-A":{"pid":%s,"startedAt":1700000000000},"sess-B":{"pid":%s,"startedAt":1700000060000}}}\n' "$PA_PID" "$PB_PID" >"$LV_REG"
+printf '{"71":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999900000000,"status":"done","endedAt":999999000000,"report":"STATUS: DONE"},"72":{"pid":1,"role":"implementer","branch":"feat/9-y","worktree":"/wt","startedAt":999900000000,"status":"done","endedAt":999999000001,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+rm -f "$lvstate/reconcile-seen.json"
+lvwatch MULTIPI_INTERRUPT_TTY=
+expect "retarget rc 0: after the flip the due report is still delivered" "0" "$LV_RC"
+expect "retarget log: the flip is ledgered as RETARGET (B's pid, not the launcher's)" "1" "$(grep -cF " RETARGET pid=$PB_PID" "$wl" 2>/dev/null)"
+expect "retarget log: the pre-flip report stays ledgred, not re-sent (REPORT-SKIP seen)" "1" "$(grep -cF 'REPORT-SKIP n=71 seen' "$wl" 2>/dev/null)"
+expect "retarget log: the flipped-in report's marker lands exactly once" "1" "$(grep -cF 'REPORT n=72 t=999999000001' "$wl" 2>/dev/null)"
+lvwatch MULTIPI_INTERRUPT_TTY=
+expect "retarget dedupe: a third tick re-injects NOTHING (the markers hold)" "2" "$(grep -cF ' REPORT ' "$wl" 2>/dev/null)"
+expect "retarget dedupe: the repeats are logged with their reason" "3" "$(grep -cF 'REPORT-SKIP ' "$wl" 2>/dev/null)"
+# Flush the ptys: TERM the listeners (graceful typescript flush), then the orphaned sleeps.
+kill "$SPIDA" 2>/dev/null || true; kill "$SPIDB" 2>/dev/null || true
+wait "$SPIDA" 2>/dev/null || true; wait "$SPIDB" 2>/dev/null || true
+kill "$PA_PID" 2>/dev/null || true; kill "$PB_PID" 2>/dev/null || true
+LA=$(tr -d '\r' <"$work/lv-ptyA.out" 2>/dev/null)
+LB=$(tr -d '\r' <"$work/lv-ptyB.out" 2>/dev/null)
+R71="REPORT LANDED (multipi-watch): #71 implementer -> done — run devloop_status to collect it (act in this turn)."
+R72="REPORT LANDED (multipi-watch): #72 implementer -> done — run devloop_status to collect it (act in this turn)."
+expect "retarget capture: A's pty holds EXACTLY the pre-flip report (the invisible delivery)" "1" "$(printf '%s\n' "$LA" | grep -cxF "$R71")"
+expect "retarget capture: A's pty holds NO post-flip report (the flip is real, not a copy)" "0" "$(printf '%s\n' "$LA" | grep -cxF "$R72")"
+expect "retarget capture: B's pty holds EXACTLY the post-flip report (the later session IS woken)" "1" "$(printf '%s\n' "$LB" | grep -cxF "$R72")"
+expect "retarget capture: B's pty holds NO pre-flip report" "0" "$(printf '%s\n' "$LB" | grep -cxF "$R71")"
+# A registry that names no usable TTY (missing or corrupt) degrades to the sidecar pid —
+# the pre-#153 targeting: a wake is still resolved (never a crash, never a silent give-up),
+# and the no-TTY fallback names the side-car pid it tried. (No pty needed: the sidecar pid's
+# fd 0 is /dev/null, so the rc-6 fallback line is the observable.)
+FBPID=$(bash -c 'sleep 20' </dev/null & echo $!); sleep 0.2
+lvfresh
+mkstate idle 1000 0 0 "$FBPID"
+plant_report_entry 73 verifier interrupted
+rm -f "$LV_REG"
+lvwatch MULTIPI_INTERRUPT_TTY=
+expect "retarget fallback rc 6: a missing registry + a non-tty sidecar pid is the honest no-TTY" "6" "$LV_RC"
+echo "$LV_LINE" | grep -qF "no usable TTY for pid $FBPID" && pass "retarget fallback: a missing registry degrades to the sidecar pid (named in the fallback)" \
+  || fail "retarget fallback line: $LV_LINE"
+printf 'not a registry at all{\n' >"$LV_REG"
+lvwatch MULTIPI_INTERRUPT_TTY=
+expect "retarget fallback rc 6: a corrupt registry degrades identically (history is lossy)" "6" "$LV_RC"
+echo "$LV_LINE" | grep -qF "no usable TTY for pid $FBPID" && pass "retarget fallback: a corrupt registry still resolves the sidecar pid" \
+  || fail "retarget fallback (corrupt) line: $LV_LINE"
+kill "$FBPID" 2>/dev/null || true
+rm -f "$LV_REG" "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
+lvfresh
+
 # (c2) the bounded-poll idiom (#82): the two daemon pins below replace fixed tick-completion
 # sleeps with bounded polls; the idiom's two load-relevant behaviours are pinned here first.
 # A flake is a test that assumes WHEN something async happens; a bounded poll assumes only
@@ -5033,6 +5111,26 @@ expect "watch daemon zero step: no daemon loop was started" "0" "$(daemon_loop_c
 u8=0; u8=$(grep -cF 'UPGRADE' "$wl" 2>/dev/null) || u8=0
 expect "watch daemon zero step: a refused launch leaves no UPGRADE side effects" "0" "$u8"
 pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true   # no stragglers may leak past this section
+# (d2b) the #153 daemon lifecycle boundary: the daemon is repo-owned, not launcher-owned —
+# a DEAD pidfile (a crashed predecessor / a launcher's corpse) is swept at the next launch
+# and the new daemon takes ownership; a LIVE pidfile is never stolen (pinned above).
+mkstate idle 1000 0 0
+lvfresh
+printf '%s\n' "$DPID" >"$lvstate/watch.pid"
+env MULTIPI_HOME="$lvhome" MULTIPI_INTERRUPT_TTY="$WK" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD3_PID=$!
+if wait_for 5000 grep -qF " HEALTHY" "$wl"; then
+  pass "watch daemon (stale pidfile): a dead pidfile is swept and the loop checks (repo-owned, not launcher-owned)"
+else
+  fail "watch daemon (stale pidfile): no HEALTHY within 5 s (dead pidfile $DPID blocked the launch?) pidfile=[$(cat "$lvstate/watch.pid" 2>/dev/null)]"
+fi
+expect "watch daemon (stale pidfile): the new daemon took the pidfile (not the dead pid)" "$WD3_PID" "$(pidfile_pid "$lvstate/watch.pid")"
+kill "$WD3_PID" 2>/dev/null || true
+_i=0
+while [ "$_i" -lt 25 ] && kill -0 "$WD3_PID" 2>/dev/null; do sleep 0.2; _i=$((_i + 1)); done
+kill -9 "$WD3_PID" 2>/dev/null || true
+wait "$WD3_PID" 2>/dev/null || true
+[ -f "$lvstate/watch.pid" ] && fail "watch daemon (stale pidfile): the pidfile leaked" || pass "watch daemon (stale pidfile): the pidfile is released on exit"
+pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true
 # (e) watch --daemon + a malformed clock seam (#80, the #78 review tail): the daemon loop's
 # CHECK-FAILED used to re-invoke lv_now, re-emitting the SAME refusal line a second time onto
 # the daemon's (dropped) stderr while one_shot's own stderr redirect had already parked it in

@@ -364,9 +364,19 @@ export const testSeams = {
 function registerLiveness(pi: ExtensionAPI): void {
 	let dir: string | undefined;
 	let state: liveness.LivenessState | undefined;
+	let activeSessionId: string | undefined; // the session this process currently represents (registry entry)
 	let seq = 0;
 	let lastEventWrite = 0;
 	let timer: ReturnType<typeof setInterval> | undefined;
+
+	/** Fail-soft sessions-registry write (ticket #153): the registry steers the watchdog's
+	 * targeting; bookkeeping must never break a session, and exhaustion of the bounded CAS
+	 * is logged like the sidecar publish (degradation: targeting falls back to the sidecar). */
+	const sessionsWrite = (d: string, id: string, entry: liveness.SessionEntry | null): void => {
+		if (!liveness.publishSessions(d, id, entry)) {
+			console.error("devloop liveness: sessions registry publish abandoned after 3 stale reads (bounded)");
+		}
+	};
 
 	const persist = (): void => {
 		if (!dir || !state) return;
@@ -434,6 +444,14 @@ function registerLiveness(pi: ExtensionAPI): void {
 			};
 			lastEventWrite = now;
 			persist();
+			// #153: the sessions registry — the watchdog targets the CURRENT session, not the
+			// daemon's launcher. Register THIS session (its pid: the wake target), and drop
+			// the entry of the session this process supersedes (a resumed/new session in the
+			// same process is a new document, like the sidecar).
+			const sid = sessionIdOf(ctx);
+			if (activeSessionId && activeSessionId !== sid) sessionsWrite(dir, activeSessionId, null);
+			activeSessionId = sid;
+			sessionsWrite(dir, sid, { pid: process.pid, startedAt: now });
 			if (!timer) {
 				timer = setInterval(() => {
 					if (state) {
@@ -491,6 +509,12 @@ function registerLiveness(pi: ExtensionAPI): void {
 				state.lastTickAt = Date.now();
 				persist();
 			}
+			// #153: remove this session's registry entry — the watchdog must stop targeting
+			// a session that has ended (a dead pid is skipped anyway; this keeps the registry
+			// honest for the "newest live session" rule).
+			const sid = activeSessionId;
+			activeSessionId = undefined;
+			if (sid && dir) sessionsWrite(dir, sid, null);
 			// TERMINAL: pi delivers a trailing tool_execution_end (and possibly more
 			// events) AFTER session_shutdown — the exact shutdown-mid-tool incident of
 			// this ticket. Nulling the in-memory doc makes every later event a no-op,

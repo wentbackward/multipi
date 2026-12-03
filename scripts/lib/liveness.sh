@@ -113,6 +113,82 @@ lv_inject_target() {
   LV_TTY_SRC="fd0"
 }
 
+# lv_sessions_registry: the sessions registry (ticket #153) — the state file the extension's
+# liveness seat maintains (session_start adds an entry, session_shutdown removes it):
+# {"schema":1,"sessions":{"<id>":{"pid":N,"startedAt":N}}}. The watchdog targets wakes at
+# the CURRENT session through it, not at the daemon's launcher.
+lv_sessions_registry() {
+  printf '%s/orchestrator-sessions.json\n' "$DL_STATE"
+}
+
+# lv_session_candidates: one "<startedAt>\t<pid>" line per registry session, sorted NEWEST-
+# first (startedAt desc; pid desc breaks ties deterministically). Soft read (jq first,
+# python3 second — the common.sh rule): a missing/corrupt/wrong-schema registry reads as
+# NOTHING and the caller falls back to the sidecar pid (the pre-#153 behaviour).
+lv_session_candidates() {
+  local reg lines=""
+  reg=$(lv_sessions_registry)
+  [ -f "$reg" ] || return 0
+  if dl_have_jq; then
+    lines=$(jq -r '
+      if type=="object" and (.schema? // 0) == 1 and ((.sessions? | type) == "object") then
+        .sessions | to_entries[]
+        | select((.value | type) == "object")
+        | [(if ((.value.startedAt? | type) == "number") and .value.startedAt? >= 0 then .value.startedAt else 0 end),
+           (if ((.value.pid? | type) == "number") and .value.pid? >= 0 then .value.pid else 0 end)]
+        | @tsv
+      end' "$reg" 2>/dev/null || true)
+  else
+    lines=$(python3 -I - "$reg" 2>/dev/null <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        d = json.load(f)
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict) or d.get("schema") != 1 or not isinstance(d.get("sessions"), dict):
+    sys.exit(0)
+def num(v, lo=0):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < lo:
+        return 0
+    return int(v)
+for v in d["sessions"].values():
+    if not isinstance(v, dict):
+        continue
+    print(f"{num(v.get('startedAt'))}\t{num(v.get('pid'))}")
+PY
+    )
+  fi
+  printf '%s\n' "$lines" | sort -t$'\t' -k1,1nr -k2,2nr
+  return 0
+}
+
+# lv_last_target_pid LOG: the pid of the last TARGET/RETARGET ledger line (0 when none) —
+# the #153 audit ledger of WHICH session received the wake (same watch-log-ledger pattern
+# as lv_last_wake_ts). Only a resolved, TTY-bearing target is recorded by the caller.
+lv_last_target_pid() {
+  awk '$2 == "TARGET" || $2 == "RETARGET" { split($3, kv, "="); if (kv[1] == "pid") t = kv[2] } END { print t + 0 }' "$1" 2>/dev/null || echo 0
+}
+
+# lv_pick_session_pid SIDECAR_PID: prints the wake target pid ("" when unknowable) — the
+# #153 retargeting: the NEWEST live registry session with a usable TTY (lv_tty: /dev/tty or
+# /dev/pts/*); else the sidecar pid (the documented fallback — a missing/empty registry, or
+# a registry whose sessions all lack a TTY, degrades to exactly the pre-#153 targeting).
+lv_pick_session_pid() {
+  local sid=$1 s p
+  while IFS=$'\t' read -r s p; do
+    case "$p" in '' | *[!0-9]*) continue ;; esac
+    lv_pid_alive "$p" || continue
+    lv_tty "$p"
+    if [ -n "$LV_TTY" ]; then
+      printf '%s' "$p"
+      return 0
+    fi
+  done <<<"$(lv_session_candidates)"
+  case "$sid" in '' | *[!0-9]*) : ;; *) printf '%s' "$sid" ;; esac
+  return 0
+}
+
 # lv_no_tty_fallback PID RAW: the printed kill-and-resume instructions (the honest limit of
 # a TTY paste: it cannot reach a detached or dead terminal).
 lv_no_tty_fallback() {
