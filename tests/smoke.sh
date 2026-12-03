@@ -4523,7 +4523,7 @@ lvfresh() { rm -f "$wl" "$WK"; : >"$WK"; }
 # header) cites must be a REAL seam — the header once cited a phantom MULTIPI_TOOL_MS
 # that operators and tests key off.
 expect "watch script: every MULTIPI_* token cited is a real seam (no phantom names)" \
-  "$(printf '%s\n' MULTIPI_APPROVE_NOW_MS MULTIPI_INTERRUPT_TTY MULTIPI_STATUS_STALE_MS MULTIPI_WATCH_BLOCKED_MS MULTIPI_WATCH_NOW_MS MULTIPI_WATCH_TOOL_MS MULTIPI_WATCH_UPGRADE_CAP_MS MULTIPI_WATCH_UPGRADE_STEP_MS | sort -u)" \
+  "$(printf '%s\n' MULTIPI_APPROVE_NOW_MS MULTIPI_BOARD_CHILD_BOUND_MIN MULTIPI_INTERRUPT_TTY MULTIPI_STATUS_STALE_MS MULTIPI_WATCH_BLOCKED_MS MULTIPI_WATCH_NOW_MS MULTIPI_WATCH_STALL_TICKS MULTIPI_WATCH_TOOL_MS MULTIPI_WATCH_UPGRADE_CAP_MS MULTIPI_WATCH_UPGRADE_STEP_MS | sort -u)" \
   "$(grep -oE 'MULTIPI_[A-Z0-9_]+' "$plugin/scripts/multipi-watch.sh" | sort -u)"
 lvfresh
 mkstate idle 1000 0 0
@@ -4640,6 +4640,199 @@ rm -f "$LVSC"
 lvwatch
 expect "watch rc 5: no sidecar (the daemon self-idles)" "5" "$LV_RC"
 lvfresh
+
+# (c-z) zero-progress stall wake (ticket #157): the failure class the heartbeat and the
+# tool-bound conditions both miss — the session is BUSY (a fresh heartbeat every tick) and
+# no single tool is in flight long (each spin dies instantly), yet no loop-state artifact
+# has moved. K consecutive such ticks (MULTIPI_WATCH_STALL_TICKS, canonical decimal,
+# default 6, 0 = disabled, malformed ⇒ the silent default) wake the session once on the
+# shared 3600 s wall axis; ANY triad miss resets the streak (an artifact mtime move — a
+# child report landing among them — an over-bound child, a non-fresh heartbeat). The
+# streak state is <state>/watch-stall.json (last observed artifact mtime + count, atomic;
+# missing/corrupt ⇒ the baseline restarts).
+stall_art() { # stall_art — create the loop-state artifacts, their mtimes pinned to NOW_ART (s)
+  local f
+  rm -rf "$lvstate/reports"
+  rm -f "$lvstate/dispatch.json" "$lvstate/gate-last.txt" "$lvstate/train-green.txt"
+  mkdir -p "$lvstate/reports"
+  printf '{}' >"$lvstate/dispatch.json"
+  printf 'result=green ts=%s detail= logdir=\n' "$LV_NOW" >"$lvstate/gate-last.txt"
+  printf 'feat/x 1111111 2222222\n' >"$lvstate/train-green.txt"
+  printf '# r1\n' >"$lvstate/reports/r1.md"
+  NOW_ART=$((LV_NOW / 1000))
+  for f in "$lvstate/dispatch.json" "$lvstate/gate-last.txt" "$lvstate/train-green.txt" "$lvstate/reports" "$lvstate/reports/r1.md"; do
+    touch -d "@$NOW_ART" "$f"
+  done
+}
+stallget() { # stallget FIELD — one field of the streak state file ("" when missing)
+  if [ -z "${MULTIPI_NO_JQ:-}" ] && command -v jq >/dev/null 2>&1; then jq -r ".${1} // empty" "$lvstate/watch-stall.json" 2>/dev/null
+  else python3 -I -c 'import json,sys
+try:
+    v=json.load(open(sys.argv[2])).get(sys.argv[1])
+except Exception:
+    v=""
+print(v)' "$1" "$lvstate/watch-stall.json" 2>/dev/null; fi
+}
+sleep 300 & STPID=$!
+sleep 0.2
+LV_NOW=1000000000000
+lvfresh; rm -f "$lvstate/watch-stall.json"
+# The artifact baseline is set by the FIRST tick: a loop with state, but nothing moving.
+stall_art
+# A young in-flight child (1 min at the baseline; in bound for the whole section, 480 min).
+printf '{"1":{"pid":%s,"role":"implementer","worktree":"/wt","startedAt":%s,"status":"running"}}\n' "$STPID" "$LV_NOW" >"$lvstate/dispatch.json"
+touch -d "@$NOW_ART" "$lvstate/dispatch.json"
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+expect "stall rc 0: the first tick establishes the artifact baseline (a healthy no-op)" "0" "$LV_RC"
+expect "stall log: the baseline tick logs HEALTHY (the streak is zero)" "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+expect "stall state: the baseline tick persists the artifact mtime and a zero streak" \
+  "1000000000000 0" "$(printf '%s %s' "$(stallget artifactMs)" "$(stallget streak)")"
+# No-move ticks: the streak accrues — no wake before K.
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+expect "stall log: a no-move tick accrues streak 1 (below K — no wake)" "1" "$(grep -cF ' STALL n=1' "$wl" 2>/dev/null)"
+[ -s "$WK" ] && fail "a wake fired below K ticks" || pass "stall: no wake below K ticks"
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+expect "stall log: streak 2 accrues (still below K=3)" "1" "$(grep -cF ' STALL n=2' "$wl" 2>/dev/null)"
+# K consecutive ticks: the stall is due — the exact wake line (ticks, last artifact move,
+# children in flight; the singular "1 child" form pinned here).
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+expect "stall rc 0: K consecutive no-move ticks wake the session" "0" "$LV_RC"
+expect "stall: the exact wake line (3 ticks, artifact move 3m ago, a young child in flight)" \
+  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 3 ticks — last artifact move 3m ago, 1 child in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "$(head -1 "$WK" 2>/dev/null)"
+expect "stall log: the delivered wake is ledgered as a WAKE line (the wall axis sees it)" \
+  "1" "$(grep -cF ' WAKE stall ticks=3 kids=1' "$wl" 2>/dev/null)"
+expect "stall: the wake does NOT bump the tool-seq axis (lastWakeSeq stays -1)" "-1" "$(lvget lastWakeSeq)"
+# An artifact mtime move (dispatch.json touched — the child-report-landing shape) resets
+# the streak: the accumulation restarts instead of continuing at n=4.
+LV_NOW=$((LV_NOW + 60000))
+touch -d "@$((LV_NOW / 1000))" "$lvstate/dispatch.json"
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+expect "stall log: the reset tick is HEALTHY again (the streak does not continue at n=4)" "2" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+expect "stall: no second wake line (the reset restarted the accumulation)" "1" "$(wc -l <"$WK")"
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+expect "stall log: the restarted streak shows n=1 twice (it restarted, it did not continue)" "2" "$(grep -cF ' STALL n=1' "$wl" 2>/dev/null)"
+expect "stall log: the restarted streak shows n=2 twice" "2" "$(grep -cF ' STALL n=2' "$wl" 2>/dev/null)"
+# Third tick of the restarted streak: due AGAIN — but the 3600 s wall axis still holds
+# (the last wake was 4 ticks * 60 s = 240 s ago).
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+expect "stall log: a due repeat inside the 3600 s wall window is suppressed with its reason" \
+  "1" "$(grep -cF ' STALL-SKIP recent ticks=3' "$wl" 2>/dev/null)"
+expect "stall dedupe: the wall window held (still exactly one wake line)" "1" "$(wc -l <"$WK")"
+# Past the wall window: the still-progress-less streak wakes again — it reads 4, not 1:
+# a suppression is NOT a reset.
+LV_NOW=$((LV_NOW + 3600000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+expect "stall: after the window the wake repeats (streak 4 — the count survived the suppression)" \
+  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 4 ticks — last artifact move 1h6m ago, 1 child in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "$(cat "$WK" 2>/dev/null)"
+# An over-bound in-flight child blocks the triad (clause b): no accrual, no wake — a
+# legitimately slow child never starts a streak.
+LV_NOW=$((LV_NOW + 60000))
+printf '{"2":{"pid":%s,"role":"implementer","worktree":"/wt","startedAt":%s,"status":"running"}}\n' "$STPID" "$((LV_NOW - 7200000))" >"$lvstate/dispatch.json"
+touch -d "@$((LV_NOW / 1000))" "$lvstate/dispatch.json"
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2 MULTIPI_BOARD_CHILD_BOUND_MIN=1
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2 MULTIPI_BOARD_CHILD_BOUND_MIN=1
+expect "stall: a child past its bound (2 h against a 1 min bound) blocked every wake" "1" "$(wc -l <"$WK")"
+expect "stall: a second blocked tick accrues nothing (the STALL ledger did not grow)" "4" "$(grep -cF ' STALL n=' "$wl" 2>/dev/null)"
+expect "stall state: a triad miss writes a zero streak (the artifact baseline still advanced)" "0" "$(stallget streak)"
+# A non-fresh heartbeat is a triad miss: a WEDGE tick breaks the streak (dead/idle
+# sessions are the existing conditions' business, not this one's).
+lvfresh; rm -f "$lvstate/watch-stall.json"
+stall_art   # no children in this cycle ({} dispatch)
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2
+expect "stall: a clean baseline again (HEALTHY after the log and state were cleared)" "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2
+expect "stall log: one no-move tick accrues streak 1" "1" "$(grep -cF ' STALL n=1' "$wl" 2>/dev/null)"
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 60000 0 0   # heartbeat 60 s stale — past the 5 x 10 s wedge bound
+lvwatch MULTIPI_STATUS_STALE_MS=10000 MULTIPI_WATCH_STALL_TICKS=2
+expect "stall: the wedge tick is the WEDGE's business (the stronger wake wins the tick)" "1" "$(grep -c '^WEDGE ' "$WK")"
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2
+expect "stall log: after a wedge tick the streak restarts at n=1 (a non-fresh heartbeat is a miss)" "2" "$(grep -cF ' STALL n=1' "$wl" 2>/dev/null)"
+expect "stall log: and never reached n=2 in this log (it would continue if un-reset)" "0" "$(grep -cF ' STALL n=2' "$wl" 2>/dev/null)"
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2
+expect "stall log: the due repeat is suppressed by the shared wall axis (the WEDGE line started the window)" \
+  "1" "$(grep -cF ' STALL-SKIP recent ticks=2' "$wl" 2>/dev/null)"
+# A stall that cannot be delivered: no usable TTY → the existing rc 6 row, and the window
+# does NOT start — the next tick retries into a usable target.
+lvfresh; rm -f "$lvstate/watch-stall.json"
+stall_art
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2            # baseline
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2            # n=1
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2 MULTIPI_INTERRUPT_TTY="$work/nowhere/no-tty"
+expect "stall rc 6: a due stall with no usable TTY (the kill-and-resume fallback is printed)" "6" "$LV_RC"
+expect "stall log: the undelivered stall is logged (the window does NOT start)" \
+  "1" "$(grep -cF ' STALL-NO-TTY ticks=2' "$wl" 2>/dev/null)"
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2
+expect "stall: the retry delivers once a target returns (streak 3 — no restart)" \
+  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 3 ticks — last artifact move 4m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "$(cat "$WK" 2>/dev/null)"
+# Seam posture: 0 disables the wake (the streak still accrues); a malformed value falls
+# back to the default 6 SILENTLY (the runtime-threshold posture — no rc 4, unlike status).
+lvfresh; rm -f "$lvstate/watch-stall.json"
+stall_art
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=0            # baseline
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=0            # n=1
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=0            # n=2
+[ -s "$WK" ] && fail "K=0 fired the wake (0 disables it)" || pass "stall: K=0 disables the wake"
+expect "stall log: with K=0 the streak accrues but never fires" "2" "$(grep -cF ' STALL n=' "$wl" 2>/dev/null)"
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=abc
+expect "stall rc 0: a malformed MULTIPI_WATCH_STALL_TICKS is not refused (silent default 6)" "0" "$LV_RC"
+[ -s "$WK" ] && fail "a malformed K fired the wake (tick 4 against the default 6)" || pass "stall: a malformed K accrues far below the default (no wake at tick 4)"
+expect "stall log: the malformed K accrues at the default pace (streak 3)" "1" "$(grep -cF ' STALL n=3' "$wl" 2>/dev/null)"
+# A missing or corrupt streak state soft-reads as fresh: the baseline restarts, no crash.
+rm -f "$lvstate/watch-stall.json"
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2
+expect "stall: a missing streak file restarts the baseline (HEALTHY, rc 0)" "2" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+printf 'not a streak state{\n' >"$lvstate/watch-stall.json"
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2
+expect "stall: a corrupt streak file soft-reads as fresh (HEALTHY, rc 0)" "3" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+# Cleanup: leave the state exactly as this section found it (later sections key off it).
+kill "$STPID" 2>/dev/null || true
+rm -f "$lvstate/watch-stall.json" "$lvstate/dispatch.json" "$lvstate/gate-last.txt" "$lvstate/train-green.txt"
+rm -rf "$lvstate/reports"
+lvfresh
+# --- end (c-z) zero-progress stall section ---
 
 # (c-r) report-landing wake (ticket #133, fire-and-poll): a child entry that turned
 # terminal (done/crashed/interrupted) with an UNCOLLECTED report injects exactly one wake
