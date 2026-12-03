@@ -4733,7 +4733,7 @@ expect "stall dedupe: the wall window held (still exactly one wake line)" "1" "$
 LV_NOW=$((LV_NOW + 3600000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3
 expect "stall: after the window the wake repeats (streak 4 — the count survived the suppression)" \
-  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 4 ticks — last artifact move 1h6m ago, 1 child in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 4 ticks — last artifact move 1h3m ago, 1 child in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
   "$(cat "$WK" 2>/dev/null)"
 # An over-bound in-flight child blocks the triad (clause b): no accrual, no wake — a
 # legitimately slow child never starts a streak.
@@ -4827,6 +4827,14 @@ LV_NOW=$((LV_NOW + 60000))
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=2
 expect "stall: a corrupt streak file soft-reads as fresh (HEALTHY, rc 0)" "3" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+# The same-class latent crash in the SAFETY-wake tail: a seam TTY pointing at a path that
+# does not exist must be the honest rc 6 (pre-fix: LV_TTY_RAW unbound under set -u → the
+# check died rc 1 before the kill-and-resume fallback was printed).
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 9 780000   # a 13-min tool: the WAKE is due
+lvwatch MULTIPI_INTERRUPT_TTY="$work/nowhere/no-tty"
+expect "wake rc 6: a safety wake with a non-existent seam TTY is the honest no-TTY (not a crash)" "6" "$LV_RC"
+expect "wake log: the safety no-TTY is ledgered (NOTTY)" "1" "$(grep -cF ' NOTTY' "$wl" 2>/dev/null)"
 # Cleanup: leave the state exactly as this section found it (later sections key off it).
 kill "$STPID" 2>/dev/null || true
 rm -f "$lvstate/watch-stall.json" "$lvstate/dispatch.json" "$lvstate/gate-last.txt" "$lvstate/train-green.txt"
