@@ -66,7 +66,9 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
 
 - Issue tracker: tickets, labels (the phase), comments (the audit trail).
 - `$MULTIPI_HOME/<repo>/` (default `~/.multipi/<repo>`, seam `MULTIPI_HOME`): `dispatch.json`
-  (dispatch-state entries), `reports/<key>.md` (child report files), `notes/`, `logs/`,
+  (dispatch-state entries), `reports/<key>.md` (child report files), `watch-stall.json`
+  (the watchdog's zero-progress streak counter: last observed artifact mtime + tick count —
+  ticket #157; lost or corrupt ⇒ the baseline restarts), `notes/`, `logs/`,
   `worktrees/<repo>/` (issue worktrees `<dir>/issue-<n>` + the gate worktree), `scenarios/`
   (scenario store, dark mode).
 - Repo git common dir: `devloop-stop-count` (stop-gate counter, never committed).
@@ -361,7 +363,27 @@ own rc 2. The named scripts remain fully standalone.
   terminal is unreachable, the honest limit).
 - `multipi-watch.sh` — the watchdog. As a one-shot it checks: a tool in flight > 12 min
   (`MULTIPI_WATCH_TOOL_MS`) → WAKE; a heartbeat silent > 10 min → WEDGE (outranks the WAKE);
-  a child that turned terminal in `dispatch.json` with an uncollected report → one `REPORT
+  a zero-progress stall (ticket #157) → `ZERO-PROGRESS STALL …` (outranked by the WEDGE and
+  the long-tool WAKE, outranking the report wake): K consecutive ticks
+  (`MULTIPI_WATCH_STALL_TICKS`, canonical decimal, default 6; 0 = disabled; malformed ⇒
+  silent default) where NO loop-state artifact changed (the newest mtime of `dispatch.json`,
+  the gate-train records and `reports/` is unchanged — and at least one artifact exists: a
+  loop with no state artifacts has nothing to measure, the pre-dispatch phase is the stop
+  gate's business), every in-flight child is within its expected bound (`MULTIPI_BOARD_
+  CHILD_BOUND_MIN`, the board's child-bound seam, default 480 min; 0 = disabled — a
+  legitimately slow child never starts a streak) and the heartbeat is fresh (dead/idle
+  sessions are the existing conditions' business, not this one's) — evaluated on ACTIVE
+  ticks only (the sidecar's state is the authoritative busy/idle signal — "active" = a
+  tool in flight: an idle no-op, e.g. an acked report, stays the plain HEALTHY no-op,
+  never a stall, and a non-active tick neither accrues nor resets the streak — it
+  freezes it). Any triad miss resets
+  the streak (an artifact mtime move — a child report landing among them — an over-bound
+  child, a non-fresh heartbeat); the wake dedupes on the shared 3600 s wall axis (a
+  delivered wake ledgered as a `WAKE stall ticks=<n> kids=<k>` line starts the window; a
+  due repeat logs `STALL-SKIP recent ticks=<n>`, an undelivered one `STALL-NO-TTY
+  ticks=<n>` and starts no window — the existing rc 6 row; accumulating ticks log `STALL
+  n=<n>`); the streak state is `<state>/watch-stall.json` (atomic; lost/corrupt ⇒ a fresh
+  baseline); the one-shot rc table is untouched; a child that turned terminal in `dispatch.json` with an uncollected report → one `REPORT
   LANDED` append per report; an open `dl/blocked` ticket past 4 h (`MULTIPI_WATCH_BLOCKED_MS`)
   → at most one nudge per ticket per 24 h, naming the ticket and its question, with
   "now resumable" wording only when every `Depends on #k` is verifiably CLOSED. Deduped: one
@@ -453,8 +475,9 @@ operator = set for the operator's own sessions/checks):
 | `MULTIPI_SHIM_REAL_GH` / `MULTIPI_SHIM_REAL_GIT` | loop-spawned processes | shim real-binary resolution override (fail closed, never a PATH fallback) |
 | `MULTIPI_STATUS_STALE_MS` / `MULTIPI_STATUS_MEMINFO` / `MULTIPI_STATUS_PI_PAT` | operator | status-script test seams |
 | `MULTIPI_WATCH_TOOL_MS` / `MULTIPI_WATCH_NOW_MS` / `MULTIPI_WATCH_BLOCKED_MS` | operator | watchdog cadence/threshold overrides |
+| `MULTIPI_WATCH_STALL_TICKS` | operator | zero-progress stall streak length in ticks (ticket #157; canonical decimal, default 6; 0 = disabled — the streak still accrues, the wake never fires; malformed ⇒ silent default) |
 | `MULTIPI_WATCH_UPGRADE_STEP_MS` / `MULTIPI_WATCH_UPGRADE_CAP_MS` | operator | the daemon upgrade-replace poll step (default 5 s; 0 is refused — rc 4, a zero step would spin) and cap (default 120 s = 2× the interval; a TERM-resistant verified resident then yields rc 4) |
-| `MULTIPI_BOARD_REPO` / `MULTIPI_BOARD_CHILD_BOUND_MIN` | operator | board tracker-slug override; over-bound child threshold (default 480 min) |
+| `MULTIPI_BOARD_REPO` / `MULTIPI_BOARD_CHILD_BOUND_MIN` | operator | board tracker-slug override; the over-bound child threshold (default 480 min — also the watch's zero-progress triad "no over-bound child" clause, ticket #157) |
 | `MULTIPI_INTERRUPT_TTY` | operator | interrupt-paste target override, shared with multipi-watch.sh (smoke tests; trusted — bypasses the /dev/tty or /dev/pts check) |
 | `MULTIPI_GH_SETTLE_SECONDS` | loop-spawned processes | merge-train: sleep between PR open and the merge-wait poll (default 3 s) |
 | `MULTIPI_PROVIDER` / `MULTIPI_PROBE_TOOL_NAMES` | operator | provider tool-name grammar probe (what-if rename without shipping) |

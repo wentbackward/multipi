@@ -11,6 +11,36 @@
 #     so the default wedge threshold is 10 min) → the stronger wake:
 #     WEDGE SUSPECTED (multipi-watch): no orchestrator heartbeat for <N>min. …
 #   When BOTH fire, the WEDGE (the stronger wake) is chosen.
+#   • A zero-progress stall (ticket #157): K consecutive ticks (MULTIPI_WATCH_STALL_TICKS,
+#     default 6; 0 = disabled; malformed ⇒ the silent default, the runtime-threshold
+#     posture) where the session is spinning yet NOTHING LOOP-SIDE moved: (a) no loop-state
+#     artifact changed — the newest mtime of dispatch.json, the gate-train records
+#     (gate-last.txt, train-green.txt) and reports/ (the dir and its files) is unchanged,
+#     and at least one artifact EXISTS (a loop with no state artifacts has nothing to
+#     measure — the pre-dispatch phase is the stop gate's business, not a stall), (b) every
+#     in-flight child is within its expected bound (MULTIPI_BOARD_CHILD_BOUND_MIN, the
+#     board's own child-bound seam; 0 = disabled) — a legitimately slow child never starts
+#     a streak, and (c) the session heartbeat is FRESH — a dead or wedge-stale session is
+#     the existing conditions' business, not this one's. The triad evaluates on ACTIVE
+#     ticks only — the sidecar's state is the authoritative busy/idle signal ("active" = a
+#     tool in flight): an idle no-op (an acked report, a quiet interlude) must stay the
+#     ordinary HEALTHY no-op, never a stall, so a non-active tick neither accrues nor
+#     resets the streak — it freezes it (an intermittent idle sample mid-spin must not
+#     kill an in-progress streak). A miss on ANY clause zeroes the
+#     streak (an artifact mtime move — a child report landing among them — an over-bound
+#     child, a stale heartbeat all reset it); K consecutive hits make the wake due. Same
+#     tick, same wake channel, one-shot rc table untouched; the WEDGE and the long-tool
+#     WAKE outrank it, it outranks the report wake. The wake line:
+#     ZERO-PROGRESS STALL (multipi-watch): no loop state progress for <N> ticks — last
+#     artifact move <age>, <k> children in flight. …  Accumulating ticks ledger
+#     `STALL n=<n>`; the delivered wake ledgers as a WAKE line (`WAKE stall ticks=<n>
+#     kids=<k>`) so the shared 3600 s wall axis sees it in BOTH directions (a recent
+#     WAKE/WEDGE suppresses a due stall tick — `STALL-SKIP recent ticks=<n>` — and a
+#     delivered stall starts the window); an undelivered one (`STALL-NO-TTY ticks=<n>`,
+#     the existing rc 6 row) starts no window and retries the next tick, like an
+#     undelivered report. The streak state is <state>/watch-stall.json (the last observed
+#     artifact mtime + the count, atomic tmp+rename; a lost or corrupt file reads as a
+#     fresh baseline — a lost counter restarts the streak, the wall axis caps the damage).
 #   DEDUPE: at most one wake per tool.seq (sidecar's lastWakeSeq watermark — raised after a
 #   WAKE) AND at most one wake per 3600 s of wall clock (timestamps in the watch log).
 #   • Blocked-ticket nudge (ticket #104): an open ticket labelled dl/blocked whose blocked
@@ -66,8 +96,8 @@
 #   resolved pid is ledgered in the watch log: TARGET on the first recorded resolution,
 #   RETARGET thereafter (the audit trail of which session received the wake).
 #   Every check appends one line to <state>/watch.log: "<now-ms> <HEALTHY|WAKE|WEDGE|
-#   SUPPRESSED:<reason>|IDLE:<reason>|NOTTY|BUMP-FAILED|BLOCKED…|BL-PROBE|BL-THROTTLED|
-#   REPORT|REPORT-SKIP|REPORT-NO-TTY|TARGET|RETARGET]. BUMP-FAILED: a WAKE was due and
+#   STALL|STALL-SKIP|STALL-NO-TTY|SUPPRESSED:<reason>|IDLE:<reason>|NOTTY|BUMP-FAILED|
+#   BLOCKED…|BL-PROBE|BL-THROTTLED|REPORT|REPORT-SKIP|REPORT-NO-TTY|TARGET|RETARGET]. BUMP-FAILED: a WAKE was due and
 #   injected but its lastWakeSeq bump failed (e.g. no python3) — the 3600 s wall axis caps
 #   the damage, the log surfaces the lost seq axis.
 #
@@ -130,6 +160,13 @@
 #                             120000 = 2x the 60 s interval — the old daemon's deferred
 #                             TERM trap means a live resident may ignore our TERM for up to
 #                             one full interval; malformed ⇒ the default)
+#   MULTIPI_WATCH_STALL_TICKS   canonical decimal integer (the int_or runtime-threshold
+#                             posture — malformed ⇒ the silent default); the zero-progress
+#                             stall streak length in TICKS (ticket #157; default 6; 0 =
+#                             disabled — the streak still accrues, the wake never fires)
+#   MULTIPI_BOARD_CHILD_BOUND_MIN  canonical decimal MINUTES (the board's child-bound
+#                             seam, shared here): the stall triad's "no over-bound
+#                             child" clause (default 480; 0 = disabled)
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -178,6 +215,10 @@ dl_load_config
 tool_bound=$(int_or "${MULTIPI_WATCH_TOOL_MS:-}" 720000)
 stale=$(int_or "${MULTIPI_STATUS_STALE_MS:-}" 120000)
 blocked_bound=$(int_or "${MULTIPI_WATCH_BLOCKED_MS:-}" 14400000)
+stall_ticks=$(int_or "${MULTIPI_WATCH_STALL_TICKS:-}" 6)   # 0 = disabled (ticket #157)
+child_bound_min=$(int_or "${MULTIPI_BOARD_CHILD_BOUND_MIN:-}" 480)   # 0 = disabled (the board's seam)
+bound_ms=$((child_bound_min * 60 * 1000))
+stall_state="$DL_STATE/watch-stall.json"   # the zero-progress streak counter (ticket #157)
 log="$DL_STATE/watch.log"
 mkdir -p "$DL_STATE" 2>/dev/null || true
 lv_now() {
@@ -435,14 +476,49 @@ core_check() {
   local wedge_cond=0 tool_cond=0
   [ "$wedge_age" -gt $((stale * 5)) ] && wedge_cond=1
   [ "$toolseq" -gt 0 ] && [ "$tool_age" -gt "$tool_bound" ] && tool_cond=1
-  if [ "$wedge_cond" = 0 ] && [ "$tool_cond" = 0 ] && [ -z "$reports" ]; then
-    wlog "$now" "HEALTHY"
-    echo "watch: healthy (pid ${pid})"
+
+  # The zero-progress stall triad (ticket #157), evaluated on ACTIVE ticks (the sidecar's
+  # state is the authoritative busy/idle signal — "active" = a tool in flight; an idle
+  # no-op is the ordinary HEALTHY no-op, never a stall) regardless of which wake wins:
+  # (a) at least one loop-state artifact exists and its newest mtime has NOT
+  # moved since the last observation, (b) no in-flight child past its expected bound (or
+  # none in flight), (c) the heartbeat is fresh — a dead or wedge-stale session belongs to
+  # the existing conditions, not this one. A miss on ANY clause zeroes the streak (an
+  # artifact mtime move — a child report landing among them — an over-bound child, a
+  # non-fresh heartbeat all reset it); a hit accrues. K consecutive hits make the wake
+  # due; the dedupe is the shared 3600 s wall axis, like the safety wakes. A non-active
+  # tick neither accrues nor resets: it FREEZES the streak (an intermittent idle sample
+  # mid-spin must not kill an in-progress spin).
+  local art_ms=0 prev_art=0 prev_streak=0 ko kids=0 over=0 streak=0 stall_due=0
+  if [ "$state" = active ]; then
+    art_ms=$(watch_artifact_ms)
+    if [ -f "$stall_state" ]; then
+      prev_art=$(lv_num "$stall_state" artifactMs 0)
+      prev_streak=$(lv_num "$stall_state" streak 0)
+    fi
+    ko=$(watch_children "$now" "$bound_ms")
+    kids=${ko% *}; over=${ko#* }
+    if [ "$art_ms" -gt 0 ] && [ "$art_ms" -eq "$prev_art" ] && [ "$over" = 0 ] && [ "$wedge_age" -le $((stale * 5)) ]; then
+      streak=$((prev_streak + 1))
+    fi
+    stall_write "$art_ms" "$streak"
+    [ "$stall_ticks" -gt 0 ] && [ "$streak" -ge "$stall_ticks" ] && stall_due=1
+  fi
+
+  if [ "$wedge_cond" = 0 ] && [ "$tool_cond" = 0 ] && [ "$stall_due" = 0 ] && [ -z "$reports" ]; then
+    if [ "$streak" -gt 0 ]; then
+      wlog "$now" "STALL n=$streak"
+      echo "watch: zero-progress accumulating (streak ${streak} of ${stall_ticks})"
+    else
+      wlog "$now" "HEALTHY"
+      echo "watch: healthy (pid ${pid})"
+    fi
     return 0
   fi
 
-  # The strongest wake wins: the wedge, then the long tool, then an uncollected report
-  # (a report stays due — unacked — until collected, so losing the race only delays it a tick).
+  # The strongest wake wins: the wedge, then the long tool, then the zero-progress stall,
+  # then an uncollected report (a report stays due — unacked — until collected, so losing
+  # the race only delays it a tick).
   kind=WAKE
   min_n=$((tool_age / 60000))
   msg="WAKE (multipi-watch): ${toolname} has been in flight ${min_n}min. If it is wedged, say so and abort/retry; otherwise continue."
@@ -450,6 +526,10 @@ core_check() {
     kind=WEDGE
     min_n=$((wedge_age / 60000))
     msg="WEDGE SUSPECTED (multipi-watch): no orchestrator heartbeat for ${min_n}min. Check scripts/multipi-status.sh; if dead, kill ${pid} and resume in a fresh session (step 0)."
+  elif [ "$tool_cond" = 0 ] && [ "$stall_due" = 1 ]; then
+    local rc
+    stall_check "$now" "$pid" "$streak" "$kids" "$art_ms" || rc=$?
+    return ${rc:-0}
   elif [ "$tool_cond" = 0 ]; then
     kind=REPORT
   fi
@@ -484,7 +564,7 @@ core_check() {
   fi
   if ! printf '%s\n' "$msg" >"$LV_TARGET" 2>/dev/null; then
     wlog "$now" "NOTTY"
-    lv_no_tty_fallback "$pid" "$LV_TTY_RAW"
+    lv_no_tty_fallback "$pid" "${LV_TTY_RAW:-}"
     return 6
   fi
   if [ "$kind" = WAKE ]; then
@@ -549,6 +629,84 @@ for k, v in st.items():
 PY
   fi
   return 0
+}
+
+# watch_artifact_ms: the newest mtime (ms) of the zero-progress artifact set (0 when none
+# exist): dispatch.json, the gate-train records (gate-last.txt, train-green.txt) and
+# reports/ (the directory AND every file it holds — in-place edits move the file mtime,
+# additions/removals move the dir's). The deliberately loop-side proxy (ticket #157):
+# daemon-observable without session internals.
+watch_artifact_ms() {
+  local d="$DL_STATE/reports" best=0 f m
+  for f in "$DL_STATE/dispatch.json" "$DL_STATE/gate-last.txt" "$DL_STATE/train-green.txt" "$d"; do
+    [ -e "$f" ] || continue
+    m=$(stat -c %Y "$f" 2>/dev/null || true)
+    case "$m" in '' | *[!0-9]*) : ;; *) [ $((m * 1000)) -gt "$best" ] && best=$((m * 1000)) ;; esac
+  done
+  if [ -d "$d" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      m=$(stat -c %Y "$f" 2>/dev/null || true)
+      case "$m" in '' | *[!0-9]*) : ;; *) [ $((m * 1000)) -gt "$best" ] && best=$((m * 1000)) ;; esac
+    done < <(find "$d" -maxdepth 1 -type f 2>/dev/null)
+  fi
+  printf '%s' "$best"
+}
+
+# watch_children NOW BOUND_MS: prints "inflight over" — the dispatch entries that read
+# running with a LIVE pid (the board's in-flight rule); "over" counts the ones past
+# BOUND_MS (0 = the bound is disabled, none over). Soft read: missing/corrupt state is
+# "no children" (history is lossy — never a false triad miss). jq first, python3 second.
+watch_children() {
+  local now=$1 bound_ms=$2 lines="" p s inf=0 over=0 age
+  if [ -f "$DL_STATE/dispatch.json" ]; then
+    if dl_have_jq; then
+      lines=$(jq -r 'to_entries[]
+        | select(((.value | type) == "object") and ((.value.status? // "") == "running"))
+        | [ ((.value.pid? // 0) | if type == "number" then . else 0 end),
+            ((.value.startedAt? // 0) | if type == "number" then . else 0 end) ]
+        | @tsv' "$DL_STATE/dispatch.json" 2>/dev/null || true)
+    else
+      lines=$(python3 -I - "$DL_STATE/dispatch.json" 2>/dev/null <<'PY' || true
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict):
+    sys.exit(0)
+def num(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return 0
+    return int(v)
+for e in d.values():
+    if isinstance(e, dict) and e.get("status") == "running":
+        print(f"{num(e.get('pid'))}\t{num(e.get('startedAt'))}")
+PY
+      )
+    fi
+  fi
+  while IFS=$'\t' read -r p s; do
+    case "$p" in '' | *[!0-9]*) continue ;; esac
+    lv_pid_alive "$p" || continue
+    inf=$((inf + 1))
+    case "$s" in
+      '' | *[!0-9]*) : ;;
+      *)
+        age=$((now - s)); [ "$age" -lt 0 ] && age=0
+        [ "$bound_ms" -gt 0 ] && [ "$age" -gt "$bound_ms" ] && over=$((over + 1))
+        ;;
+    esac
+  done <<<"$lines"
+  printf '%s %s' "$inf" "$over"
+}
+
+# stall_write ART_MS STREAK: the zero-progress streak state (<state>/watch-stall.json),
+# atomic tmp+rename (the extension's writeState pattern). The daemon is the writer; a
+# racing one-shot costs at most one tick of bookkeeping — the wall axis caps any damage.
+stall_write() {
+  printf '{"schema":1,"artifactMs":%s,"streak":%s}\n' "$1" "$2" >"$stall_state.tmp.$$" 2>/dev/null \
+    && mv -f "$stall_state.tmp.$$" "$stall_state" 2>/dev/null || true
 }
 
 # report_check NOW PID REPORTS — the report-landing wake (ticket #133). One wake line
@@ -616,6 +774,46 @@ report_check() {
     return 6
   fi
   [ "$ok" = 1 ] && echo "watch: injected REPORT wake(s) to ${LV_TARGET} (pid ${pid})"
+  return 0
+}
+
+# stall_check NOW PID STREAK KIDS ART_MS: the zero-progress stall wake (ticket #157).
+# Same channel as the safety wakes (resolve_target + a truncate-write paste into the TTY
+# — one line per wake). rc contribution: 0 (delivered, or wall-suppressed — a recent
+# WAKE/WEDGE line holds the shared 3600 s window), 6 (due but no usable TTY — the
+# existing no-TTY row with the kill-and-resume fallback printed; the window does NOT
+# start, so a detached session retries next tick, exactly like an undelivered report).
+# A delivered wake ledgers as a WAKE line, so the wall axis sees it in BOTH directions.
+stall_check() {
+  local now=$1 pid=$2 streak=$3 kids=$4 art_ms=$5
+  local lw kids_txt art_age msg
+  lw=$(lv_last_wake_ts "$log")
+  if [ "$lw" -gt 0 ] && [ $((now - lw)) -lt "$WAKE_DEDUPE_WALL_MS" ]; then
+    wlog "$now" "STALL-SKIP recent ticks=$streak"
+    echo "watch: zero-progress wake suppressed (last wake < 3600 s ago)"
+    return 0
+  fi
+  if [ "$art_ms" -gt 0 ]; then
+    art_age=$((now - art_ms)); [ "$art_age" -lt 0 ] && art_age=0
+    art_age="$(lv_human_dur "$art_age") ago"
+  else
+    art_age="never"
+  fi
+  case "$kids" in 1) kids_txt="1 child" ;; *) kids_txt="${kids} children" ;; esac
+  msg="ZERO-PROGRESS STALL (multipi-watch): no loop state progress for ${streak} ticks — last artifact move ${art_age}, ${kids_txt} in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)."
+  resolve_target "$pid"
+  if [ -z "$LV_TARGET" ] || [ ! -e "$LV_TARGET" ]; then
+    wlog "$now" "STALL-NO-TTY ticks=$streak"
+    lv_no_tty_fallback "$pid" "${LV_TTY_RAW:-}"
+    return 6
+  fi
+  if ! printf '%s\n' "$msg" >"$LV_TARGET" 2>/dev/null; then
+    wlog "$now" "STALL-NO-TTY ticks=$streak"
+    lv_no_tty_fallback "$pid" "${LV_TTY_RAW:-}"
+    return 6
+  fi
+  wlog "$now" "WAKE stall ticks=$streak kids=$kids"
+  echo "watch: injected STALL wake to ${LV_TARGET} (pid ${pid})"
   return 0
 }
 
