@@ -4647,8 +4647,12 @@ lvfresh
 # has moved. K consecutive such ticks (MULTIPI_WATCH_STALL_TICKS, canonical decimal,
 # default 6, 0 = disabled, malformed ⇒ the silent default) wake the session once on the
 # shared 3600 s wall axis; ANY triad miss resets the streak (an artifact mtime move — a
-# child report landing among them — an over-bound child, a non-fresh heartbeat). The
-# streak state is <state>/watch-stall.json (last observed artifact mtime + count, atomic;
+# child report landing among them — an over-bound child, a non-fresh heartbeat). The triad
+# evaluates on ACTIVE ticks only — the sidecar's state is the authoritative busy/idle signal
+# ("active" = a tool in flight): an idle session with an unchanged artifact set is the
+# ordinary no-op (a HEALTHY line, never a stall), and an idle tick mid-spin FREEZES the
+# streak (an intermittent idle sample must not reset an in-progress spin). The streak
+# state is <state>/watch-stall.json (last observed artifact mtime + count, atomic;
 # missing/corrupt ⇒ the baseline restarts).
 stall_art() { # stall_art — create the loop-state artifacts, their mtimes pinned to NOW_ART (s)
   local f
@@ -4795,6 +4799,30 @@ lvwatch MULTIPI_WATCH_STALL_TICKS=2
 expect "stall: the retry delivers once a target returns (streak 3 — no restart)" \
   "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 3 ticks — last artifact move 4m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
   "$(cat "$WK" 2>/dev/null)"
+# The #133 interaction: the triad evaluates only on ACTIVE ticks. The sidecar's state is
+# the authoritative busy/idle signal ("active" = a tool in flight; the report no-op
+# fixtures are idle). An idle session with an unchanged artifact set is the ordinary no-op
+# (a HEALTHY line — the acked-report tick must stay visible as healthy), never a stall,
+# and an idle tick mid-spin freezes the streak (intermittent idle samples must not reset
+# an in-progress spin).
+LV_NOW=$((LV_NOW + 60000))
+mkstate idle 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=6
+expect "stall: an idle tick with an unchanged artifact set is the ordinary no-op (#133's acked-report shape — HEALTHY, no accrual)" "2" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+expect "stall state: an idle tick neither advances nor resets the streak (keeps 3)" "3" "$(stallget streak)"
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=6
+expect "stall: the next active tick continues the frozen streak (n=4 — not a fresh baseline)" "1" "$(grep -cF ' STALL n=4' "$wl" 2>/dev/null)"
+LV_NOW=$((LV_NOW + 60000))
+mkstate idle 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=6
+expect "stall: an idle tick mid-spin freezes the streak (HEALTHY — a healthy no-op stays visible)" "3" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+expect "stall state: the frozen streak survived the idle tick (4)" "4" "$(stallget streak)"
+LV_NOW=$((LV_NOW + 60000))
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=6
+expect "stall: the next active tick continues past the freeze (n=5)" "1" "$(grep -cF ' STALL n=5' "$wl" 2>/dev/null)"
 # Seam posture: 0 disables the wake (the streak still accrues); a malformed value falls
 # back to the default 6 SILENTLY (the runtime-threshold posture — no rc 4, unlike status).
 lvfresh; rm -f "$lvstate/watch-stall.json"
