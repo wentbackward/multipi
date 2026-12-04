@@ -21,7 +21,12 @@
 #     in-flight child is within its expected bound (MULTIPI_BOARD_CHILD_BOUND_MIN, the
 #     board's own child-bound seam; 0 = disabled) — a legitimately slow child never starts
 #     a streak, and (c) the session heartbeat is FRESH — a dead or wedge-stale session is
-#     the existing conditions' business, not this one's. A miss on ANY clause zeroes the
+#     the existing conditions' business, not this one's. The triad evaluates on ACTIVE
+#     ticks only — the sidecar's state is the authoritative busy/idle signal ("active" = a
+#     tool in flight): an idle no-op (an acked report, a quiet interlude) must stay the
+#     ordinary HEALTHY no-op, never a stall, so a non-active tick neither accrues nor
+#     resets the streak — it freezes it (an intermittent idle sample mid-spin must not
+#     kill an in-progress streak). A miss on ANY clause zeroes the
 #     streak (an artifact mtime move — a child report landing among them — an over-bound
 #     child, a stale heartbeat all reset it); K consecutive hits make the wake due. Same
 #     tick, same wake channel, one-shot rc table untouched; the WEDGE and the long-tool
@@ -472,28 +477,33 @@ core_check() {
   [ "$wedge_age" -gt $((stale * 5)) ] && wedge_cond=1
   [ "$toolseq" -gt 0 ] && [ "$tool_age" -gt "$tool_bound" ] && tool_cond=1
 
-  # The zero-progress stall triad (ticket #157), evaluated EVERY tick regardless of which
-  # wake wins: (a) at least one loop-state artifact exists and its newest mtime has NOT
+  # The zero-progress stall triad (ticket #157), evaluated on ACTIVE ticks (the sidecar's
+  # state is the authoritative busy/idle signal — "active" = a tool in flight; an idle
+  # no-op is the ordinary HEALTHY no-op, never a stall) regardless of which wake wins:
+  # (a) at least one loop-state artifact exists and its newest mtime has NOT
   # moved since the last observation, (b) no in-flight child past its expected bound (or
   # none in flight), (c) the heartbeat is fresh — a dead or wedge-stale session belongs to
   # the existing conditions, not this one. A miss on ANY clause zeroes the streak (an
   # artifact mtime move — a child report landing among them — an over-bound child, a
   # non-fresh heartbeat all reset it); a hit accrues. K consecutive hits make the wake
-  # due; the dedupe is the shared 3600 s wall axis, like the safety wakes.
-  local art_ms prev_art=0 prev_streak=0 ko kids=0 over=0 streak=0 stall_due=0
-  art_ms=$(watch_artifact_ms)
-  if [ -f "$stall_state" ]; then
-    prev_art=$(lv_num "$stall_state" artifactMs 0)
-    prev_streak=$(lv_num "$stall_state" streak 0)
+  # due; the dedupe is the shared 3600 s wall axis, like the safety wakes. A non-active
+  # tick neither accrues nor resets: it FREEZES the streak (an intermittent idle sample
+  # mid-spin must not kill an in-progress spin).
+  local art_ms=0 prev_art=0 prev_streak=0 ko kids=0 over=0 streak=0 stall_due=0
+  if [ "$state" = active ]; then
+    art_ms=$(watch_artifact_ms)
+    if [ -f "$stall_state" ]; then
+      prev_art=$(lv_num "$stall_state" artifactMs 0)
+      prev_streak=$(lv_num "$stall_state" streak 0)
+    fi
+    ko=$(watch_children "$now" "$bound_ms")
+    kids=${ko% *}; over=${ko#* }
+    if [ "$art_ms" -gt 0 ] && [ "$art_ms" -eq "$prev_art" ] && [ "$over" = 0 ] && [ "$wedge_age" -le $((stale * 5)) ]; then
+      streak=$((prev_streak + 1))
+    fi
+    stall_write "$art_ms" "$streak"
+    [ "$stall_ticks" -gt 0 ] && [ "$streak" -ge "$stall_ticks" ] && stall_due=1
   fi
-  ko=$(watch_children "$now" "$bound_ms")
-  kids=${ko% *}; over=${ko#* }
-  streak=0
-  if [ "$art_ms" -gt 0 ] && [ "$art_ms" -eq "$prev_art" ] && [ "$over" = 0 ] && [ "$wedge_age" -le $((stale * 5)) ]; then
-    streak=$((prev_streak + 1))
-  fi
-  stall_write "$art_ms" "$streak"
-  [ "$stall_ticks" -gt 0 ] && [ "$streak" -ge "$stall_ticks" ] && stall_due=1
 
   if [ "$wedge_cond" = 0 ] && [ "$tool_cond" = 0 ] && [ "$stall_due" = 0 ] && [ -z "$reports" ]; then
     if [ "$streak" -gt 0 ]; then

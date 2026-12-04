@@ -98,14 +98,17 @@ bootstrap another project, the **`devloop-setup` skill**.
   pidfile, `MULTIPI_WATCH_TOOL_MS`/`MULTIPI_WATCH_NOW_MS` seams) wakes a tool in flight > 12 min
   or a heartbeat silent > 10 min — deduped to one wake per tool-seq and per 3600 s.
   A zero-progress stall (ticket #157, `MULTIPI_WATCH_STALL_TICKS` ticks, default 6;
-  0 = disabled) is the fourth one-shot condition: the session is BUSY (fresh
+  0 = disabled) is the fourth one-shot condition: the session is BUSY (ACTIVE — the
+  sidecar's state is the authoritative busy/idle signal — and a fresh
   heartbeat) and no single tool is in flight long (each spin dies instantly), yet no
-  loop-state artifact moved — K consecutive ticks with unchanged mtimes of
+  loop-state artifact moved — K consecutive ACTIVE ticks with unchanged mtimes of
   `dispatch.json`, the gate-train records and `reports/`, every in-flight child within
   its expected bound (`MULTIPI_BOARD_CHILD_BOUND_MIN`, the board's child-bound seam)
   and a fresh heartbeat (dead/idle sessions are the existing conditions' business).
   Any triad miss resets the streak (an artifact mtime move — a child report landing
-  among them — an over-bound child, a non-fresh heartbeat); the wake (`ZERO-PROGRESS
+  among them — an over-bound child, a non-fresh heartbeat) and a non-active tick
+  neither accrues nor resets it (frozen — an idle no-op stays the plain HEALTHY
+  no-op); the wake (`ZERO-PROGRESS
   STALL …`, outranked by WEDGE and the tool WAKE) dedupes on the shared 3600 s wall
   axis (ledgered as a `WAKE stall` line; tokens `STALL n=` / `STALL-SKIP recent` /
   `STALL-NO-TTY ticks=`) and the streak lives in `<state>/watch-stall.json` (lost ⇒
@@ -260,14 +263,18 @@ is a seam; never introduce undocumented ones.
   a corrupt line is removed (DECISIONS.md 2026-11-30, #149).
 - `MULTIPI_WATCH_STALL_TICKS` — zero-progress stall wake (ticket #157), NOT a
   child seam: the streak length (in ticks) at which the watchdog wakes a session
-  that is spinning yet making no loop progress — every tick of the streak must
+  that is spinning yet making no loop progress — every ACTIVE tick of the streak must
   show no loop-state artifact changed (mtimes of `dispatch.json`, the gate-train
   records, `reports/` — and at least one artifact must exist: a loop with no
   state artifacts has nothing to measure, the pre-dispatch phase is the stop
   gate's business), no in-flight child past its expected bound (the clause reuses
   `MULTIPI_BOARD_CHILD_BOUND_MIN`, the board's child-bound seam, default 480 min,
   0 = disabled — a legitimately slow child never starts a streak), and a fresh
-  heartbeat. Canonical decimal, default 6, 0 = disabled (the streak still accrues,
+  heartbeat. The triad evaluates on active ticks only (the sidecar's state is the
+  busy/idle signal — "active" = a tool in flight); a non-active tick neither accrues
+  nor resets the streak (it freezes it — an idle no-op, e.g. an acked report, stays
+  the plain HEALTHY no-op, not a stall). Canonical decimal, default 6, 0 = disabled
+  (the streak still accrues,
   the wake never fires); malformed ⇒ silent default. The streak resets on any
   triad miss; the wake dedupes on the shared 3600 s wall axis (a delivered wake
   ledgered as `WAKE stall ticks=<n> kids=<k>` starts the window, a due

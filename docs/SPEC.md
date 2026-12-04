@@ -372,7 +372,11 @@ own rc 2. The named scripts remain fully standalone.
   gate's business), every in-flight child is within its expected bound (`MULTIPI_BOARD_
   CHILD_BOUND_MIN`, the board's child-bound seam, default 480 min; 0 = disabled — a
   legitimately slow child never starts a streak) and the heartbeat is fresh (dead/idle
-  sessions are the existing conditions' business, not this one's). Any triad miss resets
+  sessions are the existing conditions' business, not this one's) — evaluated on ACTIVE
+  ticks only (the sidecar's state is the authoritative busy/idle signal — "active" = a
+  tool in flight: an idle no-op, e.g. an acked report, stays the plain HEALTHY no-op,
+  never a stall, and a non-active tick neither accrues nor resets the streak — it
+  freezes it). Any triad miss resets
   the streak (an artifact mtime move — a child report landing among them — an over-bound
   child, a non-fresh heartbeat); the wake dedupes on the shared 3600 s wall axis (a
   delivered wake ledgered as a `WAKE stall ticks=<n> kids=<k>` line starts the window; a
