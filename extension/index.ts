@@ -373,11 +373,19 @@ function registerLiveness(pi: ExtensionAPI): void {
 	/**
 	 * Wake-inbox delivery (ticket #163): the in-session consumption seat. The watchdog
 	 * daemon WRITES wake intents to <state>/wake-inbox; every live orchestrator session
-	 * drains it on its liveness tick via pi.sendUserMessage (queueing is pi's own) and the
-	 * delivery is consumed structurally — moved to consumed/ only AFTER a successful send.
-	 * A rejection leaves the intent pending and is logged once per intent (loggedWakeFailures);
-	 * the next tick retries inherently. Sessions are per-project and intents are per-project:
-	 * any live session's extension consumes first — the resumed-session semantics.
+	 * drains it on its liveness tick via pi.sendUserMessage and the delivery is consumed
+	 * structurally — moved to consumed/ only AFTER a successful send. The send MUST carry
+	 * `deliverAs: "steer"` (review round 1 MUST FIX 1): pi REJECTS a sendUserMessage while
+	 * the agent is streaming unless a delivery mode is declared, and the runtime binding
+	 * folds that rejection into an extension error the seat cannot observe — an options-less
+	 * send mid-turn would mark an UNDELIVERED intent consumed, recreating the very
+	 * false-positive-delivery class this channel replaces. "steer" is the wake-correct mode:
+	 * an idle session still triggers a turn immediately, a streaming session gets the wake
+	 * folded into the CURRENT turn (the stall/wedge wakes fire precisely mid-turn).
+	 * A rejection still leaves the intent pending and is logged once per intent
+	 * (loggedWakeFailures); the next tick retries inherently. Sessions are per-project and
+	 * intents are per-project: any live session's extension consumes first — the
+	 * resumed-session semantics.
 	 */
 	const loggedWakeFailures = new Set<string>();
 	const drainWakes = (): void => {
@@ -385,12 +393,13 @@ function registerLiveness(pi: ExtensionAPI): void {
 		void drainWakeInbox(
 			dir,
 			(message) => {
-				pi.sendUserMessage(message);
+				pi.sendUserMessage(message, { deliverAs: "steer" });
 			},
 			{
 				logged: loggedWakeFailures,
 				logFailure: (intent, err) => {
-					console.error(`devloop wake-inbox: sendUserMessage for ${intent.seq} (${intent.kind}) was rejected — the intent stays pending and retries on the next tick: ${(err as Error).message}`);
+					const why = err instanceof Error ? err.message : String(err);
+					console.error(`devloop wake-inbox: sendUserMessage for ${intent.seq} (${intent.kind}) was rejected — the intent stays pending and retries on the next tick: ${why}`);
 				},
 			},
 		).catch(() => {
