@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { evaluateStopGate, countStartable, readLoopHolds } from "../../extension/src/stopgate.ts";
+import { evaluateStopGate, countStartable, readLoopHolds, classifyDrive, driveFingerprint, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
 import type { IssueInfo, LoopHold } from "../../extension/src/stopgate.ts";
 
 const base = {
@@ -419,6 +419,26 @@ test("declared hold: every startable ticket held -> settle with ONE held info li
 	const deep = evaluateStopGate({ ...base, issues: hotPair, holds: [hold([169, 170], 168)], lastDriveFingerprint: "fp", driveBlocks: 99 });
 	assert.equal(deep.action, "pass");
 	assert.ok(deep.audit);
+	// NIT (review round 1): the info line names only the STARTABLE held tickets — a hold
+	// list wider than the dispatch class (e.g. also covering a blocked ticket) must not
+	// imply blocked work was withheld.
+	const wide = evaluateStopGate({ ...base, issues: [...hotPair, { number: 7, blocked: true, deps: [] }], holds: [hold([169, 170, 7], 168)] });
+	assert.equal(wide.action, "pass");
+	assert.ok(!wide.audit!.includes("#7"), `the info line names only startable tickets: ${wide.audit}`);
+});
+
+test("declared hold: the fingerprint sees the withheld set — a stale pre-hold fingerprint never triggers the K-release while a hold is active", () => {
+	// Mutation pin (review round 1 SHOULD FIX 2): the fingerprint must be computed over the
+	// HOLD-ADJUSTED drive class. If it were computed over the unfiltered class, a hold
+	// declared mid-K-cycle would inherit the pre-hold fingerprint and release at block K
+	// while an unheld startable ticket still waits.
+	const issues = [...hotPair, { number: 8, blocked: false, deps: [] }];
+	const i = { ...base, issues, holds: [hold([169], 168)] };
+	const preHoldCls = classifyDrive(issues, [], [], { on: false, covered: [] });
+	assert.ok(preHoldCls.dispatchable.includes(169) && preHoldCls.dispatchable.includes(8), "precondition: both startable before the hold");
+	const d = evaluateStopGate({ ...i, lastDriveFingerprint: driveFingerprint(i, preHoldCls), driveBlocks: DRIVE_REPEAT_LIMIT });
+	assert.equal(d.action, "block", "the hold changed the drive state — the K-cycle re-blocks instead of releasing on the stale pre-hold fingerprint");
+	assert.match(d.message, /#8/, "the unheld startable still drives");
 });
 
 test("declared hold: only the held tickets drop out — the remaining startable still drives, the held one is not named", () => {
