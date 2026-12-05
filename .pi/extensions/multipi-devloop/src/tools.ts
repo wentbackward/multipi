@@ -39,6 +39,7 @@ import {
 	readDriveState,
 	writeDriveState,
 	resetDriveState,
+	readLoopHolds,
 } from "./stopgate.ts";
 import { runGateTrain, type GateOutcome } from "./gate.ts";
 import { runMergeTrain, type MergeOutcome } from "./merge.ts";
@@ -975,6 +976,12 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 		// survives session restarts; any change to the drive state resets the count).
 		const dpath = driveStatePath(ctx.cfg.root);
 		const dstate = readDriveState(dpath);
+		// Declared orchestrator holds (ticket #164): the raw registry read (missing/corrupt ⇒
+		// []) plus the expiry facts — every ticket whose dispatch entry is terminal. Expiry is
+		// evaluated inside the gate, BEFORE any suppression (the anti-masking invariant).
+		const holdBlockersTerminal = Object.keys(state)
+			.filter((k) => /^\d+$/.test(k) && state[k].status !== "running")
+			.map(Number);
 		const decision = evaluateStopGate({
 			fastCheckPassed: fc.passed,
 			fastCheckTail: fc.tail,
@@ -1004,6 +1011,8 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			covered: storeOn ? coveredTicketsFromScan(scanStore(ctx.paths.scenariosDir)) : [],
 			lastDriveFingerprint: dstate?.fp,
 			driveBlocks: dstate?.n ?? 0,
+			holds: readLoopHolds(ctx.stateDir),
+			holdBlockersTerminal,
 		});
 		if (decision.action === "pass") {
 			if (decision.gaveUp) {
