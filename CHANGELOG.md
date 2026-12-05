@@ -29,8 +29,9 @@ false-positive delivery. TIOCSTI injection is `EIO` on Linux ≥ 2.6.39 kernels;
 honest paste from a detached daemon.
 
 The channel is now a **wake inbox**: `<state>/wake-inbox/<seq>-<kind>.json` intents that any
-live orchestrator session's extension delivers via `pi.sendUserMessage` (pi queues
-mid-turn) and moves to `consumed/` — consumed = delivered, structurally. The daemon sweeps
+live orchestrator session's extension delivers via `pi.sendUserMessage`
+(`deliverAs: "steer"` — pi rejects a mid-stream send without a delivery mode) and moves to
+`consumed/` — consumed = delivered, structurally. The daemon sweeps
 expired intents (`MULTIPI_WAKE_INBOX_TTL_MS`, default 24h) and escalates one unconsumed
 past `MULTIPI_WAKE_INBOX_GRACE_MS` (default 120s) with a stalled heartbeat as
 `WAKE-DEAD session=<pid>` + the kill-and-resume hint; `multipi-board.sh` renders
