@@ -68,7 +68,10 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
 - `$MULTIPI_HOME/<repo>/` (default `~/.multipi/<repo>`, seam `MULTIPI_HOME`): `dispatch.json`
   (dispatch-state entries), `reports/<key>.md` (child report files), `watch-stall.json`
   (the watchdog's zero-progress streak counter: last observed artifact mtime + tick count —
-  ticket #157; lost or corrupt ⇒ the baseline restarts), `notes/`, `logs/`,
+  ticket #157; lost or corrupt ⇒ the baseline restarts), `loop-holds.json` (the DECLARED
+  orchestrator holds: `[{tickets, reason, heldAt, blocker}]` — the stop-gate withholds held
+  tickets from its dispatch nudge and the board surfaces them; ticket #164; missing/corrupt
+  or entries without a positive blocker read as no holds), `notes/`, `logs/`,
   `worktrees/<repo>/` (issue worktrees `<dir>/issue-<n>` + the gate worktree), `scenarios/`
   (scenario store, dark mode).
 - Repo git common dir: `devloop-stop-count` (stop-gate counter, never committed).
@@ -109,7 +112,15 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   *unbounded*, because that is the loop's job. A delivered (done) branch whose ticket still sits
   in the review window with no running review also drives (the late-report drive). With the
   scenario store on, "startable" additionally requires a valid `t<n>-` scenario in the store
-  (unreadable store covers nothing — fail-closed). A broken gate never wedges the session: it
+  (unreadable store covers nothing — fail-closed). **Declared holds** (ticket #164):
+  tickets the orchestrator legitimately withholds in `<state>/loop-holds.json` (same-hot-file
+  pairing, rule-capacity, operator stop) leave the dispatch clause; when every startable
+  ticket is held the gate settles with ONE informational console line (`held: … — settling`)
+  instead of re-injecting the dispatch nudge — the K-repeat backstop is never burned. Expiry
+  runs BEFORE suppression (the anti-masking invariant): a hold whose blocker ticket is closed
+  or whose blocker dispatch entry is terminal expires at gate-read time and its tickets nudge
+  again the same turn. Only the dispatch clause is affected — the review/gate/merge clauses
+  own pipeline work and ignore holds. A broken gate never wedges the session: it
   fails open, reporting the error.
 - **Format-on-edit** (`tool_result`): after a successful write/edit, if `format` is configured
   and the file matches `format_extensions` (plain suffix matching — list every distinct
@@ -453,7 +464,12 @@ own rc 2. The named scripts remain fully standalone.
   offline-friendly (gh degrades to a local-only render). rc 0 nothing needs the human · 1 ≥1
   `dl/blocked` (rendered first, with its question) · 2 last gate RED, an over-bound child,
   or a wake-inbox intent past its escalation grace (ticket #163: nothing is consuming) —
-  2 shadows 1 · 4 bad usage / unreadable state.
+  2 shadows 1 · 4 bad usage / unreadable state. Declared holds (ticket #164) render as
+  `holds: …` lines (ticket, age, reason, blocker) with the gate's expiry rule applied —
+  an expired hold (blocker closed or its dispatch entry terminal) does not render, and a
+  hold aged past `MULTIPI_BOARD_HOLD_MS` (default 4h) renders a `└─ Q: HOLD …` question
+  line; the rc contract is deliberately UNAFFECTED by holds (a hold is a machine-verifiable
+  wait — its genuinely-stuck shape expires into the gate's nudge on its own).
 
 ## 12. Exit-code contracts
 
@@ -501,6 +517,7 @@ operator = set for the operator's own sessions/checks):
 | `MULTIPI_WATCH_UPGRADE_STEP_MS` / `MULTIPI_WATCH_UPGRADE_CAP_MS` | operator | the daemon upgrade-replace poll step (default 5 s; 0 is refused — rc 4, a zero step would spin) and cap (default 120 s = 2× the interval; a TERM-resistant verified resident then yields rc 4) |
 | `MULTIPI_BOARD_REPO` / `MULTIPI_BOARD_CHILD_BOUND_MIN` | operator | board tracker-slug override; the over-bound child threshold (default 480 min — also the watch's zero-progress triad "no over-bound child" clause, ticket #157) |
 | `MULTIPI_WAKE_INBOX_TTL_MS` / `MULTIPI_WAKE_INBOX_GRACE_MS` | operator | the wake inbox (ticket #163): intent TTL (default 86400000 = 24 h — the daemon's sweep expires unconsumed intents, bounding accumulation) and escalation grace (default 120000 — unconsumed past it with a non-advancing heartbeat raises `WAKE-DEAD`; the board's past-grace rc-2 class reads the same seam); both malformed ⇒ silent default (the runtime-threshold posture) |
+| `MULTIPI_BOARD_HOLD_MS` | operator | the board's aged-hold threshold (canonical decimal ms, default 14400000 = 4h; malformed ⇒ silent default) — past it an active declared hold (ticket #164) renders as a `└─ Q: HOLD` question line; the rc contract is untouched |
 | `MULTIPI_GH_SETTLE_SECONDS` | loop-spawned processes | merge-train: sleep between PR open and the merge-wait poll (default 3 s) |
 | `MULTIPI_PROVIDER` / `MULTIPI_PROBE_TOOL_NAMES` | operator | provider tool-name grammar probe (what-if rename without shipping) |
 
