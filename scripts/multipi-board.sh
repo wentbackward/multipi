@@ -14,7 +14,8 @@
 # multipi-status.sh):
 #   0  board rendered; nothing needs the human
 #   1  board rendered; ≥1 ticket dl/blocked (the human's decision is the bottleneck)
-#   2  board rendered; ≥1 in-flight child past its expected bound OR last gate RED
+#   2  board rendered; ≥1 in-flight child past its expected bound OR last gate RED OR a
+#      wake-inbox intent past its escalation grace (ticket #163: nothing is consuming)
 #      (precedence: 2 wins when both hold — a red pipeline shadows the waiting, the
 #       same severity order status gives WEDGE over IDLE; the blocked ticket still renders)
 #   4  bad usage (any argument) / unreadable state (no git repository) / malformed seam
@@ -32,6 +33,12 @@
 #                                  expected bound of an in-flight one-shot child (default
 #                                  480; 0 = disabled). Past-bound children tag OVER BOUND
 #                                  and drive rc 2. (Docs: DECISIONS.md 2026-11-20.)
+#   MULTIPI_WAKE_INBOX_GRACE_MS    canonical decimal integer ms; the wake-inbox
+#                                  escalation grace (ticket #163, default 120000; the
+#                                  same shared seam the watchdog reads — malformed ⇒ the
+#                                  silent default, the watch's runtime-threshold posture).
+#                                  Pending intents past this age render as pipeline trouble
+#                                  and drive rc 2.
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -47,6 +54,7 @@ dl_load_config
 bound=${MULTIPI_BOARD_CHILD_BOUND_MIN:-480}
 case "$bound" in '' | *[!0-9]* | 0[0-9]*) echo "multipi-board: MULTIPI_BOARD_CHILD_BOUND_MIN must be a canonical decimal integer minutes" >&2; exit 4 ;; esac
 bound_ms=$((bound * 60 * 1000))
+inbox_grace=$(int_or "${MULTIPI_WAKE_INBOX_GRACE_MS:-}" 120000)
 now=$(date +%s%3N)
 
 # --- tracker slug: the seam wins, the origin-derived pin next, the basename last ---
@@ -105,6 +113,21 @@ elif [ ! -f "$gl" ] && [ -f "$(dl_train_file)" ]; then
   gate_line="gate: GREEN $(lv_human_dur "$tg") ($(dl_train_file))"
 fi
 echo "$gate_line"
+
+# --- wake inbox: the daemon's undelivered wakes (ticket #163) — pending is normal traffic,
+#     PAST-GRACE is pipeline trouble (a session should be consuming): it drives rc 2 -----
+inbox_pending=0
+inbox_past=0
+while IFS=$'\t' read -r _ib_path _ib_seq _ib_kind ib_ca; do
+  [ -n "${_ib_path:-}" ] || continue
+  case "$ib_ca" in '' | *[!0-9]*) continue ;; esac
+  inbox_pending=$((inbox_pending + 1))
+  ib_age=$((now - ib_ca)); [ "$ib_age" -lt 0 ] && ib_age=0
+  [ "$ib_age" -gt "$inbox_grace" ] && inbox_past=$((inbox_past + 1))
+done <<<"$(lv_inbox_scan)"
+if [ "$inbox_pending" -gt 0 ]; then
+  echo "wake-inbox: $inbox_pending pending wake(s) ($inbox_past past grace — a live session consumes these; past-grace means none is)"
+fi
 
 # --- dispatch-state readers (fail-soft: a corrupt file reads as EMPTY, not error) ---
 # dkeys FILE: the entry keys, one per line.  djf FILE KEY FIELD: one field of an entry
@@ -387,5 +410,6 @@ done
 rc=0
 [ "$over_any" -eq 1 ] && rc=2
 [ "$gate_red" -eq 1 ] && rc=2
+[ "$inbox_past" -gt 0 ] && rc=2
 [ "$cnt_blocked" -gt 0 ] && [ "$rc" -eq 0 ] && rc=1
 exit $rc
