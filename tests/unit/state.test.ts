@@ -4,7 +4,7 @@ import path from "node:path";
 import { mkdtempSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
-import { readState, writeState, updateState, pruneDead, reapDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, type DispatchState } from "../../extension/src/state.ts";
+import { readState, writeState, updateState, pruneDead, reapDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, FOCUSED_WINDOW_MS, type DispatchEntry, type DispatchState } from "../../extension/src/state.ts";
 
 test("write then read round-trips", () => {
 	const dir = mkdtempSync(path.join(tmpdir(), "st-"));
@@ -217,4 +217,25 @@ test("ackTerminals: a no-op ack does not rewrite the ledger (write-only-on-chang
 	ackTerminals(dir, { "7": 999 }); // a real change still writes
 	assert.notEqual(statSync(f).ino, before.ino, "a changed ack rewrites the ledger");
 	assert.deepEqual(readSeen(dir), { "7": 999 });
+});
+
+// --- focused render filter (ticket #167): the default status render keeps current work ----
+
+test("focused filter: running and anomalous terminals are always current work; done only within the window (#167)", () => {
+	const now = 1_000_000_000_000;
+	const day = 86_400_000;
+	const mk = (over: Partial<DispatchEntry>): DispatchEntry => ({ pid: 1, role: "implementer", worktree: "/w", startedAt: now - 30 * day, ...over });
+	// in flight by definition
+	assert.equal(isFocusedEntry(mk({ status: "running", startedAt: now - 60_000 }), now), true);
+	// anomalous terminals: reconciliation needs the anomaly, however old
+	for (const status of ["crashed", "interrupted", "blocked"] as const) {
+		assert.equal(isFocusedEntry(mk({ status, endedAt: now - 30 * day }), now), true, `${status} stays visible however old`);
+	}
+	// done within the window — the boundary itself is still current work
+	assert.equal(isFocusedEntry(mk({ status: "done", endedAt: now - FOCUSED_WINDOW_MS }), now), true);
+	// done just past the window is history
+	assert.equal(isFocusedEntry(mk({ status: "done", endedAt: now - FOCUSED_WINDOW_MS - 1 }), now), false);
+	// legacy done without endedAt measures from startedAt, both directions
+	assert.equal(isFocusedEntry(mk({ status: "done" }), now), false, "a legacy done predating the window is history");
+	assert.equal(isFocusedEntry(mk({ status: "done", startedAt: now - 60_000 }), now), true, "a fresh legacy terminal is current work");
 });
