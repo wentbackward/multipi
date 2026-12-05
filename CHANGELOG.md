@@ -18,3 +18,23 @@ criteria. `templates/AGENTS.md` carries the full standard.
    your own project `AGENTS.md` (setup does not overwrite it).
 2. Raise one cleanup ticket: "remove source-shape tests; keep or replace only those that
    guard real behaviour".
+
+### Wakes now arrive — the in-session wake inbox replaces the TTY paste (#163)
+
+The watchdog's wake channel was broken at the kernel level: it wrote to the session's pts
+*slave*, which is output-direction — the text rendered on the terminal's screen but never
+entered the session's input queue. Every autonomous wake (tool-timeout, wedge, zero-progress
+stall, report-landed, blocked-ticket nudge, operator interrupt) was therefore a
+false-positive delivery. TIOCSTI injection is `EIO` on Linux ≥ 2.6.39 kernels; there is no
+honest paste from a detached daemon.
+
+The channel is now a **wake inbox**: `<state>/wake-inbox/<seq>-<kind>.json` intents that any
+live orchestrator session's extension delivers via `pi.sendUserMessage` (pi queues
+mid-turn) and moves to `consumed/` — consumed = delivered, structurally. The daemon sweeps
+expired intents (`MULTIPI_WAKE_INBOX_TTL_MS`, default 24h) and escalates one unconsumed
+past `MULTIPI_WAKE_INBOX_GRACE_MS` (default 120s) with a stalled heartbeat as
+`WAKE-DEAD session=<pid>` + the kill-and-resume hint; `multipi-board.sh` renders
+past-grace pendings as rc 2. `multipi-interrupt.sh` now *queues* (rc 0 = intent queued);
+the `MULTIPI_INTERRUPT_TTY` seam is gone with the paste mechanism. Watch-log tokens
+`*-NO-TTY` became `*-NO-TARGET` (rc 6 = no live session to target — a target is now a
+process, not a terminal, so the #153 targeting no longer filters on TTYs).

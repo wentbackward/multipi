@@ -5067,13 +5067,13 @@ plant_report_entry 73 verifier interrupted
 lvwatch
 expect "retarget fallback rc 0: a dead registry entry + a live sidecar pid falls back to the sidecar" "0" "$LV_RC"
 expect "retarget fallback: the degrade is ledgered (RETARGET to the sidecar pid)" "1" "$(grep -cF " RETARGET pid=$FBPID" "$wl" 2>/dev/null)"
-expect "retarget fallback: the fallback target receives the report intent" "1" "$(wk_kind_n report)"
+expect "retarget fallback: the fallback target receives the report intent (71+72 still pending + #73)" "3" "$(wk_kind_n report)"
 # A corrupt registry degrades identically (history is lossy) — the same fallback resolves.
 printf 'not a registry at all{\n' >"$LV_REG"
 plant_report_entry 74 verifier interrupted
 lvwatch
 expect "retarget fallback rc 0: a corrupt registry degrades identically (history is lossy)" "0" "$LV_RC"
-expect "retarget fallback: the corrupt-registry tick queues too (nothing lost)" "2" "$(wk_kind_n report)"
+expect "retarget fallback: the corrupt-registry tick queues too (nothing lost)" "4" "$(wk_kind_n report)"
 # No live target anywhere: the sidecar pid is dead and the registry names nothing live —
 # the honest rc 6, and the due report stays unqueued.
 rm -f "$LV_REG"
@@ -5083,7 +5083,7 @@ lvwatch
 expect "retarget fallback rc 6: a missing registry + a dead sidecar pid is the honest no-target" "6" "$LV_RC"
 echo "$LV_LINE" | grep -qF "no live session to target" && pass "retarget fallback: the rc 6 line names the honest limit" \
   || fail "retarget fallback line: $LV_LINE"
-expect "retarget fallback: the refused queue wrote nothing for #75" "2" "$(wk_kind_n report)"
+expect "retarget fallback: the refused queue wrote nothing for #75" "4" "$(wk_kind_n report)"
 kill "$PA_PID" "$PB_PID" "$FBPID" 2>/dev/null || true
 wait "$PA_PID" "$PB_PID" "$FBPID" 2>/dev/null || true
 rm -rf "$lvstate/wake-inbox" "$LV_REG" "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
