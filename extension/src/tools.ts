@@ -7,7 +7,7 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { loadConfig, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths } from "./config.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
-import { readState, updateState, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, type DispatchEntry, type DispatchState } from "./state.ts";
+import { readState, updateState, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
 import {
 	branchSlug,
 	worktreePath,
@@ -1158,17 +1158,32 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 	const status = defineTool({
 		name: TOOL_NAMES.status,
 		label: "Dev-loop status",
-		description: "Show the loop's current state: in-flight children, open tickets with dl/ labels, capacity, and the last green gate record. Reclaims orphaned children (a dead pid reclassifies running -> crashed, freeing the slot and allowing a re-dispatch) and lists the children that reached a terminal state since the last status (late reports, with their report tail).",
-		parameters: Type.Object({}),
-		execute: (_id: string, _p: unknown, _s: AbortSignal | undefined, _u: unknown, toolCtx: { cwd: string }): Promise<AgentToolResult<undefined>> =>
+		description: "Show the loop's current state: in-flight children, open tickets with dl/ labels, capacity, and the last green gate record. Reclaims orphaned children (a dead pid reclassifies running -> crashed, freeing the slot and allowing a re-dispatch) and lists the children that reached a terminal state since the last status (late reports, with their report tail). The children table defaults to scope 'focused' — in-flight children, anomalous terminals (crashed/interrupted/blocked) and terminals within the last 48 h; pass scope: 'full' for the complete children history.",
+		parameters: Type.Object({
+			scope: Type.Optional(Type.String({ description: "'focused' (default): the children table keeps current work only (in-flight, anomalous and last-48h terminals; a note names the hidden count). 'full': the complete children history table. Every other section is identical." })),
+		}),
+		execute: (_id: string, params: unknown, _s: AbortSignal | undefined, _u: unknown, toolCtx: { cwd: string }): Promise<AgentToolResult<undefined>> =>
 			runBounded(TOOL_NAMES.status, toolCtx, async (ctx) => {
+				// scope validation (the parameter schema is advisory at this seam): an unknown
+				// scope is a usage error, never a silent guess at either table.
+				const scope = (params as { scope?: unknown } | undefined)?.scope ?? "focused";
+				if (scope !== "focused" && scope !== "full") {
+					return { ...text(`unknown scope ${JSON.stringify(scope)} — use "focused" (default: in-flight, anomalous and last-48h terminals) or "full" (the complete children history)`), isError: true };
+				}
+				const now = Date.now();
 				// The reconcile pass: dead running entries are reclassified crashed WITH endedAt
 				// and persisted, so this status (and the board, and the next dispatch) all agree
 				// the slot is free. Late reports surface the terminals since the last status, then
 				// ack them (a re-terminal of the same child carries a new endedAt and resurfaces).
-				const { state } = reconcileState(ctx.stateDir);
+				const { state } = reconcileState(ctx.stateDir, now);
 				const late = unseenTerminals(state, readSeen(ctx.stateDir));
-				const kids = Object.entries(state)
+				// (#167) The dispatch.json read path is untouched: only the RENDER filters.
+				// focused = in-flight + anomalous terminals + terminals within the recent window;
+				// full = the legacy complete table.
+				const allKids = Object.entries(state);
+				const kidsEntries = scope === "focused" ? allKids.filter(([, e]) => isFocusedEntry(e, now)) : allKids;
+				const hidden = allKids.length - kidsEntries.length;
+				const kids = kidsEntries
 					.map(([k, e]) => `| #${k} | ${e.role} | ${e.branch ?? "-"} | ${e.status} | ${new Date(e.startedAt).toISOString().slice(0, 16).replace("T", " ")} |`)
 					.join("\n");
 				const issues = listOpenIssues(ctx.repoSlug)
@@ -1207,7 +1222,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical rows not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});

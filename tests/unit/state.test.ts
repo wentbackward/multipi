@@ -224,7 +224,7 @@ test("ackTerminals: a no-op ack does not rewrite the ledger (write-only-on-chang
 test("focused filter: running and anomalous terminals are always current work; done only within the window (#167)", () => {
 	const now = 1_000_000_000_000;
 	const day = 86_400_000;
-	const mk = (over: Partial<DispatchEntry>): DispatchEntry => ({ pid: 1, role: "implementer", worktree: "/w", startedAt: now - 30 * day, ...over });
+	const mk = (over: Partial<DispatchEntry> & Pick<DispatchEntry, "status">): DispatchEntry => ({ pid: 1, role: "implementer", worktree: "/w", startedAt: now - 30 * day, ...over });
 	// in flight by definition
 	assert.equal(isFocusedEntry(mk({ status: "running", startedAt: now - 60_000 }), now), true);
 	// anomalous terminals: reconciliation needs the anomaly, however old
