@@ -9,7 +9,7 @@
 #   multipi                      = board (status when multipi-board.sh is absent)
 #   multipi status               → multipi-status.sh     one line: alive/idle/stale/dead
 #   multipi board                → multipi-board.sh      one-glance operator dashboard
-#   multipi interrupt [args…]    → multipi-interrupt.sh  force-send into the session TTY
+#   multipi interrupt [args…]    → multipi-interrupt.sh  queue a message into the session's wake inbox
 #   multipi watch [args…]        → multipi-watch.sh      wedged-session watchdog
 #   multipi doctor               → doctor.sh             prerequisites + resolved config
 #   multipi help  (-h, --help)   this summary, with each script's rc contract
@@ -31,10 +31,10 @@ multipi — the devloop operator console: one command (ticket #109)
                                           scripts/multipi-status.sh — rc 0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage
   multipi board                           one-glance dashboard: tickets (blocked first), last gate, children
                                           scripts/multipi-board.sh — rc 0 clear · 1 ≥1 dl/blocked · 2 over-bound child or red gate · 4 usage/state
-  multipi interrupt [--dry-run] "msg"     force-send a message into the session's terminal
-                                          scripts/multipi-interrupt.sh — rc 0 injected · 4 bad usage · 5 no live session · 6 no TTY (prints the fallback)
+  multipi interrupt [--dry-run] "msg"     queue a message into the live session's wake inbox
+                                          scripts/multipi-interrupt.sh — rc 0 queued · 4 bad usage · 5 no live session · 6 no live session to target (prints the fallback)
   multipi watch [--daemon] [--interval N] wake a wedged session; nudge long-blocked tickets
-                                          scripts/multipi-watch.sh — rc 0 healthy · 4 bad usage/clock · 5 nothing to wake · 6 no usable TTY
+                                          scripts/multipi-watch.sh — rc 0 healthy · 4 bad usage/clock · 5 nothing to wake · 6 no live session to target
   multipi doctor                          prerequisites and the resolved config
                                           scripts/doctor.sh — rc 0 ready · 1 ≥1 problem
   multipi help                            this summary

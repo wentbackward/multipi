@@ -231,8 +231,9 @@ and where, and stop ONLY then.
 
 - **The operator's console** (spec 2026-11-15): when the user reports the loop looks wedged, the
   first move is `scripts/multipi-status.sh` (rc 2 = suspected wedge, rc 3 = dead) and, if the
-  session is alive but silent, `scripts/multipi-interrupt.sh "..."` to force-send a message into
-  it — the watchdog (`multipi-watch.sh --daemon`, auto-started) already does this on its own
+  session is alive but silent, `scripts/multipi-interrupt.sh "..."` to queue a message into
+  its wake inbox (a live session's extension delivers it via `pi.sendUserMessage`) — the
+  watchdog (`multipi-watch.sh --daemon`, auto-started) already does this on its own
   cadence. Every `devloop_*` call is bounded (default 45 min), so a wedged tool resolves on its
   own with the reconciliation text. For the whole loop at a glance, the user runs
   `scripts/multipi-board.sh` (pure-read; rc 1 = a `dl/blocked` ticket waits on their decision,

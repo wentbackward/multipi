@@ -144,7 +144,7 @@ the other scripts): one line per surface, with its rc contract:
 |---|---|
 | `multipi status` | One line: is the orchestrator session live, idle, stale/wedged, or dead? |
 | `multipi board` | One-glance dashboard: open tickets (blocked first, with the blocking question), last gate, in-flight children. |
-| `multipi interrupt [--dry-run] "msg"` | Force-send a message into a wedged session's terminal (a TTY paste; prints the kill-and-resume fallback when there is none). |
+| `multipi interrupt [--dry-run] "msg"` | Queue a message into the live session's wake inbox — a live session's extension delivers it via `pi.sendUserMessage` (consumed = delivered; prints the kill-and-resume fallback when no live session exists). |
 | `multipi watch [--daemon] [--interval N]` | The watchdog: wakes a wedged session before the tool bound becomes hours; nudges long-blocked tickets. |
 | `multipi doctor` | Prerequisites and the resolved config (offline). |
 | `multipi help` | This summary with each command's rc contract. |
