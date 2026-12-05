@@ -5,8 +5,8 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync, existsSync, readFileSync, renameSync, chmodSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { makeTools, evaluateSettle, buildContext, cancelImpl, classifyReport, finishEntry, findOpenTicket, testSeams } from "../../extension/src/tools.ts";
-import { readState, type DispatchEntry } from "../../extension/src/state.ts";
-import { makeFixture } from "../fixtures.ts";
+import { readState, writeState, type DispatchEntry } from "../../extension/src/state.ts";
+import { makeFixture, spyProcessKill } from "../fixtures.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..", "..");
@@ -269,6 +269,47 @@ test("cancel marks the entry interrupted and kills via the controller registry (
 		delete process.env.FAKE_PI_SLEEP;
 		fx.cleanup();
 	}
+});
+
+// --- pid<=0 signal guard (ticket #171) ---------------------------------------
+
+/** Seed a spawn-hiccup entry: the pid placeholder never landed, the entry reads "running"
+ * (inside pruneDead's 60 s grace) and no in-process controller exists (post-restart session). */
+function seedPhantom(ctx: ReturnType<typeof ctxWithAgents>, pid: number): void {
+	writeState(ctx.stateDir, { "7": { pid, role: "implementer", worktree: path.join(ctx.cwd, "wt-7"), startedAt: Date.now(), status: "running" } });
+}
+
+test("cancel of a pid:0 phantom signals NOTHING — the caller's own process group is never targeted (#171)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		seedPhantom(ctx, 0);
+		const spy = spyProcessKill();
+		let res: ReturnType<typeof cancelImpl>;
+		try { res = cancelImpl(ctx, "7"); } finally { spy.restore(); }
+		const sigterms = spy.calls.filter((c) => c.signal === "SIGTERM");
+		assert.deepEqual(sigterms, [], `a pid<=0 cancel must signal nothing, got ${JSON.stringify(spy.calls)}`);
+		assert.ok(spy.calls.every((c) => c.pid > 0), `no signal may target pid<=0 (0 = the caller's group): ${JSON.stringify(spy.calls)}`);
+		assert.equal(res.isError ?? false, false);
+		assert.match(textOf(res), /no live child|marked interrupted/, "the result explains what happened");
+		assert.equal(readState(ctx.stateDir)["7"]?.status, "interrupted", "the phantom is reclaimed, the slot freed");
+	} finally { fx.cleanup(); }
+});
+
+test("cancel of a positive-pid entry with no controller still SIGTERMs that pid (#171 control)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		seedPhantom(ctx, 424_242); // never a real pid; the spy makes recording harmless
+		const spy = spyProcessKill();
+		let res: ReturnType<typeof cancelImpl>;
+		try { res = cancelImpl(ctx, "7"); } finally { spy.restore(); }
+		assert.ok(spy.calls.some((c) => c.pid === 424_242 && c.signal === "SIGTERM"), `the entry's own pid must receive SIGTERM, got ${JSON.stringify(spy.calls)}`);
+		assert.match(textOf(res), /cancel sent/);
+		assert.equal(readState(ctx.stateDir)["7"]?.status, "interrupted");
+	} finally { fx.cleanup(); }
 });
 
 // --- fire-and-poll (ticket #133): the receipt, exactly-once collection, the retired block ----
