@@ -648,6 +648,35 @@ test("stop gate: all clean and nothing startable -> settle (undefined)", async (
 	} finally { fx.cleanup(); }
 });
 
+test("stop gate cycle: a declared hold settles the session; the blocker's terminal entry expires the hold and the nudge returns the SAME turn (#164)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Hot-file ticket held behind the blocker");
+		mkdirSync(ctx.stateDir, { recursive: true });
+		const dispatchFile = path.join(ctx.stateDir, "dispatch.json");
+		const holdsFile = path.join(ctx.stateDir, "loop-holds.json");
+		// The blocker's implementer child is in flight; the hold names the startable
+		// ticket and the ticket it waits on.
+		writeFileSync(dispatchFile, JSON.stringify({
+			"900": { pid: process.pid, role: "implementer", branch: "feat/x", worktree: "/wt", startedAt: 1, status: "running" },
+		}));
+		writeFileSync(holdsFile, JSON.stringify([{ tickets: [n], reason: "serialized behind #900", heldAt: Date.now(), blocker: 900 }]));
+		const held = await evaluateSettle(ctx.cwd);
+		assert.equal(held, undefined, "the declared hold must settle the session, not re-inject the impossible dispatch instruction");
+		// The blocker's child reaches a terminal state: the hold auto-expires and the
+		// nudge returns on the very next settle — an expired hold never masks a startable ticket.
+		writeFileSync(dispatchFile, JSON.stringify({
+			"900": { pid: process.pid, role: "implementer", branch: "feat/x", worktree: "/wt", startedAt: 1, endedAt: Date.now(), status: "done" },
+		}));
+		const expired = await evaluateSettle(ctx.cwd);
+		assert.ok(expired, "the expired hold must return the startable nudge");
+		assert.match(expired!.entries[0].content, /startable/i);
+		assert.ok(expired!.entries[0].content.includes(`#${n}`));
+	} finally { fx.cleanup(); }
+});
+
 // ---------------------------------------------------------------------------
 // Report classification: anchored on the LAST non-empty line vs the role's contract (#22).
 // Marker mentions anywhere in the body (quotes, documented contracts) must never decide;
