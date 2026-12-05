@@ -39,6 +39,13 @@
 #                                  silent default, the watch's runtime-threshold posture).
 #                                  Pending intents past this age render as pipeline trouble
 #                                  and drive rc 2.
+#   MULTIPI_BOARD_HOLD_MS          canonical decimal MILLISECONDS: the age past which an
+#                                  ACTIVE declared hold (ticket #164, <state>/loop-holds.json)
+#                                  renders as a └─ Q: HOLD question line (default 14400000 =
+#                                  4h — the blocked-nudge pattern). Malformed ⇒ the silent
+#                                  default (the watch's threshold posture): the aged-HOLD
+#                                  line is a visibility surface, never a refusal, and the
+#                                  rc contract is untouched by holds.
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -55,6 +62,10 @@ bound=${MULTIPI_BOARD_CHILD_BOUND_MIN:-480}
 case "$bound" in '' | *[!0-9]* | 0[0-9]*) echo "multipi-board: MULTIPI_BOARD_CHILD_BOUND_MIN must be a canonical decimal integer minutes" >&2; exit 4 ;; esac
 bound_ms=$((bound * 60 * 1000))
 inbox_grace=$(int_or "${MULTIPI_WAKE_INBOX_GRACE_MS:-}" 120000)
+# #164: the aged-hold threshold — malformed reads as the silent default (the runtime-
+# threshold posture; a threshold seam never refuses — only usage and unreadable state do).
+hold_ms=${MULTIPI_BOARD_HOLD_MS:-14400000}
+case "$hold_ms" in '' | *[!0-9]*) hold_ms=14400000 ;; esac
 now=$(date +%s%3N)
 
 # --- tracker slug: the seam wins, the origin-derived pin next, the basename last ---
@@ -164,6 +175,49 @@ x = v.get(sys.argv[3])
 if x is None:
     sys.exit(0)
 print(x if isinstance(x, str) else json.dumps(x))' "$f" "$k" "$fld" 2>/dev/null
+  fi
+}
+
+# hrows FILE: hold-registry candidates, one per line, pipe-separated fields:
+# tickets (comma-joined) | reason | heldAt (numeric or "") | blocker (numeric or "").
+# A missing/corrupt file or a non-array document reads as NO holds (the extension's
+# reader contract: a broken registry never fabricates a hold). Only entries with a
+# numeric ticket list and a numeric blocker are emitted — the same validity rule the
+# gate's parse applies, so both surfaces agree on what a hold is.
+hrows() {
+  local f=$1
+  if [ -z "${MULTIPI_NO_JQ:-}" ] && command -v jq >/dev/null 2>&1; then
+    jq -r 'if type == "array" then .[] else empty end
+      | select(type == "object" and (.tickets | type) == "array" and (.tickets | length) > 0)
+      | select((.tickets | map(type == "number") | all) and ((.blocker | type) == "number"))
+      | [((.tickets | map(tostring) | join(","))),
+         ((.reason // "") | tostring | gsub("[\n\r|]"; " ")),
+         (if (.heldAt | type) == "number" then (.heldAt | tostring) else "" end),
+         (.blocker | tostring)]
+      | join("|")' "$f" 2>/dev/null
+  else
+    python3 -I -c 'import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+if not isinstance(d, list):
+    sys.exit(0)
+for e in d:
+    if not isinstance(e, dict):
+        continue
+    t = e.get("tickets")
+    if not isinstance(t, list) or not t or not all(isinstance(x, int) and not isinstance(x, bool) for x in t):
+        continue
+    b = e.get("blocker")
+    if not isinstance(b, int) or isinstance(b, bool):
+        continue
+    r = e.get("reason")
+    r = r if isinstance(r, str) else ""
+    r = r.replace("\n", " ").replace("\r", " ").replace("|", " ")
+    h = e.get("heldAt")
+    h = str(h) if isinstance(h, int) and not isinstance(h, bool) else ""
+    print(",".join(str(x) for x in t) + "|" + r + "|" + h + "|" + str(b))' "$f" 2>/dev/null
   fi
 }
 
@@ -405,6 +459,44 @@ for i in $idx_blocked; do
   fi
 done
 [ -n "$blocked_bits" ] && echo "blocked age: $blocked_bits"
+
+# --- declared holds (ticket #164): active entries of <state>/loop-holds.json ----------
+# A hold expires under the gate's OWN anti-masking rule — the blocker ticket is closed
+# (absent from the open-issue list, when the tracker was read) or the blocker's dispatch
+# entry turned terminal — and a hold aged past MULTIPI_BOARD_HOLD_MS renders as a question
+# line. The rc is deliberately UNAFFECTED: a hold is a machine-verifiable wait (its
+# genuinely-stuck shape expires into the gate's nudge on its own), so this section is
+# visibility, never a gate.
+hf="$DL_STATE/loop-holds.json"
+while IFS='|' read -r htk hrsn hhda hblk; do
+  [ -n "$htk" ] && [ -n "$hblk" ] || continue
+  # Expiry 1: the blocker is closed — not in the open-issue list (only knowable when the tracker was read).
+  h_expired=0
+  if [ "$have_issues" -eq 1 ]; then
+    h_openb=0
+    for n in ${T_NUM[@]+"${T_NUM[@]}"}; do [ "$n" = "$hblk" ] && h_openb=1; done
+    [ "$h_openb" -eq 0 ] && h_expired=1
+  fi
+  # Expiry 2: the blocker's dispatch entry exists and is terminal (no entry = unverifiable = active).
+  if [ "$h_expired" -eq 0 ] && [ -f "$df" ]; then
+    h_bst=$(djf "$df" "$hblk" status)
+    if [ -n "$h_bst" ] && [ "$h_bst" != running ]; then h_expired=1; fi
+  fi
+  [ "$h_expired" -eq 1 ] && continue
+  # tickets "169,170" -> "#169, #170"
+  h_tl=""; h_ifs=$IFS; IFS=','
+  for t in $htk; do h_tl="${h_tl:+$h_tl, }#$t"; done
+  IFS=$h_ifs
+  h_age="?"; h_stale=0
+  case "$hhda" in '' | *[!0-9]*) : ;; *)
+    h_d=$((now - hhda)); [ "$h_d" -lt 0 ] && h_d=0
+    h_age=$(lv_human_dur "$h_d")
+    [ "$hold_ms" -gt 0 ] && [ "$h_d" -gt "$hold_ms" ] && h_stale=1
+    ;;
+  esac
+  printf 'holds: %s held %s — %s (blocker #%s)\n' "$h_tl" "$h_age" "${hrsn:--}" "$hblk"
+  [ "$h_stale" -eq 1 ] && printf '  └─ Q: HOLD %s held %s — %s — the blocker #%s is still the right constraint?\n' "$h_tl" "$h_age" "${hrsn:--}" "$hblk"
+done < <(hrows "$hf" || true)
 
 # --- the pinned rc: 2 (pipeline trouble) shadows 1 (the waiting), 0 needs nothing ----
 rc=0

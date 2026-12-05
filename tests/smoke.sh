@@ -6223,6 +6223,88 @@ wait "$BD_LIVE" 2>/dev/null || true
 git -C "$work/project" push -q origin :feat/2-open :feat/2-parser 2>/dev/null || true
 git -C "$work/project" branch -q -D feat/2-open feat/2-parser 2>/dev/null || true
 
+# --- declared orchestrator holds (ticket #164): the stop-gate cycle + the board surface --
+# The 2026-12-05 oneshot shape, end to end: the orchestrator legitimately withholds a
+# startable hot-file ticket behind a blocker child; the gate settles ONCE (one
+# informational line), and the moment the blocker's entry turns terminal the hold
+# auto-expires and the nudge returns the SAME turn. Its own state home + tracker.
+HOLDBASE="$work/hold"
+HOLD_HOME="$HOLDBASE/home"
+HOLD_GH="$HOLDBASE/gh"
+HOLD_STATE="$HOLD_HOME/project"
+mkdir -p "$HOLD_STATE" "$HOLD_GH"
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP hold section (node not found; evaluateSettle cannot be driven)"
+elif [ -n "$(git -C "$work/project" status --porcelain)" ]; then
+  fail "hold precondition: the fixture tree is dirty — $(git -C "$work/project" status --porcelain | head -3 | tr '\n' '; ')"
+else
+  # The blocker is a REAL open ticket (the board's closed-blocker rule reads the tracker);
+  # the held ticket is the second one.
+  HOLD_B=$(cd "$work/project" && FAKE_GH_DIR="$HOLD_GH" gh issue create "Blocker child" "the hold waits on this"); HOLD_B=${HOLD_B##*/}
+  HOLD_N=$(cd "$work/project" && FAKE_GH_DIR="$HOLD_GH" gh issue create "Hot-file hold target" "held behind the blocker"); HOLD_N=${HOLD_N##*/}
+  holdplant() { # holdplant BLOCKER_STATUS HELD_AGO_MS — dispatch entry + hold registry
+    local st=$1 ago=$2
+    printf '{"%s":{"pid":%s,"role":"implementer","worktree":"%s/wt-%s","startedAt":%s,"status":"%s"}}\n' \
+      "$HOLD_B" "$$" "$HOLD_STATE" "$HOLD_B" $(( $(date +%s%3N) - 600000 )) "$st" >"$HOLD_STATE/dispatch.json"
+    printf '[{"tickets":[%s],"reason":"same-hot-file behind #%s","heldAt":%s,"blocker":%s}]\n' \
+      "$HOLD_N" "$HOLD_B" $(( $(date +%s%3N) - ${ago:-0} )) "$HOLD_B" >"$HOLD_STATE/loop-holds.json"
+  }
+  holdsettle() { # holdsettle — evaluateSettle on the fixture repo, stdout+stderr (the info line rides stderr)
+    (cd "$work/project" && env MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
+      MULTIPI_PLUGIN_DIR="$plugin" node --input-type=module -e '
+const { evaluateSettle } = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/tools.ts");
+const d = await evaluateSettle(process.cwd());
+if (!d) console.log("SETTLE=pass");
+else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
+' 2>&1)
+  }
+  holdboard() { # holdboard — the board over the same fixture state; sets HOLD_BOARD_OUT/HOLD_BOARD_RC
+    HOLD_BOARD_OUT=$(cd "$work/project" && env MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
+      MULTIPI_BOARD_REPO=owner/fixture bash "$plugin/scripts/multipi-board.sh" 2>&1)
+    HOLD_BOARD_RC=$?
+  }
+  # 1) The declared hold withholds: the gate settles with ONE informational line.
+  holdplant running 0
+  holdsettle >"$HOLDBASE/s1.out"
+  grep -qF "SETTLE=pass" "$HOLDBASE/s1.out" && \
+    pass "hold gate: a declared hold settles the session — no repeat nudge (the #164 defect)" || \
+    fail "hold settle: $(cat "$HOLDBASE/s1.out")"
+  grep -qF "held" "$HOLDBASE/s1.out" && grep -qF "settling" "$HOLDBASE/s1.out" && \
+    grep -qF "#$HOLD_N" "$HOLDBASE/s1.out" && grep -qF "same-hot-file behind #$HOLD_B" "$HOLDBASE/s1.out" && \
+    pass "hold gate: the settle carries ONE held info line naming the ticket and the reason" || \
+    fail "hold info line: $(cat "$HOLDBASE/s1.out")"
+  # 2) The blocker's child turns terminal: the hold auto-expires, the nudge returns same turn.
+  holdplant done 0
+  holdsettle >"$HOLDBASE/s2.out"
+  grep -qF "SETTLE=block" "$HOLDBASE/s2.out" && grep -qF "startable" "$HOLDBASE/s2.out" && \
+    grep -qF "#$HOLD_N" "$HOLDBASE/s2.out" && \
+    pass "hold gate: the terminal blocker expires the hold — the startable nudge returns the same turn (anti-masking)" || \
+    fail "hold expiry: $(cat "$HOLDBASE/s2.out")"
+  # 3) The board surfaces the active hold with its reason and age.
+  holdplant running $(( 2 * 3600 * 1000 ))
+  holdboard
+  expect "board rc 0: an active hold alone needs no human (the rc contract is untouched)" "0" "$HOLD_BOARD_RC"
+  echo "$HOLD_BOARD_OUT" | grep -qE "holds: #$HOLD_N held 2h.*same-hot-file behind #$HOLD_B \(blocker #$HOLD_B\)" && \
+    pass "board: the active hold renders with ticket, age and reason" || \
+    fail "board hold line: $(grep -F holds <<<"$HOLD_BOARD_OUT" || echo '<none>')"
+  # 4) An aged hold (past MULTIPI_BOARD_HOLD_MS) renders as a question line.
+  holdplant running $(( 6 * 3600 * 1000 ))
+  holdboard
+  expect "board rc 0: an aged hold still needs no human (visibility, not a gate)" "0" "$HOLD_BOARD_RC"
+  echo "$HOLD_BOARD_OUT" | grep -qF "└─ Q: HOLD #$HOLD_N" && \
+    pass "board: a hold older than MULTIPI_BOARD_HOLD_MS renders as a Q: HOLD line" || \
+    fail "board stale hold: $(grep -F -e holds -e Q: <<<"$HOLD_BOARD_OUT")"
+  # 5) The terminal blocker takes the hold OFF the board too (the same expiry rule).
+  holdplant done $(( 6 * 3600 * 1000 ))
+  holdboard
+  if ! echo "$HOLD_BOARD_OUT" | grep -qF "holds:"; then
+    pass "board: an expired hold (terminal blocker) does not render"
+  else
+    fail "board expired hold: $(grep -F holds <<<"$HOLD_BOARD_OUT")"
+  fi
+  rm -rf "$HOLDBASE"
+fi
+
 # --- the unified operator entry point (ticket #109: scripts/multipi) -------------
 # The dispatcher is PURE: every subcommand EXECs the sibling script and passes its rc
 # through, so these pins run it against a FAKE scripts/ dir — stub siblings print their
