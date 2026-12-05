@@ -45,6 +45,13 @@ export interface StopGateInputs {
 	lastDriveFingerprint?: string;
 	/** Blocks already emitted against that fingerprint (0 = first). */
 	driveBlocks?: number;
+	/** Declared orchestrator holds (ticket #164) — the raw read of `<state>/loop-holds.json`
+	 * (see readLoopHolds: missing/corrupt reads as []). Expiry is evaluated HERE, before any
+	 * suppression — the caller supplies the raw facts, never a pre-filtered list. */
+	holds?: LoopHold[];
+	/** Ticket numbers whose DISPATCH ENTRY has reached a terminal state (done/crashed/
+	 * interrupted/blocked) — a hold whose blocker is among these, or in `closed`, has expired. */
+	holdBlockersTerminal?: number[];
 }
 
 /** One open ticket's drive class (the loop-drive classification, ticket #147). */
@@ -64,6 +71,20 @@ export interface StoreCoverage {
 	on: boolean;
 	/** Ticket numbers with at least one valid `t<n>-` scenario in the store. */
 	covered: number[];
+}
+
+/** A declared orchestrator hold (ticket #164): startable tickets the orchestrator
+ * LEGITIMATELY withholds — same-hot-file pairing, rule-capacity, operator instruction —
+ * recorded in `<state>/loop-holds.json`. `blocker` is the ticket whose terminal
+ * transition releases the hold: the blocker's ticket closing, or the blocker's own
+ * dispatch entry reaching a terminal state, auto-expires the hold at gate-read time
+ * (the anti-masking invariant — a stale hold never masks a startable ticket). */
+export interface LoopHold {
+	tickets: number[];
+	reason: string;
+	/** Epoch ms of the declaration (the board's age axis). */
+	heldAt: number;
+	blocker: number;
 }
 
 export type StopGateDecision =
@@ -125,6 +146,45 @@ export function countStartable(
 }
 
 /**
+ * Validate one parsed hold-registry value (ticket #164): a hold is usable ONLY when it
+ * carries a non-empty list of positive ticket numbers, a string reason, a finite
+ * non-negative heldAt and a POSITIVE blocker — a hold without a verifiable blocker can
+ * never expire, so "held forever by mistake" would be possible; the strict parse refuses
+ * such an entry instead (a refused hold surfaces as the ordinary nudge, never as a mask).
+ * Anything malformed is dropped, never repaired.
+ */
+export function parseLoopHolds(raw: unknown): LoopHold[] {
+	if (!Array.isArray(raw)) return [];
+	const out: LoopHold[] = [];
+	for (const e of raw) {
+		if (typeof e !== "object" || e === null) continue;
+		const h = e as Record<string, unknown>;
+		if (!Array.isArray(h.tickets) || h.tickets.length === 0) continue;
+		if (!h.tickets.every((t) => Number.isInteger(t) && (t as number) > 0)) continue;
+		if (typeof h.reason !== "string") continue;
+		if (typeof h.heldAt !== "number" || !Number.isFinite(h.heldAt) || h.heldAt < 0) continue;
+		if (!Number.isInteger(h.blocker) || (h.blocker as number) <= 0) continue;
+		out.push({ tickets: [...(h.tickets as number[])], reason: h.reason, heldAt: h.heldAt, blocker: h.blocker as number });
+	}
+	return out;
+}
+
+/** Path of the hold registry inside the loop state dir (ticket #164). */
+export function loopHoldsPath(stateDir: string): string {
+	return path.join(stateDir, "loop-holds.json");
+}
+
+/** Read the hold registry; missing or corrupt reads as NO holds (fail-open in the honest
+ * direction: a broken file may not suppress a nudge — it simply does not withhold). */
+export function readLoopHolds(stateDir: string): LoopHold[] {
+	try {
+		return parseLoopHolds(JSON.parse(readFileSync(loopHoldsPath(stateDir), "utf8")));
+	} catch {
+		return [];
+	}
+}
+
+/**
  * K for the drive repeat breaker: consecutive settles against an UNCHANGED drive state block
  * at most K times, then the gate passes with an audit line. K=3: three identical messages are
  * enough for the instruction to be unmistakably understood, and they bound the context pollution
@@ -183,14 +243,24 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 		on: i.scenariosOn === true,
 		covered: i.covered ?? [],
 	});
+	// Declared holds (ticket #164): expiry runs BEFORE suppression — a hold whose blocker
+	// has closed or whose blocker's dispatch entry is terminal is expired and masks
+	// nothing. Surviving holds withhold their tickets from the DISPATCH clause only (the
+	// other clauses own pipeline work and stay untouched), so the drive state, its
+	// fingerprint and the K-repeat breaker all see the withheld set as the dispatch class.
+	const termBlockers = new Set(i.holdBlockersTerminal ?? []);
+	const activeHolds = (i.holds ?? []).filter((h) => !termBlockers.has(h.blocker) && !i.closed.includes(h.blocker));
+	const heldTickets = new Set<number>();
+	for (const h of activeHolds) for (const t of h.tickets) heldTickets.add(t);
+	const clsEff: DriveClasses = { ...cls, dispatchable: cls.dispatchable.filter((n) => !heldTickets.has(n)) };
 	// The loop drive: work that is dispatchable, delivered-but-unreviewed, approved-but-
 	// ungated, or gated-but-unmerged. Every clause is unbounded (the harness invariant) and
 	// names the tickets it counts — an unnamed count is the 2026-11-25 livelock shape.
 	const name = (xs: number[]): string => xs.map((n) => `#${n}`).join(", ");
 	const drive: string[] = [];
-	if (cls.dispatchable.length > 0 && i.running < i.cap) {
+	if (clsEff.dispatchable.length > 0 && i.running < i.cap) {
 		drive.push(
-			`${cls.dispatchable.length} ticket(s) are startable (unblocked, dependencies closed) and a dispatch slot is free (running ${i.running}/${i.cap}): ${name(cls.dispatchable)}. Keep going: dispatch them with devloop_dispatch, gate and merge what is dl/gated.`,
+			`${clsEff.dispatchable.length} ticket(s) are startable (unblocked, dependencies closed) and a dispatch slot is free (running ${i.running}/${i.cap}): ${name(clsEff.dispatchable)}. Keep going: dispatch them with devloop_dispatch, gate and merge what is dl/gated.`,
 		);
 	}
 	if (cls.pending.length > 0) {
@@ -209,7 +279,7 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 		);
 	}
 	if (drive.length > 0) {
-		const fp = driveFingerprint(i, cls);
+		const fp = driveFingerprint(i, clsEff);
 		if (i.lastDriveFingerprint === fp && (i.driveBlocks ?? 0) >= DRIVE_REPEAT_LIMIT) {
 			return {
 				action: "pass",
@@ -217,6 +287,17 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 			};
 		}
 		return { action: "block", bumpCounter: false, message: drive.join("\n"), fingerprint: fp };
+	}
+	// Every startable ticket is held and no other clause drives (ticket #164): settle —
+	// but name the hold ONCE (an informational line on the console channel, the K-release
+	// audit's ride) so the absence of a dispatch nudge is explained, not silent. The pass
+	// shape carries no fingerprint, so the caller's drive-repeat state clears as usual —
+	// the K-repeat backstop is never burned by a legitimately-held settle.
+	if (cls.dispatchable.length > 0 && clsEff.dispatchable.length === 0) {
+		const segs = activeHolds
+			.filter((h) => h.tickets.some((t) => cls.dispatchable.includes(t)))
+			.map((h) => `${name(h.tickets)} — ${h.reason}`);
+		return { action: "pass", audit: `devloop stop-gate: held: ${segs.join("; ")} — settling` };
 	}
 	return { action: "pass" };
 }
