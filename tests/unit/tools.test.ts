@@ -435,6 +435,54 @@ test("status renders children, tickets and the gate record", async () => {
 	} finally { fx.cleanup(); }
 });
 
+test("status focused render drops historical done children; scope=full returns the full table (#167)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const now = Date.now();
+		const day = 86_400_000;
+		mkdirSync(ctx.stateDir, { recursive: true });
+		writeFileSync(
+			path.join(ctx.stateDir, "dispatch.json"),
+			JSON.stringify({
+				"10": { pid: process.pid, role: "implementer", branch: "feat/10-live", worktree: "/wt", startedAt: now - 60_000, status: "running" },
+				"11": { pid: 1, role: "code-reviewer", branch: "feat/11-anomaly", worktree: "/wt", startedAt: now - 30 * day, status: "crashed", endedAt: now - 30 * day },
+				"12": { pid: 1, role: "implementer", branch: "feat/12-recent", worktree: "/wt", startedAt: now - 3600_000, status: "done", endedAt: now - 3600_000 },
+				"13": { pid: 1, role: "implementer", branch: "feat/13-ancient", worktree: "/wt", startedAt: now - 30 * day, status: "done", endedAt: now - 30 * day },
+			}),
+		);
+		// Default: current work only — running, anomalous terminal (however old), recent terminal;
+		// the ancient done row is hidden AND the note names the escape hatch.
+		const focused = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(focused, /\| #10 \|/, "in-flight child renders");
+		assert.match(focused, /\| #11 \|/, "anomalous terminal renders however old");
+		assert.match(focused, /\| #12 \|/, "terminal within the window renders");
+		assert.doesNotMatch(focused, /\| #13 \|/, "the historical done row is out of the default render");
+		assert.match(focused, /scope="full"/, "the hidden-row note names the explicit scope");
+		// scope=full: the legacy complete table.
+		const full = textOf(await call(ctx, "devloop_status", { scope: "full" }));
+		for (const k of ["10", "11", "12", "13"]) {
+			assert.match(full, new RegExp(`\\| #${k} \\|`), `scope=full carries #${k}`);
+		}
+		assert.doesNotMatch(full, /scope="full" for the complete/, "the full render carries no hidden-row note");
+	} finally { fx.cleanup(); }
+});
+
+test("status refuses an unknown scope instead of guessing (#167)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const res = await call(ctx, "devloop_status", { scope: "sideways" });
+		assert.equal(res.isError, true);
+		const t = textOf(res);
+		assert.match(t, /unknown scope/);
+		assert.match(t, /focused/);
+		assert.match(t, /full/);
+	} finally { fx.cleanup(); }
+});
+
 test("status shows the per-ticket polish depth for in-review tickets (ticket #105)", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
 	setupEnv(fx);

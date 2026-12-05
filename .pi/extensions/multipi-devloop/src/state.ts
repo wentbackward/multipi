@@ -208,3 +208,24 @@ function writeSeen(stateDir: string, seen: ReconcileSeen): void {
 	writeFileSync(tmp, JSON.stringify(seen, null, 2));
 	renameSync(tmp, path.join(stateDir, SEEN));
 }
+
+// ---------------------------------------------------------------------------
+// Focused render (ticket #167): the default status render keeps CURRENT WORK —
+// the historical done ledger earns nothing for reconciliation and overwhelms
+// the reader. The full history stays available behind an explicit scope.
+// ---------------------------------------------------------------------------
+
+/** The recent-terminal window of the focused render: done terminals older than this are history. */
+export const FOCUSED_WINDOW_MS = 48 * 60 * 60 * 1000;
+
+/**
+ * Whether a child entry belongs in the default (focused) render: in-flight children, every
+ * anomalous terminal (crashed/interrupted/blocked — reconciliation needs the terminal-state
+ * ANOMALIES, not the successes), and any terminal within the recent window. A done terminal
+ * older than the window is history (visible only via scope="full"). Legacy entries without
+ * endedAt measure from startedAt (the same fallback the ack ledger uses).
+ */
+export function isFocusedEntry(e: DispatchEntry, now: number = Date.now()): boolean {
+	if (e.status !== "done") return true; // running, and every anomalous terminal
+	return now - terminalTime(e) <= FOCUSED_WINDOW_MS;
+}
