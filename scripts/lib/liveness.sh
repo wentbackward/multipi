@@ -92,7 +92,15 @@ lv_valid() {
 }
 
 # lv_pid_alive PID: the process exists (a /proc check, with kill -0 as the portable fallback).
+# pid <= 0 is NEVER a plausible live process and is refused here without probing —
+# `kill -0 0` tests the CALLER'S own process group (always "alive") and `kill -0 -1`
+# broadcasts to every accessible process. This mirrors the extension's isAlive
+# (extension/src/state.ts) — the single source of truth for both sides — and is what
+# keeps a pid:0 dispatch record (spawn hiccup, hand-edited state) from classifying as a
+# live child in every reader: watch_children/the stall triad, the board's in-flight,
+# status, the daemon pidfile (ticket #166 — the #68 pid-0 class in the child path).
 lv_pid_alive() {
+  case "$1" in '' | *[!0-9]* | 0*) return 1 ;; esac
   [ -d "/proc/$1" ] && return 0
   kill -0 "$1" 2>/dev/null
 }
