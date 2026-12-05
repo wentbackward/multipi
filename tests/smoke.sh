@@ -6227,21 +6227,28 @@ git -C "$work/project" branch -q -D feat/2-open feat/2-parser 2>/dev/null || tru
 # The 2026-12-05 oneshot shape, end to end: the orchestrator legitimately withholds a
 # startable hot-file ticket behind a blocker child; the gate settles ONCE (one
 # informational line), and the moment the blocker's entry turns terminal the hold
-# auto-expires and the nudge returns the SAME turn. Its own state home + tracker.
+# auto-expires and the nudge returns the SAME turn. Its OWN clean fixture repo (later
+# sections leave untracked .pi//scripts/ in $work/project — the dirty clause would
+# otherwise fire), own state home and tracker.
 HOLDBASE="$work/hold"
 HOLD_HOME="$HOLDBASE/home"
 HOLD_GH="$HOLDBASE/gh"
-HOLD_STATE="$HOLD_HOME/project"
-mkdir -p "$HOLD_STATE" "$HOLD_GH"
+HOLD_REPO="$HOLDBASE/repo"
+HOLD_STATE="$HOLD_HOME/repo"   # resolveState keys on the repo basename ("repo")
 if ! command -v node >/dev/null 2>&1; then
   echo "SKIP hold section (node not found; evaluateSettle cannot be driven)"
-elif [ -n "$(git -C "$work/project" status --porcelain)" ]; then
-  fail "hold precondition: the fixture tree is dirty — $(git -C "$work/project" status --porcelain | head -3 | tr '\n' '; ')"
 else
+  mkdir -p "$HOLD_STATE" "$HOLD_GH"
+  git clone -q "$work/origin.git" "$HOLD_REPO"
+  printf '{"base_branch":"main","fast_check":"true"}\n' >"$HOLD_REPO/.devloop.json"
+  git -C "$HOLD_REPO" add .devloop.json &&
+    git -C "$HOLD_REPO" -c user.email=smoke@test -c user.name=smoke commit -q -m "chore: hold fixture" &&
+    pass "hold precondition: a clean fixture repo with a passing fast check" ||
+    fail "hold precondition: the fixture repo did not commit"
   # The blocker is a REAL open ticket (the board's closed-blocker rule reads the tracker);
   # the held ticket is the second one.
-  HOLD_B=$(cd "$work/project" && FAKE_GH_DIR="$HOLD_GH" gh issue create "Blocker child" "the hold waits on this"); HOLD_B=${HOLD_B##*/}
-  HOLD_N=$(cd "$work/project" && FAKE_GH_DIR="$HOLD_GH" gh issue create "Hot-file hold target" "held behind the blocker"); HOLD_N=${HOLD_N##*/}
+  HOLD_B=$(cd "$HOLD_REPO" && FAKE_GH_DIR="$HOLD_GH" gh issue create "Blocker child" "the hold waits on this"); HOLD_B=${HOLD_B##*/}
+  HOLD_N=$(cd "$HOLD_REPO" && FAKE_GH_DIR="$HOLD_GH" gh issue create "Hot-file hold target" "held behind the blocker"); HOLD_N=${HOLD_N##*/}
   holdplant() { # holdplant BLOCKER_STATUS HELD_AGO_MS — dispatch entry + hold registry
     local st=$1 ago=$2
     printf '{"%s":{"pid":%s,"role":"implementer","worktree":"%s/wt-%s","startedAt":%s,"status":"%s"}}\n' \
@@ -6250,7 +6257,7 @@ else
       "$HOLD_N" "$HOLD_B" $(( $(date +%s%3N) - ${ago:-0} )) "$HOLD_B" >"$HOLD_STATE/loop-holds.json"
   }
   holdsettle() { # holdsettle — evaluateSettle on the fixture repo, stdout+stderr (the info line rides stderr)
-    (cd "$work/project" && env MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
+    (cd "$HOLD_REPO" && env MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
       MULTIPI_PLUGIN_DIR="$plugin" node --input-type=module -e '
 const { evaluateSettle } = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/tools.ts");
 const d = await evaluateSettle(process.cwd());
@@ -6259,8 +6266,8 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
 ' 2>&1)
   }
   holdboard() { # holdboard — the board over the same fixture state; sets HOLD_BOARD_OUT/HOLD_BOARD_RC
-    HOLD_BOARD_OUT=$(cd "$work/project" && env MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
-      MULTIPI_BOARD_REPO=owner/fixture bash "$plugin/scripts/multipi-board.sh" 2>&1)
+    HOLD_BOARD_OUT=$(cd "$HOLD_REPO" && env MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
+      bash "$plugin/scripts/multipi-board.sh" 2>&1)
     HOLD_BOARD_RC=$?
   }
   # 1) The declared hold withholds: the gate settles with ONE informational line.
@@ -6284,7 +6291,9 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
   holdplant running $(( 2 * 3600 * 1000 ))
   holdboard
   expect "board rc 0: an active hold alone needs no human (the rc contract is untouched)" "0" "$HOLD_BOARD_RC"
-  echo "$HOLD_BOARD_OUT" | grep -qE "holds: #$HOLD_N held 2h.*same-hot-file behind #$HOLD_B \(blocker #$HOLD_B\)" && \
+  # Slack: the board's `now` is captured AFTER the fixture write, so the age sinks a hair
+  # below 2h (1h59m) — the same slack the other age pins carry; the match is [12]h.
+  echo "$HOLD_BOARD_OUT" | grep -qE "holds: #$HOLD_N held [12]h.*same-hot-file behind #$HOLD_B \(blocker #$HOLD_B\)" && \
     pass "board: the active hold renders with ticket, age and reason" || \
     fail "board hold line: $(grep -F holds <<<"$HOLD_BOARD_OUT" || echo '<none>')"
   # 4) An aged hold (past MULTIPI_BOARD_HOLD_MS) renders as a question line.
