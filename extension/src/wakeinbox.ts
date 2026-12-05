@@ -12,7 +12,8 @@
  *    a corrupt file in the inbox is external garbage and is DISCARDED on scan (bounded).
  *  - delivery is send-then-consume, oldest first; a rejection leaves the intent pending
  *    (inherent retry on the next tick) and later intents are never overtaken.
- *  - TTL expiry (`sweepWakeExpired`) bounds accumulation — the daemon owns the sweep.
+ *  - TTL expiry is DAEMON-owned (`MULTIPI_WAKE_INBOX_TTL_MS`, swept in multipi-watch.sh):
+ *    the reader has no expiry code — one owner, no consumer-side race.
  *
  * Dependency rule (AGENTS.md): pure-node — no pi imports. index.ts injects the send
  * function (`pi.sendUserMessage`); this module never sees the pi API.
@@ -146,24 +147,4 @@ export async function drainWakeInbox(
 		}
 	}
 	return { consumed, failed: null };
-}
-
-/**
- * Remove the intents older than the TTL (createdAt strictly older than now - ttl) and
- * return them — the accumulation bound: an intent no session ever consumes must not
- * live forever. The daemon owns the sweep (one owner, no consumer-side race).
- */
-export function sweepWakeExpired(stateDir: string, nowMs: number, ttlMs: number): PendingIntent[] {
-	const expired: PendingIntent[] = [];
-	for (const it of scanWakeInbox(stateDir)) {
-		if (nowMs - it.createAt > ttlMs) {
-			expired.push(it);
-			try {
-				unlinkSync(path.join(wakeInboxDir(stateDir), it.fileName));
-			} catch {
-				/* already gone */
-			}
-		}
-	}
-	return expired;
 }

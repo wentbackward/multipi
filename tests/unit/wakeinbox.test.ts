@@ -8,7 +8,6 @@ import {
 	drainWakeInbox,
 	markWakeConsumed,
 	scanWakeInbox,
-	sweepWakeExpired,
 	wakeInboxDir,
 	type PendingIntent,
 } from "../../extension/src/wakeinbox.ts";
@@ -160,28 +159,7 @@ test("drainWakeInbox on a sendUserMessage rejection leaves the intent pending fo
 	}
 });
 
-// --- expiry: TTL bounds accumulation ---------------------------------------------------
-
-test("sweepWakeExpired removes only intents older than the TTL and returns them (accumulation is bounded)", () => {
-	withDir((dir) => {
-		writeIntentFile(dir, intent("1.tool", "tool", "ancient", 1_000));
-		writeIntentFile(dir, intent("2.report", "report", "fresh", 950_000));
-		const expired = sweepWakeExpired(dir, 1_000_000, 60_000);
-		assert.deepEqual(expired.map((i) => i.seq), ["1.tool"], "only the past-TTL intent expired");
-		assert.ok(!existsSync(path.join(wakeInboxDir(dir), "1.tool-tool.json")), "the expired file is REMOVED (bounds accumulation)");
-		assert.ok(existsSync(path.join(wakeInboxDir(dir), "2.report-report.json")), "the fresh intent survives");
-		assert.deepEqual(sweepWakeExpired(dir, 1_000_000, 60_000), [], "a second sweep finds nothing (idempotent)");
-	});
-});
-
-test("sweepWakeExpired with an unreadable inbox dir is a quiet no-op (housekeeping never crashes the watcher)", () => {
-	withDir((dir) => {
-		assert.deepEqual(sweepWakeExpired(dir, 5_000, 1_000), []);
-		mkdirSync(wakeInboxDir(dir));
-		writeFileSync(path.join(wakeInboxDir(dir), "junk"), "no .json suffix");
-		assert.deepEqual(scanWakeInbox(dir), []);
-	});
-});
+// --- contract surfaces ----------------------------------------------------------------------
 
 test("wakeInboxDir and consumedDir are stable, separate locations under the state dir (the contract surfaces of the channel)", () => {
 	withDir((dir) => {
