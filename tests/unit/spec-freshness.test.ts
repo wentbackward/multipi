@@ -106,7 +106,7 @@ const EXIT_CONTRACTS: { script: string; codes: [number, string][] }[] = [
 	{ script: "scenario-stage.sh", codes: [[0, "green"], [1, "red"], [2, "usage"]] },
 	{ script: "cleanup-worktrees.sh", codes: [[0, "done"], [2, "usage"]] },
 	{ script: "multipi-status.sh", codes: [[0, "live"], [1, "idle"], [2, "stale"], [3, "dead"], [4, "usage"]] },
-	{ script: "multipi-interrupt.sh", codes: [[0, "injected"], [4, "usage"], [5, "session"], [6, "tty"]] },
+	{ script: "multipi-interrupt.sh", codes: [[0, "queued"], [4, "usage"], [5, "session"], [6, "target"]] },
 	{ script: "multipi-board.sh", codes: [[0, "human"], [1, "blocked"], [2, "red"], [4, "usage"]] },
 ];
 

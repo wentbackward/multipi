@@ -11,6 +11,7 @@ import { GUARDED_ROLES, GUARD_REFUSAL, initGuard, callTouchesStore } from "./src
 import { createPolicyEnforcer } from "./src/policyhook.ts";
 import { loadConfig, mainRoot, resolveState } from "./src/config.ts";
 import * as liveness from "./src/liveness.ts";
+import { drainWakeInbox } from "./src/wakeinbox.ts";
 import { makeTools, evaluateSettle, formatEditedFile } from "./src/tools.ts";
 import { probeToolNameGrammar, resolveProvider, toolNamesFromEnv } from "./src/toolnames.ts";
 
@@ -369,6 +370,44 @@ function registerLiveness(pi: ExtensionAPI): void {
 	let lastEventWrite = 0;
 	let timer: ReturnType<typeof setInterval> | undefined;
 
+	/**
+	 * Wake-inbox delivery (ticket #163): the in-session consumption seat. The watchdog
+	 * daemon WRITES wake intents to <state>/wake-inbox; every live orchestrator session
+	 * drains it on its liveness tick via pi.sendUserMessage and the delivery is consumed
+	 * structurally — moved to consumed/ only AFTER a successful send. The send MUST carry
+	 * `deliverAs: "steer"` (review round 1 MUST FIX 1): pi REJECTS a sendUserMessage while
+	 * the agent is streaming unless a delivery mode is declared, and the runtime binding
+	 * folds that rejection into an extension error the seat cannot observe — an options-less
+	 * send mid-turn would mark an UNDELIVERED intent consumed, recreating the very
+	 * false-positive-delivery class this channel replaces. "steer" is the wake-correct mode:
+	 * an idle session still triggers a turn immediately, a streaming session gets the wake
+	 * folded into the CURRENT turn (the stall/wedge wakes fire precisely mid-turn).
+	 * A rejection still leaves the intent pending and is logged once per intent
+	 * (loggedWakeFailures); the next tick retries inherently. Sessions are per-project and
+	 * intents are per-project: any live session's extension consumes first — the
+	 * resumed-session semantics.
+	 */
+	const loggedWakeFailures = new Set<string>();
+	const drainWakes = (): void => {
+		if (!dir || typeof pi.sendUserMessage !== "function") return;
+		void drainWakeInbox(
+			dir,
+			(message) => {
+				pi.sendUserMessage(message, { deliverAs: "steer" });
+			},
+			{
+				logged: loggedWakeFailures,
+				logFailure: (intent, err) => {
+					const why = err instanceof Error ? err.message : String(err);
+					console.error(`devloop wake-inbox: sendUserMessage for ${intent.seq} (${intent.kind}) was rejected — the intent stays pending and retries on the next tick: ${why}`);
+				},
+			},
+		).catch(() => {
+			// Per-tick delivery is best-effort by design; the daemon's WAKE-DEAD escalation
+			// is the visible failure surface when nothing consumes.
+		});
+	};
+
 	/** Fail-soft sessions-registry write (ticket #153): the registry steers the watchdog's
 	 * targeting; bookkeeping must never break a session, and exhaustion of the bounded CAS
 	 * is logged like the sidecar publish (degradation: targeting falls back to the sidecar). */
@@ -458,9 +497,13 @@ function registerLiveness(pi: ExtensionAPI): void {
 						state.lastTickAt = Date.now();
 						persist();
 					}
+					drainWakes();
 				}, LIVENESS_TICK_MS);
 				timer.unref?.();
 			}
+			// A freshly started (resumed) session consumes the pending wakes immediately —
+			// the inbox outlives the writer, so nothing waits for the first tick.
+			drainWakes();
 			if (ctx.mode === "tui") spawnWatchDaemon(cwd);
 		} catch {
 			// See persist(): never block the session start.

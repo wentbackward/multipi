@@ -1,3 +1,11 @@
+> **Superseded in part (ticket #163, 2026-12-05).** §3's TTY-paste mechanism — and the
+> `MULTIPI_INTERRUPT_TTY` seam — was the wake channel for every autonomous wake and was
+> output-direction at the kernel level (writes to the pts slave never entered the session's
+> input queue: every delivery was a false positive). It is replaced by the in-session wake
+> inbox (`<state>/wake-inbox/` intents consumed by the extension via `pi.sendUserMessage`).
+> This spec is kept as the audit trail; the current contract is docs/SPEC.md §11–§13 and
+> docs/DECISIONS.md 2026-12-05.
+
 # Spec — Orchestrator liveness, interrupt, and bounded tool calls (2026-11-15)
 
 **Trigger (reported, verbatim):** *"Clearly there's an issue with the devloop.gate. … 1. I

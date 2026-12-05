@@ -4,6 +4,19 @@
 #
 #   scripts/multipi-watch.sh [--daemon] [--interval SECS]
 #
+# THE CHANNEL (ticket #163): a due wake WRITES AN INTENT to the project's wake inbox —
+# <state>/wake-inbox/<seq>-<kind>.json = {seq, kind, message, createAt, daemonStamp},
+# written atomically and ledgred `INBOX kind=<k> seq=<s>` in watch.log. Any LIVE
+# orchestrator session's extension consumes the inbox on its liveness tick via
+# pi.sendUserMessage and moves each delivered intent to consumed/ — consumed = delivered,
+# structurally. The retired channel (a paste into the session's pts) was output-direction:
+# the bytes rendered on screen and the session's input queue never received them — every
+# autonomous wake ever attempted was a false-positive delivery. Intents persist until a
+# session consumes them or MULTIPI_WAKE_INBOX_TTL_MS expires them (the daemon's sweep);
+# an intent unconsumed past MULTIPI_WAKE_INBOX_GRACE_MS while the session's heartbeat is
+# not advancing escalates `WAKE-DEAD session=<pid>` + the kill-and-resume hint (once per
+# session per 3600 s; informational — the one-shot rc table is untouched).
+#
 # ONE-SHOT CHECK (the testable core) reads the sidecar and, against the pinned thresholds:
 #   • a tool in flight longer than MULTIPI_WATCH_TOOL_MS (default 720000 = 12 min — BEFORE the
 #     45-min bound) → wake:  WAKE (multipi-watch): <tool> has been in flight <N>min. …
@@ -36,7 +49,7 @@
 #     `STALL n=<n>`; the delivered wake ledgers as a WAKE line (`WAKE stall ticks=<n>
 #     kids=<k>`) so the shared 3600 s wall axis sees it in BOTH directions (a recent
 #     WAKE/WEDGE suppresses a due stall tick — `STALL-SKIP recent ticks=<n>` — and a
-#     delivered stall starts the window); an undelivered one (`STALL-NO-TTY ticks=<n>`,
+#     delivered stall starts the window); an undelivered one (`STALL-NO-TARGET ticks=<n>`,
 #     the existing rc 6 row) starts no window and retries the next tick, like an
 #     undelivered report. The streak state is <state>/watch-stall.json (the last observed
 #     artifact mtime + the count, atomic tmp+rename; a lost or corrupt file reads as a
@@ -45,7 +58,7 @@
 #   WAKE) AND at most one wake per 3600 s of wall clock (timestamps in the watch log).
 #   • Blocked-ticket nudge (ticket #104): an open ticket labelled dl/blocked whose blocked
 #     age is older than MULTIPI_WATCH_BLOCKED_MS (default 14400000 = 4h) → an informational
-#     line in the watch log AND (where a usable TTY exists) a wake:
+#     line in the watch log AND (where a live session exists to target) a wake:
 #     BLOCKED (multipi-watch): #<n> has awaited a human decision for <age> — "<question>".
 #     Resume or drop it.   (When every "Depends on #k" on the ticket is verifiably CLOSED,
 #     "Its dependencies are all closed — now resumable." is inserted before the last
@@ -66,11 +79,10 @@
 #     reached a valid
 #     sidecar (rc 0/6), and skips silently when gh is unavailable or a tracker call fails —
 #     it never fails the check and never changes the rc table. Log tokens: BLOCKED /
-#     BLOCKED-SKIP / BLOCKED-NO-TTY / BLOCKED-NO-AGE / BL-PROBE / BL-THROTTLED.
+#     BLOCKED-SKIP / BLOCKED-NO-TARGET / BLOCKED-NO-AGE / BL-PROBE / BL-THROTTLED.
 #   • Report-landing wake (ticket #133, fire-and-poll dispatch): a child entry that turned
 #     terminal (done/crashed/interrupted) in <state>/dispatch.json whose generation is NOT in
-#     the ack ledger (<state>/reconcile-seen.json) → one wake line PER uncollected report,
-#     appended to the TTY target:
+#     the ack ledger (<state>/reconcile-seen.json) → one wake intent PER uncollected report:
 #     REPORT LANDED (multipi-watch): #<key> <role> -> <status> — run devloop_status to collect it (act in this turn).
 #     (non-numeric keys — review-/analyst-/verifier- — name plainly, the late-report surface's rule).
 #     Priority: the WEDGE and the tool WAKE outrank it (a report stays due — unacked — until
@@ -79,37 +91,35 @@
 #     log — the same pattern as BLOCKED n=), and it participates in the 3600 s WALL axis:
 #     a WAKE/WEDGE inside the window suppresses it for the tick (`REPORT-SKIP n=<key>
 #     recent`) — the report then surfaces at the next stop-gate turn. A report that could
-#     not be delivered (`REPORT-NO-TTY`) starts no window (retried when a TTY returns) and
-#     yields the same rc 6 + kill-and-resume fallback as the other wakes. Honest limit,
-#     shared with multipi-interrupt: the wake is a TTY paste, not an RPC — a detached
-#     terminal is unreachable; with the watchdog down, the report surfaces at the next
-#     stop-gate turn. Missing or corrupt dispatch state reads as NO REPORTS (soft read,
+#     not be queued (`REPORT-NO-TARGET`: no live session to target) starts no window
+#     (retried when a live session returns) and yields the same rc 6 + kill-and-resume
+#     fallback as the other wakes. Missing or corrupt dispatch state reads as NO REPORTS (soft read,
 #     the state surface's "history is lossy" stance — never a spurious wake). The one-shot
-#     rc table is untouched (a due-but-undeliverable report is the existing rc 6 row).
-#   Targeting (ticket #153): every wake resolves its injection target FRESH per check —
-#   the MULTIPI_INTERRUPT_TTY seam still wins when set; otherwise the sessions registry
-#   (<state>/orchestrator-sessions.json, maintained by the extension's liveness seat:
-#   session_start adds, session_shutdown removes) supplies the newest LIVE session with a
-#   usable TTY — the CURRENT orchestrator, not the daemon's launcher; the sidecar's pid is
-#   the documented fallback (a missing/empty/corrupt registry, or a registry whose
-#   sessions all lack a TTY, degrades to exactly the pre-#153 targeting). A change of the
-#   resolved pid is ledgered in the watch log: TARGET on the first recorded resolution,
-#   RETARGET thereafter (the audit trail of which session received the wake).
+#     rc table is untouched (a due-but-unqueueable report is the existing rc 6 row).
+#   Targeting (ticket #153, retargeted by #163): every wake resolves its target FRESH per
+#   check — the sessions registry (<state>/orchestrator-sessions.json, maintained by the
+#   extension's liveness seat: session_start adds, session_shutdown removes) supplies the
+#   newest LIVE session, else the sidecar's pid WHEN IT IS STILL ALIVE — a target is a
+#   live orchestrator PROCESS, not a terminal: delivery runs through the inbox, so
+#   liveness is the only qualification ("" = no live session to target = the rc 6 row).
+#   A change of the resolved pid is ledgered in the watch log: TARGET on the first recorded
+#   resolution, RETARGET thereafter (the audit trail of which session is current).
 #   Every check appends one line to <state>/watch.log: "<now-ms> <HEALTHY|WAKE|WEDGE|
-#   STALL|STALL-SKIP|STALL-NO-TTY|SUPPRESSED:<reason>|IDLE:<reason>|NOTTY|BUMP-FAILED|
-#   BLOCKED…|BL-PROBE|BL-THROTTLED|REPORT|REPORT-SKIP|REPORT-NO-TTY|TARGET|RETARGET]. BUMP-FAILED: a WAKE was due and
-#   injected but its lastWakeSeq bump failed (e.g. no python3) — the 3600 s wall axis caps
+#   STALL|STALL-SKIP|STALL-NO-TARGET|SUPPRESSED:<reason>|IDLE:<reason>|NOTARGET|BUMP-FAILED|
+#   BLOCKED…|BL-PROBE|BL-THROTTLED|REPORT|REPORT-SKIP|REPORT-NO-TARGET|TARGET|RETARGET|INBOX|INBOX-EXPIRED|WAKE-DEAD]. BUMP-FAILED: a WAKE was due and
+#   queued but its lastWakeSeq bump failed (e.g. no python3) — the 3600 s wall axis caps
 #   the damage, the log surfaces the lost seq axis.
 #
 # ONE-SHOT RC (pinned in this header and the smoke):
-#   0  check completed (healthy no-op, dedupe-suppressed, or a wake was injected)
+#   0  check completed (healthy no-op, dedupe-suppressed, or a wake was queued)
 #   4  bad usage / the sidecar file exists but is unreadable / (--daemon) the
 #      upgrade-replace wait exhausted its cap: a live foreign-stamp resident the new
 #      launcher cannot displace (never two daemons; manual start once the old one exits)
 #      / a refused MULTIPI_WATCH_UPGRADE_STEP_MS=0 (a zero step would spin the
 #      launcher — rejected at startup before the pidfile is touched)
 #   5  nothing to wake: no sidecar, unreadable-adjacent state, or state not active|idle
-#   6  a wake was due but no usable TTY (the kill-and-resume fallback is printed)
+#   6  a wake was due but NO LIVE SESSION exists to target (the kill-and-resume fallback
+#      is printed) — or the intent write itself failed
 #
 # --daemon: single instance via <state>/watch.pid (a live pidfile wins: a second launch
 # prints "already running" and exits 0 WITHOUT doubling). Loops: one-shot check, sleep
@@ -150,7 +160,13 @@
 #   MULTIPI_WATCH_NOW_MS      integer epoch-ms (canonical decimal — a leading zero is
 #                             refused, never read as octal); the issuing clock (same pattern as
 #                             MULTIPI_APPROVE_NOW_MS) — tests drive wake choice without sleeping
-#   MULTIPI_INTERRUPT_TTY     the injection target override (shared with multipi-interrupt.sh)
+#   MULTIPI_WAKE_INBOX_TTL_MS integer ms; the wake-inbox TTL — an intent no session ever
+#                             consumed is expired by the sweep (default 86400000 = 24h;
+#                             malformed ⇒ silent default, the runtime-threshold posture)
+#   MULTIPI_WAKE_INBOX_GRACE_MS integer ms; the wake-inbox escalation grace — an intent
+#                             unconsumed past this age with a non-advancing heartbeat
+#                             escalates WAKE-DEAD (default 120000; malformed ⇒ silent
+#                             default)
 #   MULTIPI_WATCH_UPGRADE_STEP_MS integer ms; the upgrade-replace poll step (default
 #                             5000 = 5 s; 0 is refused at startup — the launcher exits
 #                             rc 4 before touching the pidfile: a zero step would spin
@@ -186,14 +202,6 @@ die_usage() {
   echo "usage: scripts/multipi-watch.sh [--daemon] [--interval SECS]" >&2
   exit 4
 }
-int_or() { # int_or VALUE DEFAULT NAME → prints a non-negative integer
-  # #76 (the #67 round-2 class, one consumer further in): a leading-zero value (08/09)
-  # passes the all-digits gate, then bash arithmetic reads it as INVALID OCTAL and
-  # aborts the check ($((09 * 5)): "value too great for base") — or the test builtin
-  # silently mis-compares it as a tiny number (08 ≈ 8 ms: a healthy 1 min tool wakes).
-  # Non-canonical decimal is GARBAGE → the documented default, never bash's coincidence.
-  case "$1" in '' | *[!0-9]* | 0[0-9]*) printf '%s' "$2" ;; *) printf '%s' "$1" ;; esac
-}
 
 daemon=0
 interval=60
@@ -212,31 +220,18 @@ done
 
 dl_load_config
 [ -n "${DL_ROOT:-}" ] || { echo "multipi-watch: not inside a git repository" >&2; exit 4; }
+LV_DAEMON_STAMP=$(lv_code_stamp "$scripts_dir/multipi-watch.sh")
 tool_bound=$(int_or "${MULTIPI_WATCH_TOOL_MS:-}" 720000)
 stale=$(int_or "${MULTIPI_STATUS_STALE_MS:-}" 120000)
 blocked_bound=$(int_or "${MULTIPI_WATCH_BLOCKED_MS:-}" 14400000)
 stall_ticks=$(int_or "${MULTIPI_WATCH_STALL_TICKS:-}" 6)   # 0 = disabled (ticket #157)
 child_bound_min=$(int_or "${MULTIPI_BOARD_CHILD_BOUND_MIN:-}" 480)   # 0 = disabled (the board's seam)
 bound_ms=$((child_bound_min * 60 * 1000))
+inbox_ttl=$(int_or "${MULTIPI_WAKE_INBOX_TTL_MS:-}" 86400000)   # ticket #163
+inbox_grace=$(int_or "${MULTIPI_WAKE_INBOX_GRACE_MS:-}" 120000) # ticket #163
 stall_state="$DL_STATE/watch-stall.json"   # the zero-progress streak counter (ticket #157)
 log="$DL_STATE/watch.log"
 mkdir -p "$DL_STATE" 2>/dev/null || true
-lv_now() {
-  # Returns 4 (NEVER exit) on a malformed seam: we run inside $(...) in every call site,
-  # where an exit would not kill the check and the corrupt clock would keep feeding
-  # silent comparisons (#78 found this latent hole on the NON-NUMERIC path too). A
-  # leading zero is malformed here: $((now - hb)) would crash ("value too great for
-  # base", 09) or read as epoch 8 ms (08 — every heartbeat looks fresh). The issuing
-  # clock is the STRICT seam (spec §4: a wrong clock silently skews every comparison).
-  if [ -n "${MULTIPI_WATCH_NOW_MS:-}" ]; then
-    case "${MULTIPI_WATCH_NOW_MS}" in
-      *[!0-9]* | 0[0-9]*) echo "multipi-watch: MULTIPI_WATCH_NOW_MS must be a canonical decimal integer ms" >&2; return 4 ;;
-    esac
-    printf '%s' "${MULTIPI_WATCH_NOW_MS}"
-  else
-    date +%s%3N
-  fi
-}
 # wlog NOW MESSAGE — takes its timestamp EXPLICITLY (#65 round-4: the global `now`
 # one_shot used to set leaked into the daemon loop's CHECK-FAILED line — the daemon
 # scopes its own). The message is $2, never $*: $* would re-expand the timestamp too.
@@ -389,48 +384,35 @@ bl_check() {
     [ "$resumed" = 1 ] && msg="$msg Its dependencies are all closed — now resumable."
     msg="$msg Resume or drop it."
     resolve_target "$pid"
-    # The nudge APPENDS to its target: byte-identical to a truncate-write on a real TTY,
-    # and on a file sink (the tests' seam target) one line per nudge accumulates, so the
-    # injection count is observable. A target path that does not exist is a NO-USABLE-TTY
-    # condition (a detached terminal by another name): log-only, and the 24h window does
-    # NOT start — the nudge is retried the next tick a target returns.
-    if [ -n "$LV_TARGET" ] && [ -e "$LV_TARGET" ] && printf '%s\n' "$msg" >>"$LV_TARGET" 2>/dev/null; then
+    # The nudge QUEUES an intent (ticket #163): delivered by whichever live session's
+    # extension consumes the inbox next. No live session to target is the NO-TARGET
+    # condition: log-only, and the 24h window does NOT start — the nudge is retried the
+    # next tick a live session exists.
+    if [ -n "$LV_TARGET_PID" ] && lv_write_intent blocked "$msg" >/dev/null; then
       wlog "$now" "BLOCKED n=$num age=$age resumed=$resumed approx=$approx"
-      echo "watch: injected BLOCKED n=$num to ${LV_TARGET} (pid ${pid})"
+      echo "watch: queued BLOCKED n=$num intent (pid ${LV_TARGET_PID})"
     else
-      # No usable TTY (a detached terminal): the informational log line still lands; the
-      # dedupe window does NOT start — the nudge is retried the next tick a TTY returns.
-      wlog "$now" "BLOCKED-NO-TTY n=$num"
-      echo "watch: BLOCKED n=$num is due but no usable TTY (log only)"
+      # No live session to target: the informational log line still lands; the dedupe
+      # window does NOT start — the nudge is retried the next tick a session returns.
+      wlog "$now" "BLOCKED-NO-TARGET n=$num"
+      echo "watch: BLOCKED n=$num is due but no live session to target (log only)"
     fi
     i=$((i + 1))
   done
   return 0
 }
 
-# resolve_target SIDECAR_PID — the #153 retargeting: the wake goes to the CURRENT
-# orchestrator session, not the daemon's launcher (whose mounted terminal once swallowed
-# report wakes invisibly — successful delivery, permanent dedupe, the later session never
-# woken). Resolution order: the MULTIPI_INTERRUPT_TTY seam (trusted; the smoke tests drive
-# it) wins outright; else the registry's newest live session with a usable TTY
-# (liveness.sh's lv_pick_session_pid), whose sidecar-pid fallback degrades to exactly the
-# pre-#153 targeting. A change of the resolved pid is ledgered: TARGET on the first
-# recorded resolution, RETARGET thereafter — the audit of which session received the
-# wake. Sets LV_TARGET ("" when unusable), LV_TARGET_PID and LV_TTY_RAW
-# (diagnostics). Only a resolved TTY-bearing target reaches the ledger (an undeliverable
-# target already has its own NOTTY/REPORT-NO-TTY line).
+# resolve_target SIDECAR_PID — the #153 retargeting, retargeted by #163: the wake goes to
+# the CURRENT orchestrator SESSION (its liveness seat consumes the inbox), not at the
+# daemon's launcher. Resolution: the registry's newest live session (lv_pick_session_pid),
+# else the sidecar pid when it is still alive; "" = no live session to target. A target
+# is a live PROCESS — delivery runs through the project's wake inbox, so no terminal is
+# involved. A change of the resolved pid is ledgered: TARGET on the first recorded
+# resolution, RETARGET thereafter — the audit of which session is current.
 resolve_target() {
   local pid=$1 last
-  if [ -n "${MULTIPI_INTERRUPT_TTY:-}" ]; then
-    LV_TARGET=$MULTIPI_INTERRUPT_TTY
-    LV_TARGET_PID=""
-    return 0
-  fi
   LV_TARGET_PID=$(lv_pick_session_pid "$pid")
-  [ -n "$LV_TARGET_PID" ] || { LV_TARGET=""; return 0; }
-  lv_tty "$LV_TARGET_PID"
-  LV_TARGET=$LV_TTY
-  [ -n "$LV_TARGET" ] || return 0
+  [ -n "$LV_TARGET_PID" ] || return 0
   last=$(lv_last_target_pid "$log")
   if [ "$last" -eq 0 ]; then
     wlog "$(lv_now 2>/dev/null || date +%s%3N)" "TARGET pid=$LV_TARGET_PID"
@@ -442,7 +424,7 @@ resolve_target() {
 
 core_check() {
   local now sc state pid tick ev hb toolseq toolname toolstart lastwakeseq
-  local wedge_age tool_age kind min_n msg lw reports
+  local wedge_age tool_age kind ikind min_n msg lw reports
   now=$(lv_now) || return 4
   sc=$(lv_sidecar)
   if [ ! -f "$sc" ]; then
@@ -534,9 +516,9 @@ core_check() {
     kind=REPORT
   fi
   if [ "$kind" = REPORT ]; then
-    # One wake line per report, per-report ledger + the shared 3600 s wall axis (ticket #133).
-    # Returns 0 (nothing injected, or all ledgred) or 6 (due but no usable TTY — the
-    # one-shot rc table's existing no-TTY row, with the kill-and-resume fallback printed).
+    # One wake intent per report, per-report ledger + the shared 3600 s wall axis (ticket #133).
+    # Returns 0 (nothing queued, or all ledgred) or 6 (due but no live session to target —
+    # the one-shot rc table's existing row, with the kill-and-resume fallback printed).
     local rc
     report_check "$now" "$pid" "$reports" || rc=$?
     return ${rc:-0}
@@ -557,14 +539,16 @@ core_check() {
   fi
 
   resolve_target "$pid"
-  if [ -z "$LV_TARGET" ]; then
-    wlog "$now" "NOTTY"
-    lv_no_tty_fallback "$pid" "$LV_TTY_RAW"
+  if [ -z "$LV_TARGET_PID" ]; then
+    wlog "$now" "NOTARGET"
+    lv_no_target_fallback "$pid"
     return 6
   fi
-  if ! printf '%s\n' "$msg" >"$LV_TARGET" 2>/dev/null; then
-    wlog "$now" "NOTTY"
-    lv_no_tty_fallback "$pid" "${LV_TTY_RAW:-}"
+  ikind=tool
+  [ "$kind" = WEDGE ] && ikind=wedge
+  if ! lv_write_intent "$ikind" "$msg" >/dev/null; then
+    wlog "$now" "NOTARGET"
+    lv_no_target_fallback "$pid"
     return 6
   fi
   if [ "$kind" = WAKE ]; then
@@ -576,7 +560,7 @@ core_check() {
   else
     wlog "$now" "WEDGE hb-age=${wedge_age}"
   fi
-  echo "watch: injected ${kind} to ${LV_TARGET} (pid ${pid})"
+  echo "watch: queued ${kind} intent for pid ${LV_TARGET_PID}"
   return 0
 }
 
@@ -709,13 +693,13 @@ stall_write() {
     && mv -f "$stall_state.tmp.$$" "$stall_state" 2>/dev/null || true
 }
 
-# report_check NOW PID REPORTS — the report-landing wake (ticket #133). One wake line
-# per uncollected report, APPENDED to the TTY target (multiple reports accumulate, one
-# line each). Dedupe: per report (per key+generation, the REPORT n= t= ledger in the
-# watch log — an undelivered report retries, a delivered one never repeats) AND the
+# report_check NOW PID REPORTS — the report-landing wake (ticket #133). One wake intent
+# per uncollected report (ticket #163: the intents queue in the inbox, one per report).
+# Dedupe: per report (per key+generation, the REPORT n= t= ledger in the
+# watch log — an unqueued report retries, a queued one never repeats) AND the
 # shared 3600 s wall axis (a WAKE/WEDGE inside the window suppresses it for the tick).
-# rc contribution: 0 (nothing due or all ledgred), 6 (due but no usable TTY — the
-# existing no-TTY row, with the kill-and-resume fallback printed).
+# rc contribution: 0 (nothing due or all ledgred), 6 (due but no live session to target —
+# the existing row, with the kill-and-resume fallback printed).
 report_check() {
   local now=$1 pid=$2 reports=$3
   local rk rr rs rt rid last lw ok ntt msg newlines due_keys tab=$'\t'
@@ -745,13 +729,12 @@ report_check() {
   while IFS=$'\t' read -r rk rr rs rt; do
     [ -n "$rk" ] && due_keys="$due_keys $rk"
   done <<<"${newlines%$'\n'}"
-  # No usable TTY (the seam may point at a path that does not exist; a detached
-  # terminal has no target at all): every due report stays due — the dedupe window does
-  # NOT start, so it is retried the next tick a target returns. Same fallback + rc 6 the
-  # other wakes use.
-  if [ -z "$LV_TARGET" ] || [ ! -e "$LV_TARGET" ]; then
-    for rk in $due_keys; do wlog "$now" "REPORT-NO-TTY n=$rk"; done
-    lv_no_tty_fallback "$pid" "${LV_TTY_RAW:-}"
+  # No live session to target: every due report stays due — the dedupe window does
+  # NOT start, so it is retried the next tick a live session exists. Same fallback +
+  # rc 6 the other wakes use.
+  if [ -z "$LV_TARGET_PID" ]; then
+    for rk in $due_keys; do wlog "$now" "REPORT-NO-TARGET n=$rk"; done
+    lv_no_target_fallback "$pid"
     return 6
   fi
   ok=0; ntt=0
@@ -759,31 +742,31 @@ report_check() {
     [ -n "$rk" ] || continue
     case "$rk" in '' | *[!0-9]*) rid="$rk" ;; *) rid="#$rk" ;; esac
     msg="REPORT LANDED (multipi-watch): ${rid} ${rr} -> ${rs} — run devloop_status to collect it (act in this turn)."
-    # APPEND (never `>`): the target may already hold a WAKE/WEDGE line — multiple wake
-    # lines accumulate, one per report, one per tick.
-    if printf '%s\n' "$msg" >>"$LV_TARGET" 2>/dev/null; then
+    # One intent per report: the inbox holds them independently (multiple reports queue,
+    # one intent each), so no append-ordering hazard exists on this channel.
+    if lv_write_intent report "$msg" >/dev/null; then
       wlog "$now" "REPORT n=$rk t=$rt"
       ok=1
     else
-      wlog "$now" "REPORT-NO-TTY n=$rk"
+      wlog "$now" "REPORT-NO-TARGET n=$rk"
       ntt=1
     fi
   done <<<"${newlines%$'\n'}"
   if [ "$ntt" = 1 ]; then
-    lv_no_tty_fallback "$pid" "${LV_TTY_RAW:-}"
+    lv_no_target_fallback "$pid"
     return 6
   fi
-  [ "$ok" = 1 ] && echo "watch: injected REPORT wake(s) to ${LV_TARGET} (pid ${pid})"
+  [ "$ok" = 1 ] && echo "watch: queued REPORT wake intent(s) for pid ${LV_TARGET_PID}"
   return 0
 }
 
 # stall_check NOW PID STREAK KIDS ART_MS: the zero-progress stall wake (ticket #157).
-# Same channel as the safety wakes (resolve_target + a truncate-write paste into the TTY
-# — one line per wake). rc contribution: 0 (delivered, or wall-suppressed — a recent
-# WAKE/WEDGE line holds the shared 3600 s window), 6 (due but no usable TTY — the
-# existing no-TTY row with the kill-and-resume fallback printed; the window does NOT
-# start, so a detached session retries next tick, exactly like an undelivered report).
-# A delivered wake ledgers as a WAKE line, so the wall axis sees it in BOTH directions.
+# Same channel as the safety wakes (resolve_target + one queued intent — ticket #163).
+# rc contribution: 0 (queued, or wall-suppressed — a recent
+# WAKE/WEDGE line holds the shared 3600 s window), 6 (due but no live session to target —
+# the existing row with the kill-and-resume fallback printed; the window does NOT
+# start, so a dead session retries next tick, exactly like an unqueued report).
+# A queued wake ledgers as a WAKE line, so the wall axis sees it in BOTH directions.
 stall_check() {
   local now=$1 pid=$2 streak=$3 kids=$4 art_ms=$5
   local lw kids_txt art_age msg
@@ -802,22 +785,75 @@ stall_check() {
   case "$kids" in 1) kids_txt="1 child" ;; *) kids_txt="${kids} children" ;; esac
   msg="ZERO-PROGRESS STALL (multipi-watch): no loop state progress for ${streak} ticks — last artifact move ${art_age}, ${kids_txt} in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)."
   resolve_target "$pid"
-  if [ -z "$LV_TARGET" ] || [ ! -e "$LV_TARGET" ]; then
-    wlog "$now" "STALL-NO-TTY ticks=$streak"
-    lv_no_tty_fallback "$pid" "${LV_TTY_RAW:-}"
+  if [ -z "$LV_TARGET_PID" ]; then
+    wlog "$now" "STALL-NO-TARGET ticks=$streak"
+    lv_no_target_fallback "$pid"
     return 6
   fi
-  if ! printf '%s\n' "$msg" >"$LV_TARGET" 2>/dev/null; then
-    wlog "$now" "STALL-NO-TTY ticks=$streak"
-    lv_no_tty_fallback "$pid" "${LV_TTY_RAW:-}"
+  if ! lv_write_intent stall "$msg" >/dev/null; then
+    wlog "$now" "STALL-NO-TARGET ticks=$streak"
+    lv_no_target_fallback "$pid"
     return 6
   fi
   wlog "$now" "WAKE stall ticks=$streak kids=$kids"
-  echo "watch: injected STALL wake to ${LV_TARGET} (pid ${pid})"
+  echo "watch: queued STALL wake intent (pid ${LV_TARGET_PID})"
+  return 0
+}
+
+# inbox_housekeeping — the inbox's daemon-side duties (ticket #163), run on EVERY check
+# (any rc path): INFORMATIONAL ONLY, it never changes the one-shot rc.
+#   1. TTL sweep: an intent older than MULTIPI_WAKE_INBOX_TTL_MS is expired and REMOVED
+#      (accumulation is bounded even when nothing consumes) — ledgered INBOX-EXPIRED.
+#   2. WAKE-DEAD escalation (the #162 half): the OLDEST pending intent is older than
+#      MULTIPI_WAKE_INBOX_GRACE_MS and the session's heartbeat (max of lastTickAt /
+#      lastEventAt — a live session advances it every 15 s) has NOT advanced past the
+#      intent's arrival ⇒ the target is dead or wedged: `WAKE-DEAD session=<pid>` +
+#      the kill-and-resume hint, once per session per 3600 s (ledger: watch.log).
+# Best-effort by design: no sidecar ⇒ no heartbeat to judge ⇒ no escalation (the sweep
+# still runs). A corrupt/unparseable intent is skipped (the scan's soft read).
+inbox_housekeeping() {
+  local now f ipath iseq iskind ica age sc pid hb oldest_seq="" oldest_ca=0 oldest_age=0
+  now=$(lv_now) || return 0
+  [ -d "$DL_STATE/wake-inbox" ] || return 0
+  while IFS=$'\t' read -r ipath iseq iskind ica; do
+    [ -n "$ipath" ] || continue
+    case "$ica" in '' | *[!0-9]*) continue ;; esac
+    age=$((now - ica)); [ "$age" -lt 0 ] && age=0
+    if [ "$age" -gt "$inbox_ttl" ]; then
+      rm -f "$ipath"
+      wlog "$now" "INBOX-EXPIRED kind=$iskind seq=$iseq"
+      continue
+    fi
+    if [ "$age" -gt "$inbox_grace" ] && [ -z "$oldest_seq" ]; then
+      oldest_seq=$iseq
+      oldest_ca=$ica
+      oldest_age=$age
+    fi
+  done <<<"$(lv_inbox_scan)"
+  [ -n "$oldest_seq" ] || return 0
+  sc=$(lv_sidecar)
+  { [ -f "$sc" ] && lv_valid "$sc"; } || return 0
+  pid=$(lv_num "$sc" pid)
+  hb=$(lv_num "$sc" lastTickAt)
+  f=$(lv_num "$sc" lastEventAt)
+  [ "$f" -gt "$hb" ] && hb=$f
+  # The heartbeat has not advanced past the intent's arrival: nothing is consuming.
+  [ "$hb" -le "$oldest_ca" ] || return 0
+  f=$(lv_last_wakedead_ts "$log" "$pid")
+  if [ "$f" -gt 0 ] && [ $((now - f)) -lt "$WAKE_DEDUPE_WALL_MS" ]; then
+    return 0
+  fi
+  wlog "$now" "WAKE-DEAD session=$pid seq=$oldest_seq"
+  echo "watch: WAKE-DEAD session=$pid — a $(lv_human_dur "$oldest_age")-old intent is unconsumed and the heartbeat is not advancing"
+  lv_no_target_fallback "$pid"
   return 0
 }
 
 one_shot() {
+  # The inbox housekeeping (TTL sweep + WAKE-DEAD escalation) runs on EVERY check,
+  # whatever the core rc — accumulation is bounded and a dead target escalates visibly
+  # even when the core is a quiet no-op. It never changes the returned rc.
+  inbox_housekeeping || true
   # The pinned one-shot contract (rc 0/4/5/6) is core_check's. When the check reached a
   # live sidecar (rc 0 or 6), the blocked-ticket nudge (ticket #104) then runs: an
   # independent, self-deduped informational check that never changes the returned rc.
@@ -838,14 +874,7 @@ one_shot() {
 # unrelated lib edit changes the stamp and forces at most one bounded, LOGGED
 # restart — is the trade. Ordering is the lexicographic glob, deterministic.
 watch_stamp() {
-  local s h
-  {
-    for s in "$scripts_dir/multipi-watch.sh" "$scripts_dir"/lib/*.sh; do
-      [ -r "$s" ] || continue
-      h=$(sha256sum "$s" | cut -c1-64)
-      printf '%s:%s\n' "$h" "$s"
-    done
-  } | sha256sum | cut -c1-16
+  lv_code_stamp "$scripts_dir/multipi-watch.sh"
 }
 
 # lv_watch_daemon PID: 0 iff the process's cmdline (NUL separators -> spaces) carries

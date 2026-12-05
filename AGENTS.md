@@ -88,10 +88,17 @@ bootstrap another project, the **`devloop-setup` skill**.
   (state, in-flight tool + elapsed, heartbeat age, pid, tty, available RAM/swap-free) and
   exits per its pinned rc table (0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage/
   unreadable sidecar; seams `MULTIPI_STATUS_STALE_MS`, `MULTIPI_STATUS_MEMINFO`,
-  `MULTIPI_STATUS_PI_PAT`). `scripts/multipi-interrupt.sh [--dry-run] "message"` force-sends
-  a message into a wedged session (rc 0 injected · 4 usage · 5 no live session · 6 no TTY —
-  prints the kill-and-resume fallback; a TTY paste, not an RPC: a detached terminal is
-  unreachable, that is the honest limit). Every `devloop_*` tool call is bounded by
+  `MULTIPI_STATUS_PI_PAT`). `scripts/multipi-interrupt.sh [--dry-run] "message"` queues
+  a message into the project's wake inbox (rc 0 queued · 4 usage · 5 no live session ·
+  6 no live session to target — prints the kill-and-resume fallback). The wake inbox
+  (ticket #163) is the delivery channel EVERY wake uses: `<state>/wake-inbox/<seq>-<kind>.json`
+  intents, consumed by any live orchestrator session's extension via `pi.sendUserMessage`
+  (consumed = delivered, structurally — the retired pts-paste channel was output-direction,
+  so every pasted wake was a false-positive delivery); the daemon expires unconsumed
+  intents (`MULTIPI_WAKE_INBOX_TTL_MS`, default 24 h) and escalates one unconsumed past
+  `MULTIPI_WAKE_INBOX_GRACE_MS` (default 120 s) with a non-advancing heartbeat as
+  `WAKE-DEAD session=<pid>` + hint (once per session per 3600 s; the board renders
+  past-grace pendings as rc 2). Every `devloop_*` tool call is bounded by
   `orchestrator.tool_timeout_minutes` (default 45; `MULTIPI_TOOL_TIMEOUT_MS` overrides,
   0 = disabled) and resolves with the reconciliation text on expiry. The watchdog
   (`scripts/multipi-watch.sh --daemon`, auto-started by TUI sessions, single-instance
@@ -111,19 +118,20 @@ bootstrap another project, the **`devloop-setup` skill**.
   no-op); the wake (`ZERO-PROGRESS
   STALL …`, outranked by WEDGE and the tool WAKE) dedupes on the shared 3600 s wall
   axis (ledgered as a `WAKE stall` line; tokens `STALL n=` / `STALL-SKIP recent` /
-  `STALL-NO-TTY ticks=`) and the streak lives in `<state>/watch-stall.json` (lost ⇒
+  `STALL-NO-TARGET ticks=`) and the streak lives in `<state>/watch-stall.json` (lost ⇒
   the baseline restarts).
-  Targeting (ticket #153): every wake resolves its injection target FRESH per check — the
-  sessions registry (`<state>/orchestrator-sessions.json`, maintained by the extension's
-  liveness seat: session_start adds, session_shutdown removes) supplies the newest LIVE
-  session with a usable TTY — the current orchestrator, not the daemon's launcher; the
-  sidecar's pid is the fallback; a resolved-pid change is ledgered in the watch log as
-  `TARGET pid=<n>` / `RETARGET pid=<n>`, and a DEAD daemon pidfile is swept at the next
+  Targeting (ticket #153, retargeted by #163): every wake resolves its target FRESH per
+  check — the sessions registry (`<state>/orchestrator-sessions.json`, maintained by the
+  extension's liveness seat: session_start adds, session_shutdown removes) supplies the
+  newest LIVE session, else the sidecar's pid WHEN IT IS STILL ALIVE — a target is a live
+  orchestrator PROCESS, not a terminal (delivery runs through the wake inbox); "" = no
+  live session to target = the rc 6 row; a resolved-pid change is ledgered in the watch log
+  as `TARGET pid=<n>` / `RETARGET pid=<n>`, and a DEAD daemon pidfile is swept at the next
   launch (repo-owned daemon, not launcher-owned).
   A report-landing wake (ticket #133, fire-and-poll dispatch) is the third condition: a
   child entry that turned terminal in `dispatch.json` with an uncollected report (its
-  generation missing from the ack ledger `reconcile-seen.json`) gets one appended
-  `REPORT LANDED …` line per report — deduped per report (`REPORT n=<key> t=<t>`
+  generation missing from the ack ledger `reconcile-seen.json`) gets one queued
+  `REPORT LANDED …` intent per report — deduped per report (`REPORT n=<key> t=<t>`
   watch-log ledger) and by the same 3600 s wall axis; the WEDGE and the tool WAKE
   outrank it, and the one-shot rc table is untouched.
   A blocked-ticket nudge (ticket #104, `MULTIPI_WATCH_BLOCKED_MS`, default 4h; malformed
@@ -278,10 +286,22 @@ is a seam; never introduce undocumented ones.
   the wake never fires); malformed ⇒ silent default. The streak resets on any
   triad miss; the wake dedupes on the shared 3600 s wall axis (a delivered wake
   ledgered as `WAKE stall ticks=<n> kids=<k>` starts the window, a due
-  repeat is `STALL-SKIP recent ticks=<n>`, an undelivered one `STALL-NO-TTY
+  repeat is `STALL-SKIP recent ticks=<n>`, an undelivered one `STALL-NO-TARGET
   ticks=<n>` starts no window — the existing rc 6 row) and the streak state is
   `<state>/watch-stall.json` (atomic; a lost or corrupt file reads as a fresh
   baseline). The one-shot rc table is untouched.
+- `MULTIPI_WAKE_INBOX_TTL_MS` / `MULTIPI_WAKE_INBOX_GRACE_MS` — wake-inbox delivery
+  (ticket #163), NOT child seams: the inbox channel's bounds, read by `multipi-watch.sh`
+  (sweep + escalation) and `multipi-board.sh` (grace only). TTL: an intent no session ever
+  consumed is expired and removed by the daemon's sweep (ledgered `INBOX-EXPIRED`;
+  default 86400000 = 24 h — the intents outlive daemon restarts and typical operator
+  absence). GRACE: an intent unconsumed past it while the session's heartbeat
+  (max of lastTickAt/lastEventAt) is not advancing escalates `WAKE-DEAD session=<pid>` +
+  the kill-and-resume hint, once per session per 3600 s (ledgered in watch.log;
+  informational — the rc table is untouched), and the board renders past-grace pendings
+  as its rc-2 class. Both canonical decimal ms, malformed ⇒ silent default (the
+  runtime-threshold posture). The retired `MULTIPI_INTERRUPT_TTY` seam is GONE with the
+  paste channel (DECISIONS.md 2026-12-05).
 
 **Config keys (`.devloop.json`):** `"factory"` (`"collaborative"` | `"dark"`, default
 `"collaborative"` — a preset that only sets defaults; an explicit option always wins), the
