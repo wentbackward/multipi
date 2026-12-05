@@ -3601,6 +3601,59 @@ switch (process.env.REC_CMD) {
   rm -rf "$RECBASE"
 fi
 
+# --- focused status render (ticket #167): a mixed-state fixture ledger renders the focused ----
+# children set by default and the complete history on request. Same offline driver shape as the
+# reclaim section (fake-gh tracker, fake-pi child, its own state home); the ledger is planted,
+# not dispatched (the render is the surface under test, not the dispatch path).
+SCBASE="$work/scope"
+SCOPE_GH="$SCBASE/gh"
+SCOPE_HOME="$SCBASE/home"
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP focused-render section (node not found; the extension tools cannot be driven)"
+elif [ -n "$(git -C "$work/project" status --porcelain)" ]; then
+  fail "focused-render precondition: the fixture tree is dirty — a prior section leaked work: $(git -C "$work/project" status --porcelain | head -5 | tr '\n' '; ')"
+else
+  mkdir -p "$SCOPE_GH" "$SCOPE_HOME/project"
+  NOW=$(date +%s%3N); OLD=$((NOW - 30 * 86400000)); RECENT=$((NOW - 3600000))
+  # Mixed ledger: in-flight (this shell is the live child), an ancient ANOMALOUS terminal,
+  # a recent terminal, and an ancient done (history).
+  printf '{"10":{"pid":%s,"role":"implementer","branch":"feat/10-live","worktree":"%s","startedAt":%s,"status":"running"},"11":{"pid":1,"role":"code-reviewer","branch":"feat/11-anomaly","worktree":"%s","startedAt":%s,"status":"crashed","endedAt":%s},"12":{"pid":1,"role":"implementer","branch":"feat/12-recent","worktree":"%s","startedAt":%s,"status":"done","endedAt":%s},"13":{"pid":1,"role":"implementer","branch":"feat/13-ancient","worktree":"%s","startedAt":%s,"status":"done","endedAt":%s}}\n' \
+    "$$" "$SCOPE_HOME/project/wt" "$NOW" \
+    "$SCOPE_HOME/project/wt" "$OLD" "$OLD" \
+    "$SCOPE_HOME/project/wt" "$RECENT" "$RECENT" \
+    "$SCOPE_HOME/project/wt" "$OLD" "$OLD" >"$SCOPE_HOME/project/dispatch.json"
+  scoperender() { # scoperender ARGS — drive devloop_status from the fixture repo
+    (cd "$work/project" && env MULTIPI_HOME="$SCOPE_HOME" FAKE_GH_DIR="$SCOPE_GH" \
+      MULTIPI_PI_BIN="$plugin/tests/fake-pi" MULTIPI_PLUGIN_DIR="$plugin" SCOPE_ARGS="$1" \
+      node --input-type=module -e '
+const { makeTools } = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/tools.ts");
+const tools = makeTools();
+const t = tools.find((x) => x.name === "devloop_status");
+const args = JSON.parse(process.env.SCOPE_ARGS);
+const r = await t.execute("smoke-status", args, new AbortController().signal, undefined, { cwd: process.cwd() });
+process.stdout.write("ERR=" + (r.isError ? "1" : "0") + "\n" + (r.content ?? []).map((c) => c.text ?? "").join(""));
+' 2>"$SCBASE/driver.err")
+  }
+  scoperender '{}' >"$SCBASE/focused.out"
+  grep -q "| #10 |" "$SCBASE/focused.out" && grep -q "| #11 |" "$SCBASE/focused.out" && grep -q "| #12 |" "$SCBASE/focused.out" && \
+    pass "focused render: in-flight, anomalous and recent-terminal rows render" || \
+    fail "focused render admits: $(head -8 "$SCBASE/focused.out" | tr '\n' ' ') | $(head -3 "$SCBASE/driver.err" | tr '\n' ' ')"
+  grep -q "| #13 |" "$SCBASE/focused.out" && \
+    fail "focused render: the historical done row leaked into the default render" || \
+    pass "focused render: the historical done row is out of the default render"
+  grep -q 'scope="full"' "$SCBASE/focused.out" && \
+    pass "focused render: the hidden-row note names the explicit scope" || \
+    fail "focused render note: $(sed -n '/## Children/,/## Late/p' "$SCBASE/focused.out" | tr '\n' ' ')"
+  scoperender '{"scope":"full"}' >"$SCBASE/full.out"
+  grep -q "| #10 |" "$SCBASE/full.out" && grep -q "| #11 |" "$SCBASE/full.out" && grep -q "| #12 |" "$SCBASE/full.out" && grep -q "| #13 |" "$SCBASE/full.out" && \
+    pass "scope=full: the complete children history renders" || \
+    fail "scope=full: $(head -8 "$SCBASE/full.out" | tr '\n' ' ') | $(head -3 "$SCBASE/driver.err" | tr '\n' ' ')"
+  grep -q 'scope="full" for the complete' "$SCBASE/full.out" && \
+    fail "scope=full: the full render must carry no hidden-row note" || \
+    pass "scope=full: no hidden-row note on the complete render"
+  rm -rf "$SCBASE"
+fi
+
 # --- permission policy P3: the git/gh shims — the full Layer-2 matrix (ticket #41) ----
 # The loop is productized-installed into the fixture project, then the shim dir is prepended
 # to PATH for each probed invocation. The real `git` is the system git; `gh` is tests/fake-gh
