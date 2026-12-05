@@ -4955,9 +4955,11 @@ expect "wake log: the safety no-target is ledgered (NOTARGET)" "1" "$(grep -cF '
 # regression here misclassifies at EVERY reader at once: watch children, triad, board,
 # status, the daemon pidfile sweep).
 ( . "$plugin/scripts/lib/liveness.sh"
+  out=""
   for bad in 0 00 -1 abc; do
-    lv_pid_alive "$bad" && echo "alive:$bad" || echo "dead:$bad"
-  done | tr '\n' ' ' ) >"$work/lv166probe" 2>/dev/null
+    if lv_pid_alive "$bad"; then out="$out alive:$bad"; else out="$out dead:$bad"; fi
+  done
+  echo "${out# }" ) >"$work/lv166probe" 2>/dev/null
 expect "lv_pid_alive: pid <= 0 (and non-canonical) reads DEAD, never probed — kill -0 0 is the caller's own process group" \
   "dead:0 dead:00 dead:-1 dead:abc" "$(cat "$work/lv166probe")"
 # (2) The watcher: a stale pid:0 entry past the child bound is terminal — the triad hits
