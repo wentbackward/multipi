@@ -11,11 +11,12 @@ import { BASE_CONFIG, makeFixture } from "../fixtures.ts";
 
 interface HookRec { name: string; fn: (event: unknown, ctx: unknown) => unknown; }
 
-function fakePi() {
+function fakePi(sender?: (content: string, options?: { deliverAs?: "steer" | "followUp" }) => void) {
 	const tools: string[] = [];
 	const hooks: HookRec[] = [];
 	const commands: string[] = [];
-	// Minimal ExtensionAPI surface as used by the factory.
+	// Minimal ExtensionAPI surface as used by the factory. `sendUserMessage` is only
+	// present when the test supplies one — the production seat feature-checks it.
 	const pi = {
 		registerTool: (t: { name?: string }) => {
 			if (t?.name) tools.push(t.name);
@@ -26,6 +27,7 @@ function fakePi() {
 		on: (name: string, fn: HookRec["fn"]) => {
 			hooks.push({ name, fn });
 		},
+		...(sender ? { sendUserMessage: sender } : {}),
 	};
 	return { pi: pi as unknown as Parameters<typeof devloopExtension>[0], tools, hooks, commands };
 }
@@ -845,6 +847,108 @@ test("orchestrator liveness: an externally raised lastWakeSeq is never regressed
 		else process.env.MULTIPI_CHILD_ROLE = savedRole;
 		fx.cleanup();
 	}
+});
+
+// --- the wake-inbox consumption seat (ticket #163 review round 1): the seat wiring itself ----
+// The module pins (tests/unit/wakeinbox.test.ts) test the core with injected senders; these
+// pins drive the REAL seat in index.ts — planted intent, session_start, fake pi — because
+// the seat is where the mid-turn send contract lives: pi REJECTS sendUserMessage while the
+// agent is streaming unless a delivery mode is declared, and the runtime binding swallows
+// that rejection (emitError) — consumed-marking an undelivered intent would recreate the
+// exact false-positive delivery class this ticket exists to kill.
+
+/** One pending stall intent planted in the fixture's wake inbox (writer's on-disk shape). */
+const SEAT_INTENT_SEQ = "1";
+const SEAT_INTENT_NAME = `${SEAT_INTENT_SEQ}.stall.json`;
+const SEAT_INTENT_MESSAGE = "ZERO-PROGRESS STALL — the loop is spinning";
+
+function plantSeatIntent(stDir: string): void {
+	const inbox = path.join(stDir, "wake-inbox");
+	mkdirSync(inbox, { recursive: true });
+	writeFileSync(
+		path.join(inbox, SEAT_INTENT_NAME),
+		JSON.stringify({ seq: SEAT_INTENT_SEQ, kind: "stall", message: SEAT_INTENT_MESSAGE, createAt: 1_000, daemonStamp: "feedface" }),
+	);
+}
+
+/**
+ * Load the orchestrator extension in a fixture repo, plant one intent, fire a real
+ * session_start (rpc — no daemon spawn) and let the detached drain settle. Hands the
+ * caller the state dir and a hook-firing closure; closes the session afterwards.
+ */
+async function withWakeSeat(
+	sender: ((content: string, options?: { deliverAs?: "steer" | "followUp" }) => void) | undefined,
+	fn: (stDir: string) => Promise<void>,
+): Promise<void> {
+	const fx = makeFixture(BASE_CONFIG);
+	const home = path.join(fx.dir, "home");
+	const stDir = path.join(home, "proj"); // resolveState: MULTIPI_HOME/<repo basename>
+	const savedHome = process.env.MULTIPI_HOME;
+	const savedChild = process.env.MULTIPI_CHILD;
+	const savedRole = process.env.MULTIPI_CHILD_ROLE;
+	process.env.MULTIPI_HOME = home;
+	delete process.env.MULTIPI_CHILD;
+	delete process.env.MULTIPI_CHILD_ROLE;
+	try {
+		await withCwd(fx.repo, async () => {
+			const { pi, hooks } = fakePi(sender);
+			devloopExtension(pi);
+			plantSeatIntent(stDir);
+			const ctx = { cwd: fx.repo, hasUI: false, mode: "rpc", sessionManager: { getSessionId: () => "sess-wake-seat" } } as never;
+			const fire = (name: string, event: unknown) =>
+				Promise.all(hooks.filter((h) => h.name === name).map((h) => h.fn(event, ctx)));
+			await fire("session_start", { reason: "startup" });
+			// The drain is detached (`void drainWakeInbox(...)`): give it a macrotask to settle.
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			await fn(stDir);
+			await fire("session_shutdown", { reason: "quit" });
+		});
+	} finally {
+		if (savedHome === undefined) delete process.env.MULTIPI_HOME;
+		else process.env.MULTIPI_HOME = savedHome;
+		if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
+		else process.env.MULTIPI_CHILD = savedChild;
+		if (savedRole === undefined) delete process.env.MULTIPI_CHILD_ROLE;
+		else process.env.MULTIPI_CHILD_ROLE = savedRole;
+		fx.cleanup();
+	}
+}
+
+test("wake-inbox seat: session_start delivers a planted intent through sendUserMessage with deliverAs:'steer' and moves it to consumed/ (MUST FIX 1: a mid-stream send without a delivery mode is REJECTED and the rejection swallowed — the intent would be consumed but never delivered)", async () => {
+	const sent: Array<{ content: string; options?: { deliverAs?: string } }> = [];
+	await withWakeSeat((content, options) => {
+		sent.push({ content, options });
+	}, async (stDir) => {
+		assert.deepEqual(sent.map((s) => s.content), [SEAT_INTENT_MESSAGE], "the intent's message reaches pi.sendUserMessage");
+		assert.equal(
+			sent[0]?.options?.deliverAs,
+			"steer",
+			"the send must declare deliverAs:'steer': pi rejects a streaming send with no delivery mode, and the binding folds that rejection into an extension error the seat cannot see",
+		);
+		assert.ok(!existsSync(path.join(stDir, "wake-inbox", SEAT_INTENT_NAME)), "the delivered intent left the pending dir");
+		assert.ok(
+			existsSync(path.join(stDir, "wake-inbox", "consumed", SEAT_INTENT_NAME)),
+			"consumed = delivered: the artifact stays inspectable under consumed/",
+		);
+	});
+});
+
+test("wake-inbox seat: a rejected sendUserMessage leaves the intent PENDING (never consumed-as-lost; the next tick retries)", async () => {
+	let attempts = 0;
+	await withWakeSeat(() => {
+		attempts += 1;
+		throw new Error("session busy");
+	}, async (stDir) => {
+		assert.equal(attempts, 1, "the seat attempted the send exactly once for the one intent");
+		assert.ok(
+			existsSync(path.join(stDir, "wake-inbox", SEAT_INTENT_NAME)),
+			"a rejected send leaves the intent pending — consumed-marking on a swallowed rejection is the lost-wake bug",
+		);
+		assert.ok(
+			!existsSync(path.join(stDir, "wake-inbox", "consumed", SEAT_INTENT_NAME)),
+			"nothing lands in consumed/ on a rejection",
+		);
+	});
 });
 
 // --- watchdog auto-start: the TUI-only gate (#65 round-4 review item 4) ------------

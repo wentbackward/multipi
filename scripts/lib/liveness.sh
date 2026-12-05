@@ -1,9 +1,11 @@
 # shellcheck shell=bash
 # Shared half of the liveness surface (spec 2026-11-15): the sidecar the extension maintains
-# at <state>/orchestrator-state.json, plus the TTY-paste injection shared by
-# multipi-interrupt.sh and multipi-watch.sh. The TypeScript twin is extension/src/liveness.ts;
-# both sides render the same line skeleton and the same rc table, and both are pinned by
-# tests (unit for the TS, smoke for the bash) so neither can drift silently.
+# at <state>/orchestrator-state.json, the WAKE-INBOX delivery channel (ticket #163: wake
+# intents written to <state>/wake-inbox, consumed by a live session's extension) and the
+# status/escalation render helpers shared by multipi-interrupt.sh, multipi-watch.sh and
+# multipi-board.sh. The TypeScript twins are extension/src/liveness.ts and
+# extension/src/wakeinbox.ts; both sides render the same shapes and rc tables, and both are
+# pinned by tests (unit for the TS, smoke for the bash) so neither can drift silently.
 #
 # Requires: common.sh sourced (DL_STATE set). Nothing here touches the network.
 #
@@ -11,6 +13,52 @@
 # file, so shellcheck cannot see the use — SC2034 is suppressed file-wide on purpose, the
 # same pattern as the git shim).
 # shellcheck disable=SC2034
+
+# LV_DAEMON_STAMP: the daemonStamp recorded in every intent this process writes — the
+# CALLER sets it once (lv_code_stamp of its own script) before writing intents; unset
+# reads as "unknown" (an intent without a stamp is still deliverable).
+LV_DAEMON_STAMP=${LV_DAEMON_STAMP:-unknown}
+
+# lv_now: the issuing clock (epoch ms). The STRICT seam MULTIPI_WATCH_NOW_MS (tests drive
+# wake choice and intent timestamps without sleeping) refuses malformed values with 4
+# (NEVER exit — callers run it in $(...) and handle the rc): a leading zero is malformed
+# here: $((now - hb)) would crash ("value too great for base", 09) or read as epoch 8 ms
+# (08 — every heartbeat looks fresh). A wrong clock silently skews every comparison.
+lv_now() {
+  if [ -n "${MULTIPI_WATCH_NOW_MS:-}" ]; then
+    case "${MULTIPI_WATCH_NOW_MS}" in
+      *[!0-9]* | 0[0-9]*) echo "multipi-watch: MULTIPI_WATCH_NOW_MS must be a canonical decimal integer ms" >&2; return 4 ;;
+    esac
+    printf '%s' "${MULTIPI_WATCH_NOW_MS}"
+  else
+    date +%s%3N
+  fi
+}
+
+# int_or VALUE DEFAULT — prints a non-negative integer; a runtime-threshold seam's
+# canonical-decimal read (the #76/#67 class): a non-canonical decimal is GARBAGE → the
+# documented default, never bash's octal coincidence. Watchdog/board threshold posture;
+# the CLOCK seam (lv_now) is strict instead — a wrong clock silently skews every comparison.
+int_or() {
+  case "$1" in '' | *[!0-9]* | 0[0-9]*) printf '%s' "$2" ;; *) printf '%s' "$1" ;; esac
+}
+
+# lv_code_stamp SCRIPT: the version stamp — the first 16 hex of the sha256 of the
+# concatenated "<sha256>:<path>" lines of SCRIPT and every lib/*.sh beside it (the
+# lexicographic glob: a future sourced lib cannot stay invisible to the stamp; the
+# ordering is deterministic). The daemon pidfile (ticket #149) and every intent's
+# daemonStamp (#163) derive from it.
+lv_code_stamp() {
+  local sdir hh s acc=""
+  sdir=$(cd "$(dirname "$1")" && pwd) || return 1
+  for s in "$1" "$sdir"/lib/*.sh; do
+    [ -r "$s" ] || continue
+    hh=$(sha256sum "$s" | cut -c1-64)
+    acc="${acc}${hh}:${s}"
+    acc="${acc}$'\n'"
+  done
+  printf '%s' "$acc" | sha256sum | cut -c1-16
+}
 
 # lv_sidecar: the sidecar path of this project's state dir.
 lv_sidecar() {
@@ -87,7 +135,8 @@ lv_mem_suffix() {
 }
 
 # lv_tty PID: the process's controlling tty from fd 0. Sets LV_TTY ("" when fd 0 is not
-# /dev/tty or /dev/pts/*) and LV_TTY_RAW (for diagnostics).
+# /dev/tty or /dev/pts/*) and LV_TTY_RAW (for diagnostics). STATUS-surface display only —
+# the wake channel (#163) no longer targets terminals at all.
 lv_tty() {
   local raw
   raw=$(readlink "/proc/$1/fd/0" 2>/dev/null || true)
@@ -96,21 +145,6 @@ lv_tty() {
     /dev/tty | /dev/pts/*) LV_TTY=$raw ;;
     *) LV_TTY="" ;;
   esac
-}
-
-# lv_inject_target PID: resolve where a paste goes. The documented seam
-# MULTIPI_INTERRUPT_TTY overrides the resolved path (smoke tests drive it; the seam is
-# trusted — it bypasses the /dev/tty|pts check on purpose). Sets LV_TARGET ("" when unusable)
-# and LV_TTY_SRC (a short origin label for logs/output).
-lv_inject_target() {
-  if [ -n "${MULTIPI_INTERRUPT_TTY:-}" ]; then
-    LV_TARGET=$MULTIPI_INTERRUPT_TTY
-    LV_TTY_SRC="seam"
-    return 0
-  fi
-  lv_tty "$1"
-  LV_TARGET=$LV_TTY
-  LV_TTY_SRC="fd0"
 }
 
 # lv_sessions_registry: the sessions registry (ticket #153) — the state file the extension's
@@ -171,31 +205,28 @@ lv_last_target_pid() {
 }
 
 # lv_pick_session_pid SIDECAR_PID: prints the wake target pid ("" when unknowable) — the
-# #153 retargeting: the NEWEST live registry session with a usable TTY (lv_tty: /dev/tty or
-# /dev/pts/*); else the sidecar pid (the documented fallback — a missing/empty registry, or
-# a registry whose sessions all lack a TTY, degrades to exactly the pre-#153 targeting).
+# #153 retargeting: the NEWEST live registry session, else the sidecar pid WHEN IT IS
+# STILL ALIVE. A target is a live orchestrator PROCESS, not a terminal: delivery runs
+# through the project's wake inbox (#163), so liveness — not a usable TTY — is the only
+# qualification. "" means "no live session to target" (the rc 6 row).
 lv_pick_session_pid() {
   local sid=$1 s p
   while IFS=$'\t' read -r s p; do
     case "$p" in '' | *[!0-9]*) continue ;; esac
-    lv_pid_alive "$p" || continue
-    lv_tty "$p"
-    if [ -n "$LV_TTY" ]; then
-      printf '%s' "$p"
-      return 0
-    fi
+    lv_pid_alive "$p" && { printf '%s' "$p"; return 0; }
   done <<<"$(lv_session_candidates)"
-  case "$sid" in '' | *[!0-9]*) : ;; *) printf '%s' "$sid" ;; esac
+  case "$sid" in '' | *[!0-9]*) : ;; *) lv_pid_alive "$sid" && printf '%s' "$sid" ;; esac
   return 0
 }
 
-# lv_no_tty_fallback PID RAW: the printed kill-and-resume instructions (the honest limit of
-# a TTY paste: it cannot reach a detached or dead terminal).
-lv_no_tty_fallback() {
-  echo "multipi-interrupt: no usable TTY for pid $1 (fd 0 → $2)"
-  echo "This is a TTY paste, not an RPC — the session's terminal is detached or dead."
+# lv_no_target_fallback PID: the printed kill-and-resume instructions — the honest limit
+# when no live session exists to consume the wake (a dead or vanished orchestrator has no
+# inbox reader; the daemon's WAKE-DEAD escalation names the same condition on a timer).
+lv_no_target_fallback() {
+  echo "no live session to target (pid $1 is not running, or is wedged without a liveness reader)"
+  echo "A wake needs a live orchestrator session to consume it — none is reachable."
   echo "Fallback (kill and resume):"
-  echo "  kill $1"
+  echo "  kill $1 2>/dev/null || true"
   echo "  start a fresh pi session in ${DL_ROOT:-.} and say: keep going"
   echo "  (the devloop skill step 0 recovers state from git + the dl/ labels)"
 }
@@ -218,15 +249,15 @@ lv_last_wake_ts() {
 # lv_last_report_ts LOG KEY T: the timestamp (ms) of the last DELIVERED `REPORT n=KEY
 # t=T` entry (0 when none) — the per-report ledger of the report-landing wake
 # (ticket #133), the same watch-log-ledger pattern as lv_last_wake_ts / lv_last_blocked_ts.
-# Only a delivered wake counts: REPORT-SKIP / REPORT-NO-TTY lines do not start the window
-# (an undelivered report is retried once a TTY returns).
+# Only a delivered wake counts: REPORT-SKIP / REPORT-NO-TARGET lines do not start the window
+# (an undelivered report is retried once a live session returns).
 lv_last_report_ts() {
   awk -v k="$2" -v t="$3" '$2 == "REPORT" && $3 == "n=" k && $4 == "t=" t { last = $1 } END { print last + 0 }' "$1" 2>/dev/null || echo 0
 }
 
 # lv_last_blocked_ts LOG N: the timestamp (ms) of the last `BLOCKED n=N` entry (0 when
 # none) — the per-ticket 24h ledger of the blocked-nudge (ticket #104), the same watch-
-# log-ledger pattern as lv_last_wake_ts. BLOCKED-SKIP/NO-TTY/NO-AGE entries do not count
+# log-ledger pattern as lv_last_wake_ts. BLOCKED-SKIP/NO-TARGET/NO-AGE entries do not count
 # (only a DELIVERED wake starts the window).
 lv_last_blocked_ts() {
   awk -v n="$2" '$2 == "BLOCKED" { split($3, kv, "="); if (kv[2] == n) t = $1 } END { print t + 0 }' "$1" 2>/dev/null || echo 0
@@ -238,6 +269,95 @@ lv_last_blocked_ts() {
 # BLOCKED_PROBE_THROTTLE_MS. Same watch-log-ledger pattern as lv_last_wake_ts.
 lv_last_probe_ts() {
   awk '$2 == "BL-PROBE" {t = $1} END {print t + 0}' "$1" 2>/dev/null || echo 0
+}
+
+# lv_last_wakedead_ts LOG PID: the timestamp (ms) of the last WAKE-DEAD escalation for
+# PID (0 when none) — the per-session dedupe ledger of the #163 escalation (one line per
+# session per 3600 s wall window; the ledger is the watch log, the established pattern).
+lv_last_wakedead_ts() {
+  awk -v p="$2" '$2 == "WAKE-DEAD" { split($3, kv, "="); if (kv[1] == "session" && kv[2] == p) t = $1 } END { print t + 0 }' "$1" 2>/dev/null || echo 0
+}
+
+# --- the wake inbox (ticket #163): the delivery channel's writer side ------------------
+
+# lv_write_intent KIND MESSAGE: writes one wake intent to <state>/wake-inbox/<seq>-<kind>
+# .json and prints the seq; rc 1 on failure. THE CHANNEL (twin: extension/src/
+# wakeinbox.ts): a live orchestrator session's extension consumes the intents with
+# pi.sendUserMessage — consumed = delivered, structurally (a pts paste was output-
+# direction: every pasted wake was a false-positive delivery). seq = "<epoch-ms>.<pid>.<n>"
+# (n disambiguates same-ms writes of one writer); the document is {seq, kind, message,
+# createAt, daemonStamp} written ATOMICALLY (tmp + rename — a reader only ever sees a
+# complete file) and ledgers `INBOX kind=<k> seq=<s>` in <state>/watch.log. createAt is
+# the issuing clock (lv_now), so the driven-clock tests pin intent age too.
+lv_write_intent() {
+  local kind=$1 msg=$2 dir="$DL_STATE/wake-inbox" now seq n tmp
+  mkdir -p "$dir" 2>/dev/null || return 1
+  now=$(lv_now 2>/dev/null) || now=$(date +%s%3N)
+  n=0
+  while [ -e "$dir/${now}.$$.$n-$kind.json" ]; do n=$((n + 1)); done
+  seq="${now}.$$.$n"
+  tmp="$dir/.tmp.$$.${now}"
+  if dl_have_jq; then
+    jq -n --arg seq "$seq" --arg kind "$kind" --arg msg "$msg" --argjson ts "$now" --arg stamp "$LV_DAEMON_STAMP" \
+      '{seq: $seq, kind: $kind, message: $msg, createAt: $ts, daemonStamp: $stamp}' >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  else
+    python3 -I - "$tmp" "$seq" "$kind" "$msg" "$now" "$LV_DAEMON_STAMP" <<'PY' 2>/dev/null || { rm -f "$tmp"; return 1; }
+import json, sys
+tmp, seq, kind, msg, ts, stamp = sys.argv[1:7]
+with open(tmp, "w") as f:
+    json.dump({"seq": seq, "kind": kind, "message": msg, "createAt": int(ts), "daemonStamp": stamp}, f)
+PY
+  fi
+  mv -f "$tmp" "$dir/${seq}-$kind.json" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  printf '%s INBOX kind=%s seq=%s\n' "$(lv_now 2>/dev/null || date +%s%3N)" "$kind" "$seq" >>"$DL_STATE/watch.log" 2>/dev/null || true
+  printf '%s' "$seq"
+}
+
+# lv_inbox_scan: one line per PENDING intent, "<path>\t<seq>\t<kind>\t<createAt>", oldest
+# first — the daemon's read of the channel it writes (the consumer's twin is
+# scanWakeInbox in extension/src/wakeinbox.ts; the escalation and TTL sweep key off this).
+# Soft read: a missing/corrupt/unparseable intent is SKIPPED (history is lossy — never a
+# spurious escalation, never a crash); jq first, python3 second (the common.sh rule).
+lv_inbox_scan() {
+  local dir="$DL_STATE/wake-inbox" lines=""
+  [ -d "$dir" ] || return 0
+  if dl_have_jq; then
+    lines=$({
+      find "$dir" -maxdepth 1 -name '*.json' -type f 2>/dev/null | sort | while IFS= read -r f; do
+        jq -r --arg f "$f" 'select((type == "object") and (.seq? | type) == "string" and (.seq != "") and (.kind? | type) == "string" and (.message? | type) == "string" and (.createAt? | type) == "number") | [$f, .seq, .kind, (.createAt | floor)] | @tsv' "$f" 2>/dev/null
+      done
+    } | sort -t$'\t' -k4,4n)
+  else
+    lines=$(python3 -I - "$dir" <<'PY' 2>/dev/null || true
+import json, os, sys
+d = sys.argv[1]
+try:
+    names = sorted(os.listdir(d))
+except Exception:
+    sys.exit(0)
+rows = []
+for n in names:
+    if not n.endswith(".json"):
+        continue
+    p = os.path.join(d, n)
+    try:
+        with open(p) as fh:
+            doc = json.load(fh)
+    except Exception:
+        continue
+    ca = doc.get("createAt") if isinstance(doc, dict) else None
+    if (isinstance(doc, dict) and isinstance(doc.get("seq"), str) and doc.get("seq")
+            and isinstance(doc.get("kind"), str) and isinstance(doc.get("message"), str)
+            and isinstance(ca, (int, float)) and not isinstance(ca, bool)):
+        rows.append((int(ca), p, doc["seq"], doc["kind"]))
+rows.sort(key=lambda r: (r[0], r[1]))
+for ts_, p, s, k in rows:
+    print("\t".join([p, s, k, str(ts_)]))
+PY
+    )
+  fi
+  [ -n "$lines" ] && printf '%s\n' "$lines"
+  return 0
 }
 
 # lv_bump_wake_seq FILE SEQ: atomically raise the sidecar's lastWakeSeq watermark

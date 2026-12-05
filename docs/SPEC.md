@@ -357,10 +357,31 @@ own rc 2. The named scripts remain fully standalone.
   RAM/swap). rc 0 live · 1 idle · 2 STALE/wedge · 3 dead (the line says OOM-kill is the
   likely cause and points at `journalctl --since <start> | grep oom-kill`) · 4 bad usage /
   unreadable sidecar.
-- `multipi-interrupt.sh [--dry-run] "msg"` — force-sends a message into a wedged session by
-  PASTING into its TTY (not an RPC: a wedged event loop may never poll). rc 0 injected · 4
-  usage · 5 no live session · 6 no TTY (prints the kill-and-resume fallback — a detached
-  terminal is unreachable, the honest limit).
+- `multipi-interrupt.sh [--dry-run] "msg"` — queue a message into the project's wake inbox
+  (ticket #163: the channel every wake uses — see below); a live orchestrator session's
+  extension delivers it via `pi.sendUserMessage`. rc 0 queued · 4 usage · 5 no live session
+  (no sidecar, or state not active|idle) · 6 no live session to target (the kill-and-resume
+  fallback is printed — a dead orchestrator has no inbox reader).
+- **The wake inbox** (ticket #163) is the delivery channel between the watchdog, the
+  interrupt surface and any live orchestrator session: `<state>/wake-inbox/<seq>-<kind>.json`
+  (`{seq, kind, message, createAt, daemonStamp}`, written atomically, ledgred
+  `INBOX kind=<k> seq=<s>` in watch.log; kinds tool/wedge/stall/report/blocked/interrupt).
+  Every live session's extension scans the inbox on its liveness tick (15 s), delivers each
+  pending intent via `pi.sendUserMessage(message, { deliverAs: "steer" })` and moves it to
+  `consumed/` — consumed = delivered, structurally (the retired pts-paste channel was
+  output-direction: every pasted wake was a false-positive delivery). The `deliverAs` mode
+  is load-bearing: pi REJECTS a sendUserMessage while the agent is streaming unless a
+  delivery mode is declared, and the runtime binding folds that rejection into an extension
+  error the extension cannot observe — `"steer"` folds the wake into the current turn
+  (the stall/wedge wakes fire precisely mid-turn); an idle session still triggers a turn
+  immediately. A rejection leaves the
+  intent pending (logged once, retried next tick); intents are per-project, so any live
+  session consumes first (the resumed-session semantics); the daemon owns TTL expiry
+  (`MULTIPI_WAKE_INBOX_TTL_MS`, default 24 h — `INBOX-EXPIRED` bounds accumulation); an
+  intent unconsumed past `MULTIPI_WAKE_INBOX_GRACE_MS` (default 120 s) while the session's
+  heartbeat is not advancing escalates `WAKE-DEAD session=<pid>` + the kill-and-resume hint
+  (once per session per 3600 s; informational — the rc table is untouched), and the board
+  renders past-grace pendings as rc 2.
 - `multipi-watch.sh` — the watchdog. As a one-shot it checks: a tool in flight > 12 min
   (`MULTIPI_WATCH_TOOL_MS`) → WAKE; a heartbeat silent > 10 min → WEDGE (outranks the WAKE);
   a zero-progress stall (ticket #157) → `ZERO-PROGRESS STALL …` (outranked by the WEDGE and
@@ -380,25 +401,25 @@ own rc 2. The named scripts remain fully standalone.
   the streak (an artifact mtime move — a child report landing among them — an over-bound
   child, a non-fresh heartbeat); the wake dedupes on the shared 3600 s wall axis (a
   delivered wake ledgered as a `WAKE stall ticks=<n> kids=<k>` line starts the window; a
-  due repeat logs `STALL-SKIP recent ticks=<n>`, an undelivered one `STALL-NO-TTY
+  due repeat logs `STALL-SKIP recent ticks=<n>`, an undelivered one `STALL-NO-TARGET
   ticks=<n>` and starts no window — the existing rc 6 row; accumulating ticks log `STALL
   n=<n>`); the streak state is `<state>/watch-stall.json` (atomic; lost/corrupt ⇒ a fresh
   baseline); the one-shot rc table is untouched; a child that turned terminal in `dispatch.json` with an uncollected report → one `REPORT
-  LANDED` append per report; an open `dl/blocked` ticket past 4 h (`MULTIPI_WATCH_BLOCKED_MS`)
+  LANDED` intent queued per report; an open `dl/blocked` ticket past 4 h (`MULTIPI_WATCH_BLOCKED_MS`)
   → at most one nudge per ticket per 24 h, naming the ticket and its question, with
   "now resumable" wording only when every `Depends on #k` is verifiably CLOSED. Deduped: one
   wake per tool-seq AND per 3600 s on the wall axis; blocked and report ledgers are the watch
-  log itself. Targeting (ticket #153): every wake resolves its injection target FRESH per
-  check — the `MULTIPI_INTERRUPT_TTY` seam still wins when set; otherwise the sessions
+  log itself. Targeting (ticket #153, retargeted by #163): every wake resolves its target
+  FRESH per check — the sessions
   registry (`<state>/orchestrator-sessions.json`, schema 1: sessionId → {pid, startedAt} —
   maintained by the extension's liveness seat: session_start adds, session_shutdown removes;
   a merge-safe bounded-CAS publish, so co-resident sessions never drop each other's entries)
-  supplies the newest LIVE session with a usable TTY — the CURRENT orchestrator, not the
-  daemon's launcher (whose mounted terminal once swallowed report wakes invisibly); the
-  sidecar's pid is the fallback (a missing/empty/corrupt registry, or a registry whose
-  sessions all lack a TTY, degrades to the pre-#153 targeting). A change of the resolved pid
+  supplies the newest LIVE session, else the sidecar's pid WHEN IT IS STILL ALIVE — a target
+  is a live orchestrator PROCESS, not a terminal (delivery runs through the wake inbox, so
+  liveness is the only qualification); "" = no live session to target = the rc 6 row.
+  A change of the resolved pid
   is ledgered in the watch log: `TARGET pid=<n>` on the first recorded resolution,
-  `RETARGET pid=<n>` thereafter (the audit of which session received the wake). The daemon is
+  `RETARGET pid=<n>` thereafter (the audit of which session is current). The daemon is
   repo-owned, not launcher-owned: its pidfile is the only ownership token — a live pidfile
   wins (a second launch, from any TUI session, is a no-op), and a DEAD pidfile is swept at
   the next launch and taken over; a launcher's death never kills the daemon, and the daemon
@@ -430,8 +451,9 @@ own rc 2. The named scripts remain fully standalone.
   this.
 - `multipi-board.sh` — the one-glance dashboard for a human product owner: pure-read,
   offline-friendly (gh degrades to a local-only render). rc 0 nothing needs the human · 1 ≥1
-  `dl/blocked` (rendered first, with its question) · 2 last gate RED or an over-bound child
-  (shadows 1) · 4 bad usage / unreadable state.
+  `dl/blocked` (rendered first, with its question) · 2 last gate RED, an over-bound child,
+  or a wake-inbox intent past its escalation grace (ticket #163: nothing is consuming) —
+  2 shadows 1 · 4 bad usage / unreadable state.
 
 ## 12. Exit-code contracts
 
@@ -445,8 +467,8 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/scenario-stage.sh` | 0 green (store off: `scenarios skipped`, still 0) · 1 red (invalid/empty store, failing scenarios) · 2 usage/config |
 | `scripts/cleanup-worktrees.sh` | 0 done (dry-run or `--apply`; idempotent) · 2 usage/config. Default DRYRUN; open issues always win; tracker failures keep the worktree (`cannot classify`) |
 | `scripts/multipi-status.sh` | 0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage / unreadable sidecar |
-| `scripts/multipi-interrupt.sh` | 0 message injected · 4 bad usage · 5 no live session · 6 no TTY (kill-and-resume fallback printed) |
-| `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red or over-bound child · 4 bad usage / unreadable state |
+| `scripts/multipi-interrupt.sh` | 0 intent queued · 4 bad usage · 5 no live session · 6 no live session to target (kill-and-resume fallback printed) |
+| `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red, over-bound child, or wake-inbox intent past grace · 4 bad usage / unreadable state |
 | `scripts/policy-shims/{git,gh}` | 126 denied, asked or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable) · anything else the real binary's own exit |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
 
@@ -478,7 +500,7 @@ operator = set for the operator's own sessions/checks):
 | `MULTIPI_WATCH_STALL_TICKS` | operator | zero-progress stall streak length in ticks (ticket #157; canonical decimal, default 6; 0 = disabled — the streak still accrues, the wake never fires; malformed ⇒ silent default) |
 | `MULTIPI_WATCH_UPGRADE_STEP_MS` / `MULTIPI_WATCH_UPGRADE_CAP_MS` | operator | the daemon upgrade-replace poll step (default 5 s; 0 is refused — rc 4, a zero step would spin) and cap (default 120 s = 2× the interval; a TERM-resistant verified resident then yields rc 4) |
 | `MULTIPI_BOARD_REPO` / `MULTIPI_BOARD_CHILD_BOUND_MIN` | operator | board tracker-slug override; the over-bound child threshold (default 480 min — also the watch's zero-progress triad "no over-bound child" clause, ticket #157) |
-| `MULTIPI_INTERRUPT_TTY` | operator | interrupt-paste target override, shared with multipi-watch.sh (smoke tests; trusted — bypasses the /dev/tty or /dev/pts check) |
+| `MULTIPI_WAKE_INBOX_TTL_MS` / `MULTIPI_WAKE_INBOX_GRACE_MS` | operator | the wake inbox (ticket #163): intent TTL (default 86400000 = 24 h — the daemon's sweep expires unconsumed intents, bounding accumulation) and escalation grace (default 120000 — unconsumed past it with a non-advancing heartbeat raises `WAKE-DEAD`; the board's past-grace rc-2 class reads the same seam); both malformed ⇒ silent default (the runtime-threshold posture) |
 | `MULTIPI_GH_SETTLE_SECONDS` | loop-spawned processes | merge-train: sleep between PR open and the merge-wait poll (default 3 s) |
 | `MULTIPI_PROVIDER` / `MULTIPI_PROBE_TOOL_NAMES` | operator | provider tool-name grammar probe (what-if rename without shipping) |
 

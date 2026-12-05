@@ -1,32 +1,39 @@
 #!/usr/bin/env bash
-# multipi-interrupt.sh — the operator's force-send (spec 2026-11-15 §3): inject a plain
-# message into a wedged orchestrator session. Usage:
+# multipi-interrupt.sh — the operator's force-send (spec 2026-11-15 §3): queue a plain
+# message into the project's wake inbox for the live orchestrator session. Usage:
 #
 #   scripts/multipi-interrupt.sh [--dry-run] "message"
 #
 # PINNED CONTRACT (test-pinned by the smoke):
-#   0  message injected — or a --dry-run verified it would be
+#   0  intent queued (a live session consumes it on its next liveness tick) — or a
+#      --dry-run verified it would be
 #   4  bad usage (no/empty message, extra arguments, unknown flag)
-#   5  no sidecar (or an unreadable one) / state not active|idle (nothing to inject into)
-#   6  no usable TTY — prints the exact kill-and-resume fallback commands
+#   5  no sidecar (or an unreadable one) / state not active|idle (nothing to queue into)
+#   6  no live session to target (the kill-and-resume fallback is printed) — or the
+#      intent write itself failed
 #
-# Mechanism: sidecar → pid → readlink /proc/<pid>/fd/0 → must resolve to /dev/tty or
-# /dev/pts/* → write "<message>\n" to it. pi's TUI queues in-terminal input; the appended
-# newline submits. Every injection AND dry-run is appended to <state>/interrupts.log
-# (timestamp, pid, message, dry-run flag).
+# Mechanism (ticket #163): sidecar → state check → resolve the live target pid (the
+# sessions registry's newest live session, else the sidecar pid when still alive) → write
+# one intent to <state>/wake-inbox/<seq>-<kind>.json (the same channel the watchdog's
+# wakes use; lv_write_intent). The retired channel (a paste into the session's pts) was
+# output-direction: the bytes rendered on screen and the session's input queue never
+# received them. Any live orchestrator session's extension consumes the inbox via
+# pi.sendUserMessage — consumed = delivered, structurally.
 #
-# Honest limit (documented in the spec): this is a TTY PASTE, not an RPC — if the session's
-# terminal is detached or dead there is no path in, hence rc 6 and the printed fallback.
+# Every queue AND dry-run is appended to <state>/interrupts.log (timestamp, target pid,
+# message, dry-run flag — one line per event, flattened and capped, the log's contract).
 #
-# Documented seam:
-#   MULTIPI_INTERRUPT_TTY=/dev/pts/X  overrides the resolved path (smoke tests capture a
-#   real pty with script -qec; the seam is trusted and bypasses the /dev/tty|pts check).
+# Documented seams (both shared with multipi-watch.sh; see lib/liveness.sh):
+#   MULTIPI_WATCH_NOW_MS  the issuing clock (canonical decimal epoch-ms) — intent
+#                         timestamps and the dry-run's ledger use it, so tests drive the
+#                         channel without sleeping.
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
 . "$scripts_dir/lib/common.sh"
 # shellcheck source=lib/liveness.sh
 . "$scripts_dir/lib/liveness.sh"
+LV_DAEMON_STAMP=$(lv_code_stamp "$scripts_dir/multipi-interrupt.sh")
 
 die_usage() {
   echo "usage: scripts/multipi-interrupt.sh [--dry-run] \"message\"" >&2
@@ -50,26 +57,26 @@ lv_valid "$sc" || { echo "multipi-interrupt: no usable sidecar at ${sc} (the ses
 
 state=$(lv_field "$sc" state)
 case "$state" in active | idle) : ;; *)
-  echo "multipi-interrupt: state is '${state}' — nothing to inject into (only active|idle)" >&2
+  echo "multipi-interrupt: state is '${state}' — nothing to queue into (only active|idle)" >&2
   exit 5 ;;
 esac
 pid=$(lv_num "$sc" pid)
-lv_inject_target "$pid"
-if [ -z "$LV_TARGET" ]; then
-  lv_no_tty_fallback "$pid" "$LV_TTY_RAW"
+target=$(lv_pick_session_pid "$pid")
+if [ -z "$target" ]; then
+  lv_no_target_fallback "$pid"
   exit 6
 fi
 
 if [ "$dry" = 1 ]; then
-  lv_interrupt_log 1 "$pid" "$msg"
-  echo "dry-run: would inject to ${LV_TARGET} (pid ${pid}, source: ${LV_TTY_SRC})"
+  lv_interrupt_log 1 "$target" "$msg"
+  echo "dry-run: would queue an interrupt intent for pid ${target}"
   exit 0
 fi
 
-printf '%s\n' "$msg" >"$LV_TARGET" 2>/dev/null || {
-  lv_no_tty_fallback "$pid" "$LV_TTY_RAW"
+seq=$(lv_write_intent interrupt "$msg") || {
+  lv_no_target_fallback "$pid"
   exit 6
 }
-lv_interrupt_log 0 "$pid" "$msg"
-echo "injected to ${LV_TARGET} (pid ${pid}, source: ${LV_TTY_SRC})"
+lv_interrupt_log 0 "$target" "$msg"
+echo "queued interrupt intent ${seq} for pid ${target} (a live session consumes it on its next liveness tick)"
 exit 0
