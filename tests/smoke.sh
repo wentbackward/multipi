@@ -4418,7 +4418,64 @@ expect "status rc 1: no sidecar but a matching pi process runs" "1" "$LV_RC"
 echo "$LV_LINE" | grep -qiF "no liveness sidecar" && pass "status rc 1 (no sidecar) makes no liveness claim" || fail "status no-sidecar line: $LV_LINE"
 kill "$FPID" 2>/dev/null || true
 
-# (b) interrupt: the pinned rc table + the real pty injection (script -qec capture)
+LV_NOW=1000000000000
+wl="$lvstate/watch.log"
+lvwatch() { # lvwatch [ENV_KV ...] — one-shot in the fixture repo; sets LV_RC/LV_LINE
+  local line rc
+  line=$(cd "$work/project" && env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_NOW_MS="$LV_NOW" "$@" bash "$plugin/scripts/multipi-watch.sh" 2>&1); rc=$?
+  LV_RC=$rc; LV_LINE=$line
+}
+lvfresh() { rm -f "$wl"; rm -rf "$lvstate/wake-inbox"; }
+# --- the wake-inbox readers (ticket #163): the pending dir REPLACES the old TTY file
+# sink as the observable — every wake assertion now reads the intent the daemon wrote.
+wk_get() { # wk_get FILE FIELD — one scalar field of an intent file
+  if [ -z "${MULTIPI_NO_JQ:-}" ] && command -v jq >/dev/null 2>&1; then
+    jq -r ".$2" "$1" 2>/dev/null
+  else
+    python3 -I -c 'import json,sys
+v=json.load(open(sys.argv[2])).get(sys.argv[1])
+print(v if isinstance(v,str) else json.dumps(v))' "$2" "$1" 2>/dev/null
+  fi
+}
+wklist() { # wklist — the pending intent paths, oldest-first (createAt asc: the consumer's order)
+  local d="$lvstate/wake-inbox" f
+  [ -d "$d" ] || return 0
+  for f in "$d"/*.json; do
+    [ -e "$f" ] || continue
+    printf '%s\t%s\n' "$(wk_get "$f" createAt)" "$f"
+  done | sort -t$'\t' -k1,1n | cut -f2-
+}
+wk_n() { # wk_n — the pending intent count
+  local n=0
+  while IFS= read -r _; do n=$((n + 1)); done < <(wklist)
+  echo "$n"
+}
+wk_first_msg() { # wk_first_msg — the oldest pending intent's message ("" when none)
+  local f
+  f=$(wklist | sed -n 1p)
+  [ -n "$f" ] && wk_get "$f" message
+}
+wk_msgs() { # wk_msgs — every pending message, oldest-first, one per line
+  local f
+  while IFS= read -r f; do
+    [ -n "$f" ] && wk_get "$f" message
+  done < <(wklist)
+}
+wk_kind_n() { # wk_kind_n KIND — the pending intents of one kind
+  local n=0 f k
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    k=$(wk_get "$f" kind)
+    [ "$k" = "$1" ] && n=$((n + 1))
+  done < <(wklist)
+  echo "$n"
+}
+
+# (b) interrupt: the pinned rc table + the inbox queue (ticket #163). The pty-listener
+# fixtures that pinned the pts-paste channel are DELETED with it — a write to the pty
+# SLAVE is output-direction (it renders on screen; the session's input queue never sees
+# it), so the intent FILE is the delivery proof now: what a live session's extension
+# consumes, asserted on the file, never on a screen.
 lvintr() { # lvintr [DRY] MSG [ENV_KV ...] — run in the fixture repo; sets LV_RC/LV_LINE
   local dry=$1 msg=$2; shift 2
   local line rc
@@ -4444,54 +4501,28 @@ lvintr 0 "msg"
 expect "interrupt rc 5: no sidecar" "5" "$LV_RC"
 mkstate ended 1000 0 0
 lvintr 0 "msg"
-expect "interrupt rc 5: state ended (nothing to inject into)" "5" "$LV_RC"
-# Captured-pty delivery proof. Two environment facts (verified 2026-11-16) shape the design:
-#  1. A write to the pty SLAVE from an outside process is routed by the line discipline to the
-#     MASTER (terminal output), so the injected line is captured by script(1) even though the
-#     listener never consumes it — the listener only keeps the pty alive.
-#  2. This script(1) (util-linux 2.41) BUFFERS the typescript and flushes it on exit — so the
-#     capture is asserted AFTER a graceful TERM of the listener (the flush), never mid-session.
-script -qec 'sleep 25' "$work/lv-pty.out" >/dev/null 2>&1 & SPID=$!
-# Find OUR listener's pty: a child/grandchild of this script instance with a pts stdin.
-# (Never `pgrep -f "sleep 25"`: that also matches the searching subshell's own cmdline,
-# whose fd0 is whatever stdin the suite was given — the wrong-pty flake of 2026-11-16.)
-listener_child_pts() { # $1=pid — prints "<pts>\n<pid>" for a descendant holding a pts stdin
-  local p t out
-  for p in $(pgrep -P "$1" 2>/dev/null); do
-    t=$(readlink "/proc/$p/fd/0" 2>/dev/null)
-    case "$t" in /dev/pts/*) printf '%s\n%s\n' "$t" "$p"; return 0 ;; esac
-    out=$(listener_child_pts "$p") && { printf '%s' "$out"; return 0; }
-  done
-  return 1
-}
-LVP=""
-for _ in $(seq 1 50); do
-  LVP=$(listener_child_pts "$SPID") || LVP=""
-  [ -n "$LVP" ] && break; sleep 0.2
-done
-PTS=$(printf '%s\n' "$LVP" | sed -n 1p)
-LSLEEP=$(printf '%s\n' "$LVP" | sed -n 2p)
-[ -n "$PTS" ] && pass "smoke found the pty of the captured listener" || fail "could not find the pty of the captured listener"
+expect "interrupt rc 5: state ended (nothing to queue into)" "5" "$LV_RC"
+# The live-target queue: a dry-run verifies without writing; the real queue writes ONE
+# intent ({kind: interrupt}, the message verbatim) — the observable a consuming session acts on.
+rm -rf "$lvstate/wake-inbox"
 mkstate active 1000 0 0
-lvintr 1 "hello from interrupt" MULTIPI_INTERRUPT_TTY="$PTS"
-expect "interrupt rc 0: a dry-run verifies it would inject" "0" "$LV_RC"
+lvintr 1 "hello from interrupt"
+expect "interrupt rc 0: a dry-run verifies it would queue" "0" "$LV_RC"
 expect "interrupts.log: the dry-run is logged with dry=1" "1" "$(grep -cF 'dry=1' "$lvstate/interrupts.log" 2>/dev/null)"
-lvintr 0 "hello from interrupt" MULTIPI_INTERRUPT_TTY="$PTS"
-expect "interrupt rc 0: a real injection" "0" "$LV_RC"
-sleep 1
-kill "$SPID" 2>/dev/null || true; wait "$SPID" 2>/dev/null || true   # graceful TERM flushes the buffered typescript
-[ -n "$LSLEEP" ] && kill "$LSLEEP" 2>/dev/null || true               # the orphaned listener
-# Count is EXACTLY ONE: the real injection's line — and no ghost line from the dry-run.
-# (the pty renders the injected newline as \r\n — strip the CR before the exact-line count)
-PCOUNT=$(tr -d '\r' <"$work/lv-pty.out" 2>/dev/null | grep -cxF 'hello from interrupt')
-[ "$PCOUNT" = "1" ] && pass "the injected line landed in the captured pty exactly once (the dry-run wrote nothing)" || \
-  fail "pty capture: line-count=$PCOUNT typescript=[$(tr '\n' '|' <"$work/lv-pty.out" 2>/dev/null | head -c 300)]"
-expect "interrupts.log: the real injection is logged with dry=0" "1" "$(grep -cF 'dry=0' "$lvstate/interrupts.log" 2>/dev/null)"
+expect "interrupt: the dry-run wrote NO intent" "0" "$(wk_n)"
+lvintr 0 "hello from interrupt"
+expect "interrupt rc 0: a real queue" "0" "$LV_RC"
+expect "interrupt: exactly ONE intent queued" "1" "$(wk_n)"
+INTFILE=$(wklist | sed -n 1p)
+expect "interrupt: the intent carries the message verbatim" "hello from interrupt" "$(wk_get "$INTFILE" message)"
+expect "interrupt: the intent's kind is interrupt" "interrupt" "$(wk_get "$INTFILE" kind)"
+expect "interrupts.log: the real queue is logged with dry=0" "1" "$(grep -cF 'dry=0' "$lvstate/interrupts.log" 2>/dev/null)"
+echo "$LV_LINE" | grep -qF "queued interrupt intent" && pass "interrupt: the queue announces the intent" || fail "queue announce: $LV_LINE"
 # One line per event: a multiline + oversize message must stay ONE log line
 # (flattened to spaces, capped at 4096 chars — the log's contract, pinned).
 LV_BEFORE_LINES=$(wc -l <"$lvstate/interrupts.log")
 LV_OVERRUN=$(printf 'x%.0s' $(seq 1 6000))
-lvintr 1 "$(printf 'alpha\nbeta\tgamma\r\n%s' "$LV_OVERRUN")" MULTIPI_INTERRUPT_TTY="$PTS"
+lvintr 1 "$(printf 'alpha\nbeta\tgamma\r\n%s' "$LV_OVERRUN")"
 LV_AFTER_LINES=$(wc -l <"$lvstate/interrupts.log")
 [ "$LV_AFTER_LINES" = "$((LV_BEFORE_LINES + 1))" ] && pass "interrupts.log: a multiline/oversize message appends exactly ONE line" || \
   fail "interrupts.log line growth: before=$LV_BEFORE_LINES after=$LV_AFTER_LINES"
@@ -4500,52 +4531,48 @@ tail -n1 "$lvstate/interrupts.log" | grep -qF "alpha beta gamma" && pass "interr
 LV_MSGLEN=$(tail -n1 "$lvstate/interrupts.log" | sed 's/^.*msg=//' | wc -c)
 [ "$LV_MSGLEN" -le 4097 ] && pass "interrupts.log: the message is capped at 4096 chars" || \
   fail "interrupts.log message too long: ${LV_MSGLEN} bytes"
-bash -c 'sleep 20' </dev/null & BGPID=$!
-sleep 0.2
-mkstate active 1000 0 0 "$BGPID"
+# rc 6: NO LIVE SESSION TO TARGET — the sidecar's pid is dead and the registry names
+# nothing live; the kill-and-resume fallback is printed and NO intent is written (the
+# queue retries only when a live session exists — the pre-#163 channel pasted into a
+# dead terminal's screen instead).
+mkstate active 1000 0 0 "$DPID"
 lvintr 0 "msg"
-expect "interrupt rc 6: the resolved fd 0 is not a tty" "6" "$LV_RC"
-echo "$LV_LINE" | grep -qF "kill $BGPID" && pass "interrupt rc 6 prints the kill-and-resume fallback (the pid named)" || fail "rc 6 fallback text: $LV_LINE"
-kill "$BGPID" 2>/dev/null || true
+expect "interrupt rc 6: no live session to target" "6" "$LV_RC"
+echo "$LV_LINE" | grep -qF "kill $DPID" && pass "interrupt rc 6 prints the kill-and-resume fallback (the pid named)" || fail "rc 6 fallback text: $LV_LINE"
+expect "interrupt: the refused queue wrote NO intent" "1" "$(wk_n)"
+rm -rf "$lvstate/wake-inbox"
 
 # (c) watch one-shot: wake choice, BOTH dedupe axes, the wedge, the healthy no-op
 # (all driven by the documented clock seam MULTIPI_WATCH_NOW_MS)
-LV_NOW=1000000000000
-WK="$work/lv-wake.out"
-wl="$lvstate/watch.log"
-lvwatch() { # lvwatch [ENV_KV ...] — one-shot in the fixture repo; sets LV_RC/LV_LINE
-  local line rc
-  line=$(cd "$work/project" && env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_NOW_MS="$LV_NOW" MULTIPI_INTERRUPT_TTY="$WK" "$@" bash "$plugin/scripts/multipi-watch.sh" 2>&1); rc=$?
-  LV_RC=$rc; LV_LINE=$line
-}
-lvfresh() { rm -f "$wl" "$WK"; : >"$WK"; }
 # Seam-name hygiene (round-3 fold 1): every MULTIPI_* token the script (and its pinned
 # header) cites must be a REAL seam — the header once cited a phantom MULTIPI_TOOL_MS
 # that operators and tests key off.
 expect "watch script: every MULTIPI_* token cited is a real seam (no phantom names)" \
-  "$(printf '%s\n' MULTIPI_APPROVE_NOW_MS MULTIPI_BOARD_CHILD_BOUND_MIN MULTIPI_INTERRUPT_TTY MULTIPI_STATUS_STALE_MS MULTIPI_WATCH_BLOCKED_MS MULTIPI_WATCH_NOW_MS MULTIPI_WATCH_STALL_TICKS MULTIPI_WATCH_TOOL_MS MULTIPI_WATCH_UPGRADE_CAP_MS MULTIPI_WATCH_UPGRADE_STEP_MS | sort -u)" \
+  "$(printf '%s\n' MULTIPI_APPROVE_NOW_MS MULTIPI_BOARD_CHILD_BOUND_MIN MULTIPI_STATUS_STALE_MS MULTIPI_WAKE_INBOX_GRACE_MS MULTIPI_WAKE_INBOX_TTL_MS MULTIPI_WATCH_BLOCKED_MS MULTIPI_WATCH_NOW_MS MULTIPI_WATCH_STALL_TICKS MULTIPI_WATCH_TOOL_MS MULTIPI_WATCH_UPGRADE_CAP_MS MULTIPI_WATCH_UPGRADE_STEP_MS | sort -u)" \
   "$(grep -oE 'MULTIPI_[A-Z0-9_]+' "$plugin/scripts/multipi-watch.sh" | sort -u)"
 lvfresh
 mkstate idle 1000 0 0
 lvwatch
 expect "watch rc 0: a healthy sidecar is a no-op" "0" "$LV_RC"
 expect "watch log: the healthy no-op is recorded" "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
-[ -s "$WK" ] && fail "a healthy watch wrote a wake" || pass "a healthy watch wrote no wake"
+[ "$(wk_n)" -gt 0 ] && fail "a healthy watch wrote a wake" || pass "a healthy watch wrote no wake"
 lvfresh
 mkstate active 1000 1 780000   # tool in flight 13 min — BEFORE the 45-min bound
 LV_WAKE_OUT=$(lvwatch); rc=$LV_RC
 expect "watch rc 0: a 13-min tool is woken (not left to the 45-min bound)" "0" "$LV_RC"
 expect "watch: the exact WAKE line (the tool named, 13 min)" \
   "WAKE (multipi-watch): devloop_gate has been in flight 13min. If it is wedged, say so and abort/retry; otherwise continue." \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "watch log: the WAKE is recorded at the seam's clock" "1" "$(grep -c '^1000000000000 WAKE' "$wl" 2>/dev/null)"
+TOOLINT=$(wklist | sed -n 1p)
+expect "watch log: the intent is ledgered INBOX with its own seq (kind=tool)" "1" "$(grep -cF "INBOX kind=tool seq=$(wk_get "$TOOLINT" seq)" "$wl" 2>/dev/null)"
 expect "watch: the sidecar's lastWakeSeq watermark moved to the woken seq" "1" "$(lvget lastWakeSeq)"
 if [ "$(grep -c '^1000000000000 WAKE' "$wl" 2>/dev/null)" != "1" ] || [ "$(lvget lastWakeSeq)" != "1" ]; then
   ( echo "DIAG lvwatch-rc=$LV_RC out=$LV_WAKE_OUT"; echo "DIAG dir:"; ls -la "$lvstate" 2>&1; echo "DIAG wl-content:"; head -5 "$wl" 2>&1; echo "DIAG sidecar:"; cat "$LVSC" 2>&1; echo "DIAG DL_STATE probe:"; cd "$work/project" && env MULTIPI_HOME="$lvhome" bash -c ". '$plugin/scripts/lib/common.sh' && dl_load_config && echo DL_STATE=\$DL_STATE" 2>&1; ) >"$work/lv-diag.txt" 2>&1 || true
 fi
 lvwatch
 expect "watch rc 0: re-checking the same tool.seq is a no-op" "0" "$LV_RC"
-expect "watch dedupe: no second wake for the same seq" "1" "$(wc -l <"$WK")"
+expect "watch dedupe: no second wake for the same seq" "1" "$(wk_n)"
 expect "watch dedupe: the per-seq suppression is recorded with its reason" "1" "$(grep -cF ' SUPPRESSED:seq' "$wl" 2>/dev/null)"
 mkstate active 1000 2 780000   # a NEW seq, but the last wake is < 3600 s (wall) old
 lvwatch
@@ -4561,7 +4588,7 @@ lvfresh
 mkstate active 1000 4 780000
 lvwatch PATH="$LVPNOSTUB:$PATH"
 expect "watch rc 0: a failed lastWakeSeq bump does not fail the wake" "0" "$LV_RC"
-expect "watch degraded bump: the wake line still landed in the TTY" "1" "$(grep -c '^WAKE ' "$WK")"
+expect "watch degraded bump: the wake intent still landed in the inbox" "1" "$(wk_kind_n tool)"
 expect "watch log: the failed bump is logged as BUMP-FAILED (the degradation is visible)" "1" "$(grep -c ' BUMP-FAILED' "$wl" 2>/dev/null)"
 expect "watch degraded bump: the watermark stayed put (the wall axis caps the damage)" "-1" "$(lvget lastWakeSeq)"
 lvfresh
@@ -4570,12 +4597,12 @@ lvwatch MULTIPI_STATUS_STALE_MS=10000
 expect "watch rc 0: a 61 s-silent orchestrator (bound 10 s) gets the WEDGE wake" "0" "$LV_RC"
 expect "watch: the exact WEDGE line (1 min, the recovery steps, the pid)" \
   "WEDGE SUSPECTED (multipi-watch): no orchestrator heartbeat for 1min. Check scripts/multipi-status.sh; if dead, kill $LVPID and resume in a fresh session (step 0)." \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 lvfresh
 mkstate active 61000 3 780000   # BOTH conditions true
 lvwatch MULTIPI_STATUS_STALE_MS=10000
 expect "watch: when both fire, the WEDGE (the stronger wake) is chosen" \
-  "1" "$(grep -c '^WEDGE SUSPECTED' "$WK" 2>/dev/null)"
+  "1" "$(wk_kind_n wedge)"
 # #76 (the #67 canonical-form class, one consumer further in): a LEADING-ZERO seam value
 # (08/09) passes int_or's all-digits gate but bash reads it as INVALID OCTAL — 09 died
 # mid-check in $((stale * 5)) ("value too great for base"), 08 silently compared as the
@@ -4588,7 +4615,7 @@ lvwatch MULTIPI_WATCH_TOOL_MS=08
 expect "watch rc 0: MULTIPI_WATCH_TOOL_MS=08 does not corrupt the check (invalid octal)" "0" "$LV_RC"
 expect "watch: 08 reads as the documented default (720000 ms) — the 1 min tool is HEALTHY" \
   "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
-[ -s "$WK" ] && fail "a leading-zero tool bound woke anyway (08 was read as a tiny number)" \
+[ "$(wk_n)" -gt 0 ] && fail "a leading-zero tool bound woke anyway (08 was read as a tiny number)" \
   || pass "watch: a leading-zero tool bound fell back to the default (no wake)"
 lvfresh
 mkstate active 61000 0 0   # heartbeat 61 s old — healthy against the 10 min wedge threshold
@@ -4596,7 +4623,7 @@ lvwatch MULTIPI_STATUS_STALE_MS=09
 expect "watch rc 0: MULTIPI_STATUS_STALE_MS=09 does not crash bash arithmetic (invalid octal)" "0" "$LV_RC"
 expect "watch: 09 reads as the documented default (120000 ms) — the 61 s heartbeat is HEALTHY" \
   "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
-[ -s "$WK" ] && fail "a leading-zero stale bound wedged anyway (09 was honoured as octal 9 ms)" \
+[ "$(wk_n)" -gt 0 ] && fail "a leading-zero stale bound wedged anyway (09 was honoured as octal 9 ms)" \
   || pass "watch: a leading-zero stale bound fell back to the default (no wedge)"
 # #78 (the #76 canonical-form class, second sibling gate): MULTIPI_WATCH_NOW_MS shares the
 # hazard — "08" passes the all-digit gate, then $((now - hb)) crashes ("value too great
@@ -4696,7 +4723,7 @@ expect "stall state: the baseline tick persists the artifact mtime and a zero st
 LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3
 expect "stall log: a no-move tick accrues streak 1 (below K — no wake)" "1" "$(grep -cF ' STALL n=1' "$wl" 2>/dev/null)"
-[ -s "$WK" ] && fail "a wake fired below K ticks" || pass "stall: no wake below K ticks"
+[ "$(wk_n)" -gt 0 ] && fail "a wake fired below K ticks" || pass "stall: no wake below K ticks"
 LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3
 expect "stall log: streak 2 accrues (still below K=3)" "1" "$(grep -cF ' STALL n=2' "$wl" 2>/dev/null)"
@@ -4707,7 +4734,7 @@ lvwatch MULTIPI_WATCH_STALL_TICKS=3
 expect "stall rc 0: K consecutive no-move ticks wake the session" "0" "$LV_RC"
 expect "stall: the exact wake line (3 ticks, artifact move 3m ago, a young child in flight)" \
   "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 3 ticks — last artifact move 3m ago, 1 child in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "stall log: the delivered wake is ledgered as a WAKE line (the wall axis sees it)" \
   "1" "$(grep -cF ' WAKE stall ticks=3 kids=1' "$wl" 2>/dev/null)"
 expect "stall: the wake does NOT bump the tool-seq axis (lastWakeSeq stays -1)" "-1" "$(lvget lastWakeSeq)"
@@ -4718,7 +4745,7 @@ touch -d "@$((LV_NOW / 1000))" "$lvstate/dispatch.json"
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3
 expect "stall log: the reset tick is HEALTHY again (the streak does not continue at n=4)" "2" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
-expect "stall: no second wake line (the reset restarted the accumulation)" "1" "$(wc -l <"$WK")"
+expect "stall: no second wake line (the reset restarted the accumulation)" "1" "$(wk_n)"
 LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3
 LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
@@ -4731,24 +4758,25 @@ LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3
 expect "stall log: a due repeat inside the 3600 s wall window is suppressed with its reason" \
   "1" "$(grep -cF ' STALL-SKIP recent ticks=3' "$wl" 2>/dev/null)"
-expect "stall dedupe: the wall window held (still exactly one wake line)" "1" "$(wc -l <"$WK")"
+expect "stall dedupe: the wall window held (still exactly one wake line)" "1" "$(wk_n)"
 # Past the wall window: the still-progress-less streak wakes again — it reads 4, not 1:
 # a suppression is NOT a reset.
 LV_NOW=$((LV_NOW + 3600000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3
 expect "stall: after the window the wake repeats (streak 4 — the count survived the suppression)" \
   "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 4 ticks — last artifact move 1h3m ago, 1 child in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
-  "$(cat "$WK" 2>/dev/null)"
+  "$(wk_msgs | tail -1)"
 # An over-bound in-flight child blocks the triad (clause b): no accrual, no wake — a
 # legitimately slow child never starts a streak.
 LV_NOW=$((LV_NOW + 60000))
 printf '{"2":{"pid":%s,"role":"implementer","worktree":"/wt","startedAt":%s,"status":"running"}}\n' "$STPID" "$((LV_NOW - 7200000))" >"$lvstate/dispatch.json"
 touch -d "@$((LV_NOW / 1000))" "$lvstate/dispatch.json"
+WK_PENDING=$(wk_n)          # the inbox accumulates: "no new wake" = the count stays flat
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=2 MULTIPI_BOARD_CHILD_BOUND_MIN=1
 LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=2 MULTIPI_BOARD_CHILD_BOUND_MIN=1
-expect "stall: a child past its bound (2 h against a 1 min bound) blocked every wake" "1" "$(wc -l <"$WK")"
+expect "stall: a child past its bound (2 h against a 1 min bound) queued no new wake" "$WK_PENDING" "$(wk_n)"
 expect "stall: a second blocked tick accrues nothing (the STALL ledger did not grow)" "4" "$(grep -cF ' STALL n=' "$wl" 2>/dev/null)"
 expect "stall state: a triad miss writes a zero streak (the artifact baseline still advanced)" "0" "$(stallget streak)"
 # A non-fresh heartbeat is a triad miss: a WEDGE tick breaks the streak (dead/idle
@@ -4766,7 +4794,7 @@ expect "stall log: one no-move tick accrues streak 1" "1" "$(grep -cF ' STALL n=
 LV_NOW=$((LV_NOW + 60000))
 mkstate active 60000 0 0   # heartbeat 60 s stale — past the 5 x 10 s wedge bound
 lvwatch MULTIPI_STATUS_STALE_MS=10000 MULTIPI_WATCH_STALL_TICKS=2
-expect "stall: the wedge tick is the WEDGE's business (the stronger wake wins the tick)" "1" "$(grep -c '^WEDGE ' "$WK")"
+expect "stall: the wedge tick is the WEDGE's business (the stronger wake wins the tick)" "1" "$(wk_kind_n wedge)"
 LV_NOW=$((LV_NOW + 60000))
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=2
@@ -4777,8 +4805,8 @@ mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=2
 expect "stall log: the due repeat is suppressed by the shared wall axis (the WEDGE line started the window)" \
   "1" "$(grep -cF ' STALL-SKIP recent ticks=2' "$wl" 2>/dev/null)"
-# A stall that cannot be delivered: no usable TTY → the existing rc 6 row, and the window
-# does NOT start — the next tick retries into a usable target.
+# A stall that cannot be delivered: no live session target → the existing rc 6 row, and
+# the window does NOT start — the next tick retries into a live target.
 lvfresh; rm -f "$lvstate/watch-stall.json"
 stall_art
 LV_NOW=$((LV_NOW + 60000))
@@ -4788,17 +4816,17 @@ LV_NOW=$((LV_NOW + 60000))
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=2            # n=1
 LV_NOW=$((LV_NOW + 60000))
-mkstate active 1000 0 0
-lvwatch MULTIPI_WATCH_STALL_TICKS=2 MULTIPI_INTERRUPT_TTY="$work/nowhere/no-tty"
-expect "stall rc 6: a due stall with no usable TTY (the kill-and-resume fallback is printed)" "6" "$LV_RC"
+mkstate active 1000 0 0 "$DPID"          # a dead pid: no live session to target
+lvwatch MULTIPI_WATCH_STALL_TICKS=2
+expect "stall rc 6: a due stall with no live session target (the kill-and-resume fallback is printed)" "6" "$LV_RC"
 expect "stall log: the undelivered stall is logged (the window does NOT start)" \
-  "1" "$(grep -cF ' STALL-NO-TTY ticks=2' "$wl" 2>/dev/null)"
+  "1" "$(grep -cF ' STALL-NO-TARGET ticks=2' "$wl" 2>/dev/null)"
 LV_NOW=$((LV_NOW + 60000))
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=2
 expect "stall: the retry delivers once a target returns (streak 3 — no restart)" \
   "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 3 ticks — last artifact move 4m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
-  "$(cat "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 # The #133 interaction: the triad evaluates only on ACTIVE ticks. The sidecar's state is
 # the authoritative busy/idle signal ("active" = a tool in flight; the report no-op
 # fixtures are idle). An idle session with an unchanged artifact set is the ordinary no-op
@@ -4836,13 +4864,13 @@ lvwatch MULTIPI_WATCH_STALL_TICKS=0            # n=1
 LV_NOW=$((LV_NOW + 60000))
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=0            # n=2
-[ -s "$WK" ] && fail "K=0 fired the wake (0 disables it)" || pass "stall: K=0 disables the wake"
+[ "$(wk_n)" -gt 0 ] && fail "K=0 fired the wake (0 disables it)" || pass "stall: K=0 disables the wake"
 expect "stall log: with K=0 the streak accrues but never fires" "2" "$(grep -cF ' STALL n=' "$wl" 2>/dev/null)"
 LV_NOW=$((LV_NOW + 60000))
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=abc
 expect "stall rc 0: a malformed MULTIPI_WATCH_STALL_TICKS is not refused (silent default 6)" "0" "$LV_RC"
-[ -s "$WK" ] && fail "a malformed K fired the wake (tick 4 against the default 6)" || pass "stall: a malformed K accrues far below the default (no wake at tick 4)"
+[ "$(wk_n)" -gt 0 ] && fail "a malformed K fired the wake (tick 4 against the default 6)" || pass "stall: a malformed K accrues far below the default (no wake at tick 4)"
 expect "stall log: the malformed K accrues at the default pace (streak 3)" "1" "$(grep -cF ' STALL n=3' "$wl" 2>/dev/null)"
 # A missing or corrupt streak state soft-reads as fresh: the baseline restarts, no crash.
 rm -f "$lvstate/watch-stall.json"
@@ -4855,14 +4883,13 @@ LV_NOW=$((LV_NOW + 60000))
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=2
 expect "stall: a corrupt streak file soft-reads as fresh (HEALTHY, rc 0)" "3" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
-# The same-class latent crash in the SAFETY-wake tail: a seam TTY pointing at a path that
-# does not exist must be the honest rc 6 (pre-fix: LV_TTY_RAW unbound under set -u → the
-# check died rc 1 before the kill-and-resume fallback was printed).
+# The same-class latent crash in the SAFETY-wake tail (the pre-#163 channel's unbound-var
+# rc-1 crash): an undeliverable wake must be the honest rc 6 with the fallback printed.
 LV_NOW=$((LV_NOW + 60000))
-mkstate active 1000 9 780000   # a 13-min tool: the WAKE is due
-lvwatch MULTIPI_INTERRUPT_TTY="$work/nowhere/no-tty"
-expect "wake rc 6: a safety wake with a non-existent seam TTY is the honest no-TTY (not a crash)" "6" "$LV_RC"
-expect "wake log: the safety no-TTY is ledgered (NOTTY)" "1" "$(grep -cF ' NOTTY' "$wl" 2>/dev/null)"
+mkstate active 1000 9 780000 "$DPID"   # a 13-min tool: the WAKE is due — dead target
+lvwatch
+expect "wake rc 6: a safety wake with no live session target is the honest rc 6 (not a crash)" "6" "$LV_RC"
+expect "wake log: the safety no-target is ledgered (NOTARGET)" "1" "$(grep -cF ' NOTARGET' "$wl" 2>/dev/null)"
 # Cleanup: leave the state exactly as this section found it (later sections key off it).
 kill "$STPID" 2>/dev/null || true
 rm -f "$lvstate/watch-stall.json" "$lvstate/dispatch.json" "$lvstate/gate-last.txt" "$lvstate/train-green.txt"
@@ -4887,10 +4914,10 @@ lvwatch
 expect "watch rc 0: an uncollected terminal report wakes the session" "0" "$LV_RC"
 expect "watch: the exact REPORT LANDED line (numeric key, role, status, the collect instruction)" \
   "REPORT LANDED (multipi-watch): #42 implementer -> done — run devloop_status to collect it (act in this turn)." \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "watch log: the delivered report wake is ledgered per key+generation" "1" "$(grep -cF 'REPORT n=42 t=999999000000' "$wl" 2>/dev/null)"
 lvwatch
-expect "watch dedupe: the second tick injects NOTHING for the same report" "1" "$(wc -l <"$WK")"
+expect "watch dedupe: the second tick injects NOTHING for the same report" "1" "$(wk_n)"
 expect "watch dedupe: the suppressed repeat is logged with its reason" "1" "$(grep -cF 'REPORT-SKIP n=42 seen' "$wl" 2>/dev/null)"
 # The ack ledger (reconcile-seen.json) is the extension's cursor: an acked generation never wakes.
 printf '{"42":999999000000}\n' >"$lvstate/reconcile-seen.json"
@@ -4898,7 +4925,7 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch
 expect "watch: an acked (collected) report is a healthy no-op" "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
-[ -s "$WK" ] && fail "an acked report woke anyway" || pass "watch: the acked report woke nothing"
+[ "$(wk_n)" -gt 0 ] && fail "an acked report woke anyway" || pass "watch: the acked report woke nothing"
 # Non-numeric keys name plainly (the late-report surface's own rule, mirrored in the wake).
 lvfresh
 mkstate idle 1000 0 0
@@ -4906,28 +4933,29 @@ plant_report_entry review-42 code-reviewer crashed
 lvwatch
 expect "watch: a non-numeric key names plainly (no ticket-number prefix)" \
   "REPORT LANDED (multipi-watch): review-42 code-reviewer -> crashed — run devloop_status to collect it (act in this turn)." \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 # Wall axis: a WAKE within the last 3600 s suppresses a due report wake (one wake per hour, the
 # safety wakes' own axis — a report is surfaced at the next stop-gate turn if the wall holds).
 lvfresh
 mkstate active 1000 9 780000
 lvwatch
-expect "watch: the tool wake still fires on its own" "1" "$(grep -c '^WAKE ' "$WK")"
+expect "watch: the tool wake still fires on its own" "1" "$(wk_kind_n tool)"
 # the long tool resolves (advances to a young seq 10); the report lands — the wall window
 # (this WAKE) still suppresses the report wake, on its own axis, with its own reason
 mkstate active 1000 10 1000
 plant_report_entry 43 implementer done
 lvwatch
 expect "watch: a due report inside the 3600 s wall window is suppressed with its reason" "1" "$(grep -cF 'REPORT-SKIP n=43 recent' "$wl" 2>/dev/null)"
-expect "watch: the wall-suppressed report is not injected" "1" "$(wc -l <"$WK")"
-# rc 6 (the honest limit, unchanged from the other wakes): a due report with no usable TTY.
+expect "watch: the wall-suppressed report is not injected" "1" "$(wk_n)"
+# rc 6 (the honest limit, unchanged from the other wakes): a due report with no live
+# session to target.
 lvfresh
-mkstate idle 1000 0 0
+mkstate idle 1000 0 0 "$DPID"
 plant_report_entry 44 verifier interrupted
-lvwatch MULTIPI_INTERRUPT_TTY="$work/nowhere/no-tty"
-expect "watch rc 6: a due report with no usable TTY (the kill-and-resume fallback is printed)" "6" "$LV_RC"
-echo "$LV_LINE" | grep -qF "no usable TTY" && pass "watch rc 6 names the honest limit" || fail "rc 6 line: $LV_LINE"
-expect "watch log: the undeliverable report wake is logged (the 24h-style window does NOT start)" "1" "$(grep -cF 'REPORT-NO-TTY n=44' "$wl" 2>/dev/null)"
+lvwatch
+expect "watch rc 6: a due report with no live session target (the kill-and-resume fallback is printed)" "6" "$LV_RC"
+echo "$LV_LINE" | grep -qF "no live session to target" && pass "watch rc 6 names the honest limit" || fail "rc 6 line: $LV_LINE"
+expect "watch log: the unqueueable report wake is logged (the 24h-style window does NOT start)" "1" "$(grep -cF 'REPORT-NO-TARGET n=44' "$wl" 2>/dev/null)"
 # Corrupt / missing dispatch state degrades to no wake (soft read, like the status surface).
 rm -f "$lvstate/dispatch.json"
 lvfresh
@@ -4942,25 +4970,64 @@ expect "watch: a corrupt dispatch.json never wakes (history is lossy)" "1" "$(gr
 rm -f "$lvstate/dispatch.json"
 lvfresh
 
-# (c-s) retargeting (ticket #153): the wake follows the CURRENT session, not the daemon's
-# launcher. The sidecar still names the LAUNCHER's pid (as in the incident) while the
-# extension's sessions registry says a NEWER session is live: the wake flips to it, the flip
-# is ledgered (TARGET → RETARGET), and the per-report marker lands exactly once across the
-# flip. Two real ptys: script(1) listeners, the (b) idiom — their typescripts flush on exit,
-# so the capture asserts come last. `stty cols 400` keeps the long wake line from wrapping
-# at the pty width (the driver wraps at the terminal's columns).
-script -qec 'stty cols 400 rows 24 2>/dev/null; sleep 25' "$work/lv-ptyA.out" >/dev/null 2>&1 & SPIDA=$!
-script -qec 'stty cols 400 rows 24 2>/dev/null; sleep 25' "$work/lv-ptyB.out" >/dev/null 2>&1 & SPIDB=$!
-_ra=""; _rb=""
-for _ in $(seq 1 50); do
-  _ra=$(listener_child_pts "$SPIDA" 2>/dev/null || true)
-  _rb=$(listener_child_pts "$SPIDB" 2>/dev/null || true)
-  [ -n "$_ra" ] && [ -n "$_rb" ] && break; sleep 0.2
-done
-PA_TTY=$(printf '%s\n' "$_ra" | sed -n 1p); PA_PID=$(printf '%s\n' "$_ra" | sed -n 2p)
-PB_TTY=$(printf '%s\n' "$_rb" | sed -n 1p); PB_PID=$(printf '%s\n' "$_rb" | sed -n 2p)
-[ -n "$PA_TTY" ] && [ -n "$PB_TTY" ] && pass "retarget: two captured listeners with distinct ptys are up (A=$PA_TTY B=$PB_TTY)" \
-  || fail "retarget: could not capture two listener ptys (A='$_ra' B='$_rb')"
+# (c-t) wake-inbox housekeeping (ticket #163): the daemon-side duties that run on EVERY
+# check — TTL expiry bounds accumulation, and an intent unconsumed past the escalation
+# grace WHILE the session's heartbeat has stopped advancing surfaces WAKE-DEAD (the
+# #162 half: a dead/stuck session escalates visibly within minutes). INFORMATIONAL only:
+# the one-shot rc table is untouched, and a missing/invalid sidecar suppresses the judge.
+LV_NOW=1000000000000
+plant_intent() { # plant_intent AGE_MS KIND — a hand-planted pending intent (the writer's shape)
+  local age=$1 kind=$2
+  mkdir -p "$lvstate/wake-inbox"
+  printf '{"seq":"%s.%s.%s","kind":"%s","message":"plant","createAt":%s,"daemonStamp":"fixture"}\n' \
+    "$LV_NOW" "$$" 0 "$kind" "$((LV_NOW - age))" >"$lvstate/wake-inbox/${LV_NOW}.$$-${age}-${kind}.json"
+}
+lvfresh
+mkstate active 300000 0 0          # heartbeat 5 min old: past the grace, under the wedge bound
+plant_intent 200000 report         # unconsumed 200 s > the 120 s default grace
+lvwatch
+expect "inbox rc 0: housekeeping never changes the one-shot rc" "0" "$LV_RC"
+expect "inbox escalation: WAKE-DEAD names the stalled session" "1" "$(grep -cF "WAKE-DEAD session=$LVPID" "$wl" 2>/dev/null)"
+echo "$LV_LINE" | grep -qF "WAKE-DEAD session=$LVPID" && pass "inbox escalation: the one-shot prints the escalation" || fail "escalation line: $LV_LINE"
+echo "$LV_LINE" | grep -qF "kill $LVPID" && pass "inbox escalation: the kill-and-resume hint rides with it" || fail "escalation hint: $LV_LINE"
+lvwatch >/dev/null
+expect "inbox escalation: the repeat is deduped (once per session per 3600 s)" "1" "$(grep -cF 'WAKE-DEAD' "$wl" 2>/dev/null)"
+# A FRESH heartbeat suppresses the escalation (a live session's 15 s tick advances it —
+# a live reader has the wake in hand; there is nothing to escalate).
+lvfresh
+mkstate active 1000 0 0
+plant_intent 200000 report
+lvwatch
+expect "inbox escalation: a fresh heartbeat suppresses WAKE-DEAD" "0" "$(grep -cF 'WAKE-DEAD' "$wl" 2>/dev/null)"
+# TTL: the sweep removes the past-TTL intent (bounded accumulation) and ledger it;
+# an intent inside the TTL survives untouched.
+lvfresh
+mkstate active 300000 0 0
+plant_intent 200000 report
+lvwatch MULTIPI_WAKE_INBOX_TTL_MS=100000
+expect "inbox ttl: the past-TTL intent is expired (accumulation bounded)" "0" "$(wk_n)"
+expect "inbox ttl: the expiry is ledgered INBOX-EXPIRED" "1" "$(grep -cF 'INBOX-EXPIRED kind=report' "$wl" 2>/dev/null)"
+lvfresh
+mkstate active 1000 0 0
+plant_intent 60000 report
+lvwatch
+expect "inbox ttl: a within-TTL intent survives the check" "1" "$(wk_n)"
+expect "inbox ttl: nothing is expired" "0" "$(grep -cF 'INBOX-EXPIRED' "$wl" 2>/dev/null)"
+rm -rf "$lvstate/wake-inbox"
+lvfresh
+
+# (c-s) retargeting (ticket #153, retargeted by #163): the wake follows the CURRENT
+# session, not the daemon's launcher. The sidecar still names the LAUNCHER's pid (as in
+# the incident) while the extension's sessions registry says a NEWER session is live: the
+# resolution flips, the flip is ledgered (TARGET → RETARGET), and the per-report marker
+# lands exactly once across the flip. Delivery is project-wide BY CONSTRUCTION (ticket
+# #163): every queued intent lands in the shared inbox that any live session consumes —
+# the per-pty capture pins of the paste era (which pinned a channel that could never
+# deliver) are deleted. Targets are LIVE PROCESSES now: plain sleeps stand in for
+# sessions; no pty, no stty, no typescripts.
+R71="REPORT LANDED (multipi-watch): #71 implementer -> done — run devloop_status to collect it (act in this turn)."
+sleep 20 & PA_PID=$!; sleep 20 & PB_PID=$!
+sleep 0.3
 lvfresh
 LV_NOW=1000000000000
 LV_REG="$lvstate/orchestrator-sessions.json"
@@ -4969,55 +5036,57 @@ LV_REG="$lvstate/orchestrator-sessions.json"
 mkstate idle 1000 0 0 "$PA_PID"
 printf '{"schema":1,"sessions":{"sess-A":{"pid":%s,"startedAt":1700000000000}}}\n' "$PA_PID" >"$LV_REG"
 plant_report_entry 71 implementer done
-lvwatch MULTIPI_INTERRUPT_TTY=
-expect "retarget rc 0: a due report under the registry target is delivered" "0" "$LV_RC"
+lvwatch
+expect "retarget rc 0: a due report under the registry target is queued" "0" "$LV_RC"
 expect "retarget log: the first resolution is ledgered as TARGET (the launcher's pid)" "1" "$(grep -cF " TARGET pid=$PA_PID" "$wl" 2>/dev/null)"
 expect "retarget log: the report's marker lands (once)" "1" "$(grep -cF 'REPORT n=71 t=999999000000' "$wl" 2>/dev/null)"
+expect "retarget inbox: the queued intent carries the exact report text" "1" "$(wk_msgs | grep -cxF "$R71")"
 # Session B joins (newer startedAt). The sidecar is STILL the launcher's (A) — pre-#153
-# would keep waking A's mounted-but-abandoned terminal; now the wake flips to B.
+# would keep waking A's mounted-but-abandoned terminal; now the resolution flips to B
+# (RETARGET ledgered) and BOTH intents rest in the one project-wide inbox.
 printf '{"schema":1,"sessions":{"sess-A":{"pid":%s,"startedAt":1700000000000},"sess-B":{"pid":%s,"startedAt":1700000060000}}}\n' "$PA_PID" "$PB_PID" >"$LV_REG"
 printf '{"71":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999900000000,"status":"done","endedAt":999999000000,"report":"STATUS: DONE"},"72":{"pid":1,"role":"implementer","branch":"feat/9-y","worktree":"/wt","startedAt":999900000000,"status":"done","endedAt":999999000001,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
 rm -f "$lvstate/reconcile-seen.json"
-lvwatch MULTIPI_INTERRUPT_TTY=
-expect "retarget rc 0: after the flip the due report is still delivered" "0" "$LV_RC"
+lvwatch
+expect "retarget rc 0: after the flip the due report is still queued" "0" "$LV_RC"
 expect "retarget log: the flip is ledgered as RETARGET (B's pid, not the launcher's)" "1" "$(grep -cF " RETARGET pid=$PB_PID" "$wl" 2>/dev/null)"
 expect "retarget log: the pre-flip report stays ledgred, not re-sent (REPORT-SKIP seen)" "1" "$(grep -cF 'REPORT-SKIP n=71 seen' "$wl" 2>/dev/null)"
 expect "retarget log: the flipped-in report's marker lands exactly once" "1" "$(grep -cF 'REPORT n=72 t=999999000001' "$wl" 2>/dev/null)"
-lvwatch MULTIPI_INTERRUPT_TTY=
-expect "retarget dedupe: a third tick re-injects NOTHING (the markers hold)" "2" "$(grep -cF ' REPORT ' "$wl" 2>/dev/null)"
+expect "retarget inbox: the inbox now carries exactly the two report intents" "2" "$(wk_kind_n report)"
+expect "retarget inbox: the order is oldest-first (the consumer's contract)" "1" "$(wk_msgs | sed -n 1p | grep -cxF "$R71")"
+lvwatch
+expect "retarget dedupe: a third tick queues NOTHING more (the markers hold)" "2" "$(wk_n)"
 expect "retarget dedupe: the repeats are logged with their reason" "3" "$(grep -cF 'REPORT-SKIP ' "$wl" 2>/dev/null)"
-# Flush the ptys: TERM the listeners (graceful typescript flush), then the orphaned sleeps.
-kill "$SPIDA" 2>/dev/null || true; kill "$SPIDB" 2>/dev/null || true
-wait "$SPIDA" 2>/dev/null || true; wait "$SPIDB" 2>/dev/null || true
-kill "$PA_PID" 2>/dev/null || true; kill "$PB_PID" 2>/dev/null || true
-LA=$(tr -d '\r' <"$work/lv-ptyA.out" 2>/dev/null)
-LB=$(tr -d '\r' <"$work/lv-ptyB.out" 2>/dev/null)
-R71="REPORT LANDED (multipi-watch): #71 implementer -> done — run devloop_status to collect it (act in this turn)."
-R72="REPORT LANDED (multipi-watch): #72 implementer -> done — run devloop_status to collect it (act in this turn)."
-expect "retarget capture: A's pty holds EXACTLY the pre-flip report (the invisible delivery)" "1" "$(printf '%s\n' "$LA" | grep -cxF "$R71")"
-expect "retarget capture: A's pty holds NO post-flip report (the flip is real, not a copy)" "0" "$(printf '%s\n' "$LA" | grep -cxF "$R72")"
-expect "retarget capture: B's pty holds EXACTLY the post-flip report (the later session IS woken)" "1" "$(printf '%s\n' "$LB" | grep -cxF "$R72")"
-expect "retarget capture: B's pty holds NO pre-flip report" "0" "$(printf '%s\n' "$LB" | grep -cxF "$R71")"
-# A registry that names no usable TTY (missing or corrupt) degrades to the sidecar pid —
-# the pre-#153 targeting: a wake is still resolved (never a crash, never a silent give-up),
-# and the no-TTY fallback names the side-car pid it tried. (No pty needed: the sidecar pid's
-# fd 0 is /dev/null, so the rc-6 fallback line is the observable.)
-FBPID=$(bash -c 'sleep 20' </dev/null & echo $!); sleep 0.2
-lvfresh
+# A registry entry whose pid is DEAD is skipped (a target is a live process): the
+# resolution falls back to the sidecar pid WHEN IT IS STILL ALIVE — and the degrade is
+# ledgered as a target change (never a crash, never a silent give-up).
+sleep 20 & FBPID=$!          # top-level: a command-substitution-spawned pid dies with its subshell
+printf '{"schema":1,"sessions":{"sess-X":{"pid":99999999,"startedAt":1700000120000}}}\n' >"$LV_REG"
 mkstate idle 1000 0 0 "$FBPID"
 plant_report_entry 73 verifier interrupted
-rm -f "$LV_REG"
-lvwatch MULTIPI_INTERRUPT_TTY=
-expect "retarget fallback rc 6: a missing registry + a non-tty sidecar pid is the honest no-TTY" "6" "$LV_RC"
-echo "$LV_LINE" | grep -qF "no usable TTY for pid $FBPID" && pass "retarget fallback: a missing registry degrades to the sidecar pid (named in the fallback)" \
-  || fail "retarget fallback line: $LV_LINE"
+lvwatch
+expect "retarget fallback rc 0: a dead registry entry + a live sidecar pid falls back to the sidecar" "0" "$LV_RC"
+expect "retarget fallback: the degrade is ledgered (RETARGET to the sidecar pid)" "1" "$(grep -cF " RETARGET pid=$FBPID" "$wl" 2>/dev/null)"
+expect "retarget fallback: the fallback target receives the report intent" "1" "$(wk_kind_n report)"
+# A corrupt registry degrades identically (history is lossy) — the same fallback resolves.
 printf 'not a registry at all{\n' >"$LV_REG"
-lvwatch MULTIPI_INTERRUPT_TTY=
-expect "retarget fallback rc 6: a corrupt registry degrades identically (history is lossy)" "6" "$LV_RC"
-echo "$LV_LINE" | grep -qF "no usable TTY for pid $FBPID" && pass "retarget fallback: a corrupt registry still resolves the sidecar pid" \
-  || fail "retarget fallback (corrupt) line: $LV_LINE"
-kill "$FBPID" 2>/dev/null || true
-rm -f "$LV_REG" "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
+plant_report_entry 74 verifier interrupted
+lvwatch
+expect "retarget fallback rc 0: a corrupt registry degrades identically (history is lossy)" "0" "$LV_RC"
+expect "retarget fallback: the corrupt-registry tick queues too (nothing lost)" "2" "$(wk_kind_n report)"
+# No live target anywhere: the sidecar pid is dead and the registry names nothing live —
+# the honest rc 6, and the due report stays unqueued.
+rm -f "$LV_REG"
+mkstate idle 1000 0 0 "$DPID"
+plant_report_entry 75 verifier interrupted
+lvwatch
+expect "retarget fallback rc 6: a missing registry + a dead sidecar pid is the honest no-target" "6" "$LV_RC"
+echo "$LV_LINE" | grep -qF "no live session to target" && pass "retarget fallback: the rc 6 line names the honest limit" \
+  || fail "retarget fallback line: $LV_LINE"
+expect "retarget fallback: the refused queue wrote nothing for #75" "2" "$(wk_kind_n report)"
+kill "$PA_PID" "$PB_PID" "$FBPID" 2>/dev/null || true
+wait "$PA_PID" "$PB_PID" "$FBPID" 2>/dev/null || true
+rm -rf "$lvstate/wake-inbox" "$LV_REG" "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
 lvfresh
 
 # (c2) the bounded-poll idiom (#82): the two daemon pins below replace fixed tick-completion
@@ -5041,7 +5110,7 @@ fi
 # (d) watch --daemon: single instance, the pidfile, and a loop that actually checks
 unset LV_NOW   # wall clock for the daemon (LV_NOW only bound the one-shot runs above)
 mkstate idle 1000 0 0
-env MULTIPI_HOME="$lvhome" MULTIPI_INTERRUPT_TTY="$WK" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD_PID=$!
+env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD_PID=$!
 # #82: the pidfile appears when the daemon reaches the top of its daemon section — a
 # startup event, not a tick. Poll for it (bounded) instead of assuming process startup
 # completes within a fixed 1.2 s of sleep.
@@ -5346,7 +5415,7 @@ pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true   # no str
 mkstate idle 1000 0 0
 lvfresh
 printf '%s\n' "$DPID" >"$lvstate/watch.pid"
-env MULTIPI_HOME="$lvhome" MULTIPI_INTERRUPT_TTY="$WK" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD3_PID=$!
+env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & WD3_PID=$!
 if wait_for 5000 grep -qF " HEALTHY" "$wl"; then
   pass "watch daemon (stale pidfile): a dead pidfile is swept and the loop checks (repo-owned, not launcher-owned)"
 else
@@ -5369,7 +5438,7 @@ DERR="$work/lv-daemon.err"
 rm -f "$DERR"; : >"$DERR"
 lvfresh
 mkstate active 200000 0 0
-env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_NOW_MS=08 MULTIPI_INTERRUPT_TTY="$WK" \
+env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_NOW_MS=08 \
   bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 2 >"$DERR" 2>&1 & WD2_PID=$!
 # #82: the tick-completion pin — poll the CHECK-FAILED log line (the first tick runs at
 # startup) instead of assuming a failed tick is logged within a fixed 2.5 s of sleep. It
@@ -5428,14 +5497,14 @@ lvwatch FAKE_GH_DIR="$BLGH" GH_REPO=owner/fixture
 expect "blocked rc 0: a 5-day dl/blocked ticket is woken (a healthy sidecar still rc 0)" "0" "$LV_RC"
 expect "blocked: the exact wake line (ticket, human age, the question's first line)" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Keep or delete the old snapshots?". Resume or drop it.' \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "blocked log: the wake is recorded with the exact age, no resumable/approx flags" \
   "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=0 approx=0' "$wl" 2>/dev/null)"
 expect "blocked: exactly ONE line hit the TTY (the healthy core added no WAKE/WEDGE)" \
-  "1" "$(wc -l <"$WK")"
+  "1" "$(wk_n)"
 expect "blocked: the healthy core still logs its HEALTHY line (existing contract untouched)" \
   "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
-echo "$LV_LINE" | grep -qF "watch: injected BLOCKED n=1" && pass "blocked: the one-shot announces the injection" \
+echo "$LV_LINE" | grep -qF "watch: queued BLOCKED n=1" && pass "blocked: the one-shot announces the queue" \
   || fail "blocked announce line: $LV_LINE"
 
 # (f2) younger than the default (3h < 4h) → silent
@@ -5444,7 +5513,7 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH" GH_REPO=owner/fixture
 expect "blocked rc 0: a 3h ticket under the 4h default is a clean no-op" "0" "$LV_RC"
-[ -s "$WK" ] && fail "a young blocked ticket woke anyway" \
+[ "$(wk_n)" -gt 0 ] && fail "a young blocked ticket woke anyway" \
   || pass "blocked: a young ticket is silent (the threshold is not crossed)"
 [ -n "$(grep -F ' BLOCKED' "$wl" 2>/dev/null)" ] && fail "a young ticket left a BLOCKED log line: $(grep -F ' BLOCKED' "$wl")" \
   || pass "blocked: a young ticket leaves no BLOCKED log line"
@@ -5489,13 +5558,13 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_M" GH_REPO=owner/fixture MULTIPI_WATCH_BLOCKED_MS=60000
 expect "blocked dedupe step 1: the first wake lands (exact line, age 1m)" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 1m — "Is the bound right?". Resume or drop it.' \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "blocked dedupe step 1: exactly one wake entry in the ledger" "1" "$(grep -cF ' BLOCKED n=1 ' "$wl" 2>/dev/null)"
 LV_NOW=$((TB2 + 61000 + 3600000))
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_M" GH_REPO=owner/fixture MULTIPI_WATCH_BLOCKED_MS=60000
 expect "blocked dedupe step 2: still within 24h of the wake → rc 0, no second TTY line" "0" "$LV_RC"
-expect "blocked dedupe step 2: the TTY still carries exactly one line" "1" "$(wc -l <"$WK")"
+expect "blocked dedupe step 2: the TTY still carries exactly one line" "1" "$(wk_n)"
 expect "blocked dedupe step 2: the suppression is logged with its reason" "1" "$(grep -cF ' BLOCKED-SKIP n=1' "$wl" 2>/dev/null)"
 expect "blocked dedupe step 2: the ledger still holds a single wake entry" "1" "$(grep -cF ' BLOCKED n=1 ' "$wl" 2>/dev/null)"
 LV_NOW=$((TB2 + 61000 + 25 * 3600000))
@@ -5503,7 +5572,7 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_M" GH_REPO=owner/fixture MULTIPI_WATCH_BLOCKED_MS=60000
 expect "blocked dedupe step 3: 25h after the wake the window lapsed → woken again" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 25h1m — "Is the bound right?". Resume or drop it.' \
-  "$(tail -1 "$WK" 2>/dev/null)"
+  "$(wk_msgs | tail -1)"
 expect "blocked dedupe step 3: the ledger now carries TWO wake entries for the ticket" \
   "2" "$(grep -cF ' BLOCKED n=1 ' "$wl" 2>/dev/null)"
 
@@ -5525,7 +5594,7 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_R" GH_REPO=owner/fixture
 expect "blocked resumable: the now-resumable wording (every Depends-on CLOSED)" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "May we proceed now?". Its dependencies are all closed — now resumable. Resume or drop it.' \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "blocked resumable: the log flags resumed=1" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
 
 # (f6) mixed deps: one dep still OPEN → NOT claimed (the plain line, resumed=0)
@@ -5545,7 +5614,7 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_X" GH_REPO=owner/fixture
 expect "blocked mixed deps: an OPEN dependency keeps the plain line (no resumable claim)" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Can we start either?". Resume or drop it.' \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "blocked mixed deps: the log keeps resumed=0 (never claimed on partial closure)" \
   "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=0 approx=0' "$wl" 2>/dev/null)"
 
@@ -5565,7 +5634,7 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_F" GH_REPO=owner/fixture
 expect "blocked fallback: the updatedAt age still wakes (5h > 4h default)" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 5h0m — "Which one?". Resume or drop it.' \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "blocked fallback: the approximation is flagged approx=1 in the log (not silent)" \
   "1" "$(grep -cF ' BLOCKED n=1 age=18000000 resumed=0 approx=1' "$wl" 2>/dev/null)"
 expect "blocked fallback: the timeline WAS attempted first (calls.log proves the preference)" \
@@ -5583,7 +5652,7 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_N" GH_REPO=owner/fixture
 expect "blocked no-age: rc 0 (an unreadable timestamp never fails the check)" "0" "$LV_RC"
-[ -s "$WK" ] && fail "an age-less ticket woke with a guessed age" \
+[ "$(wk_n)" -gt 0 ] && fail "an age-less ticket woke with a guessed age" \
   || pass "blocked no-age: nothing is injected (no guessed age)"
 expect "blocked no-age: the skip is logged with the ticket named" "1" "$(grep -cF ' BLOCKED-NO-AGE n=1' "$wl" 2>/dev/null)"
 
@@ -5602,7 +5671,7 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_O" GH_REPO=owner/fixture PATH="$work/blgh-nox:$PATH"
 expect "blocked offline: an unusable gh degrades to a silent skip (rc 0)" "0" "$LV_RC"
-[ -s "$WK" ] && fail "a wake fired while gh was unreachable" \
+[ "$(wk_n)" -gt 0 ] && fail "a wake fired while gh was unreachable" \
   || pass "blocked offline: no wake when gh is unavailable"
 [ -n "$(grep -F ' BLOCKED' "$wl" 2>/dev/null)" ] && fail "an offline check left BLOCKED log lines" \
   || pass "blocked offline: the skip leaves no BLOCKED log line (silent by design)"
@@ -5610,7 +5679,7 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_O" GH_REPO=owner/fixture FAKE_GH_FAIL_ISSUE_LIST=1
 expect "blocked offline: a failing issue list is a silent skip too (rc 0)" "0" "$LV_RC"
-[ -s "$WK" ] && fail "a wake fired despite the failing list" \
+[ "$(wk_n)" -gt 0 ] && fail "a wake fired despite the failing list" \
   || pass "blocked offline: no wake when the tracker list fails"
 
 # (f10) a tracker with NO dl/blocked ticket: the check is a no-op (the list call only)
@@ -5620,7 +5689,7 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_E" GH_REPO=owner/fixture
 expect "blocked empty: a tracker without dl/blocked tickets is a quiet no-op (rc 0)" "0" "$LV_RC"
-[ -s "$WK" ] && fail "a wake fired with no blocked ticket" \
+[ "$(wk_n)" -gt 0 ] && fail "a wake fired with no blocked ticket" \
   || pass "blocked empty: no wake, no log line, the healthy no-op stands"
 
 # (f11) probe throttle (ticket #104 gate revision): the tracker probe (gh auth + issue
@@ -5640,7 +5709,7 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_T" GH_REPO=owner/fixture
 expect "blocked throttle: the first probe wakes the overdue ticket" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Throttle me gently?". Resume or drop it.' \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "blocked throttle: the probe stamps exactly one BL-PROBE ledger line" "1" "$(grep -cF ' BL-PROBE' "$wl" 2>/dev/null)"
 thr_calls_before=$(wc -l <"$BLGH_T/calls.log" 2>/dev/null || echo 0)
 LV_NOW=$((LV_NOW + 60000))   # 1 min later: inside the throttle window AND the 24h dedupe
@@ -5651,25 +5720,26 @@ expect "blocked throttle: a tick inside the 15-min window makes ZERO tracker cal
   "$thr_calls_before" "$(wc -l <"$BLGH_T/calls.log" 2>/dev/null || echo 0)"
 expect "blocked throttle: the throttle short-circuits BEFORE the per-ticket dedupe (no BLOCKED-SKIP)" \
   "0" "$(grep -cF ' BLOCKED-SKIP' "$wl" 2>/dev/null)"
-expect "blocked throttle: no second wake (TTY still one line)" "1" "$(wc -l <"$WK")"
+expect "blocked throttle: no second wake (the inbox still holds one intent)" "1" "$(wk_n)"
 expect "blocked throttle: the ledger still carries exactly one BL-PROBE stamp" "1" "$(grep -cF ' BL-PROBE' "$wl" 2>/dev/null)"
 LV_NOW=$((THR_T + 5 * 86400000 + 90060000))   # 25h+1m after the wake: 24h dedupe lapsed, throttle long past
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_T" GH_REPO=owner/fixture
 expect "blocked throttle: 25h+1m later (dedupe lapsed) the second probe wakes again" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 6d — "Throttle me gently?". Resume or drop it.' \
-  "$(tail -1 "$WK" 2>/dev/null)"
-expect "blocked throttle: the TTY now carries exactly two wake lines" "2" "$(wc -l <"$WK")"
+  "$(wk_msgs | tail -1)"
+expect "blocked throttle: the inbox holds the fresh re-wake (the 25h-old first intent aged out and was TTL-swept)" "1" "$(wk_n)"
 expect "blocked throttle: the second probe stamped a second BL-PROBE line (and a second ledger entry)" \
   "2" "$(grep -cF ' BL-PROBE' "$wl" 2>/dev/null)"
 expect "blocked throttle: the ledger carries two wake entries at the exact ages (5d at the first wake, 6d at the re-wake)" \
   "2" "$(grep -cE ' BLOCKED n=1 age=(432000000|522060000) resumed=0 approx=0' "$wl" 2>/dev/null)"
 
-# (f12) the throttle bounds PROBING; it never eats a due wake: with no usable TTY at
-# probe time the wake is log-only (the 24h window does NOT start), a TTY-ready check
-# inside the throttle window stays silent and makes ZERO tracker calls, and the due
-# wake lands the moment the throttle window lapses — deferred at most one period,
-# far inside the 24h dedupe window (the wake, not the throttle, owns the cadence).
+# (f12) the throttle bounds PROBING; it never eats a due wake: with no live session
+# target at probe time the wake is log-only (the 24h window does NOT start), a
+# target-ready check inside the throttle window stays silent and makes ZERO tracker
+# calls, and the due wake lands the moment the throttle window lapses — deferred at
+# most one period, far inside the 24h dedupe window (the wake, not the throttle, owns
+# the cadence).
 BLGH_C="$work/blgh-nothy"; mkdir -p "$BLGH_C"
 bgh_issue "$BLGH_C" "Awaiting a human call (no TTY first)" "Parked on a decision.
 
@@ -5679,21 +5749,21 @@ NOHY_ISO="2026-11-17T06:00:00Z"; NOHY_T=$(date -d "$NOHY_ISO" +%s%3N)
 printf '%s dl/blocked\n' "$NOHY_ISO" >"$BLGH_C/timeline/1"
 LV_NOW=$((NOHY_T + 5 * 86400000))
 lvfresh
-mkstate idle 1000 0 0
-lvwatch FAKE_GH_DIR="$BLGH_C" GH_REPO=owner/fixture MULTIPI_INTERRUPT_TTY="$work/lv-nosuch-xy"
-expect "blocked no-tty probe rc 0: a due ticket with no usable TTY stays rc 0" "0" "$LV_RC"
-[ -s "$WK" ] && fail "a no-TTY probe wrote to the (absent) TTY" \
-  || pass "blocked no-tty probe: nothing is injected (the wake cannot land)"
-expect "blocked no-tty probe: the log-only BLOCKED-NO-TTY line is written (window does NOT start)" \
-  "1" "$(grep -cF ' BLOCKED-NO-TTY n=1' "$wl" 2>/dev/null)"
-expect "blocked no-tty probe: the completed sweep still stamps BL-PROBE (the cost is paid once)" \
+mkstate idle 1000 0 0 "$DPID"          # a dead pid: no live session to target
+lvwatch FAKE_GH_DIR="$BLGH_C" GH_REPO=owner/fixture
+expect "blocked no-target probe rc 0: a due ticket with no live session target stays rc 0" "0" "$LV_RC"
+[ "$(wk_n)" -gt 0 ] && fail "a no-target probe queued an intent" \
+  || pass "blocked no-target probe: nothing is queued (the wake cannot land)"
+expect "blocked no-target probe: the log-only BLOCKED-NO-TARGET line is written (window does NOT start)" \
+  "1" "$(grep -cF ' BLOCKED-NO-TARGET n=1' "$wl" 2>/dev/null)"
+expect "blocked no-target probe: the completed sweep still stamps BL-PROBE (the cost is paid once)" \
   "1" "$(grep -cF ' BL-PROBE' "$wl" 2>/dev/null)"
 nhc_before=$(wc -l <"$BLGH_C/calls.log" 2>/dev/null || echo 0)
 LV_NOW=$((LV_NOW + 60000))
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_C" GH_REPO=owner/fixture
-expect "blocked wake-deferral: the TTY is back but the throttle window is not lapsed — still silent" \
-  "0" "$( [ -s "$WK" ] && echo 1 || echo 0)"
+expect "blocked wake-deferral: the target is back but the throttle window is not lapsed — still silent" \
+  "0" "$( [ "$(wk_n)" -gt 0 ] && echo 1 || echo 0)"
 expect "blocked wake-deferral: the throttled check made ZERO tracker calls" \
   "$nhc_before" "$(wc -l <"$BLGH_C/calls.log" 2>/dev/null || echo 0)"
 LV_NOW=$((LV_NOW + 900000))   # 16 min after the stamp: the throttle window has lapsed
@@ -5701,7 +5771,7 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_C" GH_REPO=owner/fixture
 expect "blocked wake-deferral: the moment probing is permitted again, the due wake lands" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Any TTY nearby?". Resume or drop it.' \
-  "$(tail -1 "$WK" 2>/dev/null)"
+  "$(wk_msgs | tail -1)"
 expect "blocked wake-deferral: the late wake starts the 24h window (one BLOCKED entry)" \
   "1" "$(grep -cF ' BLOCKED n=1 ' "$wl" 2>/dev/null)"
 
@@ -5745,7 +5815,7 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_P" GH_REPO=owner/fixture
 expect "blocked pagination: the age comes from the NEWEST of several dl/blocked events (5d, not 6d)" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Which park?". Resume or drop it.' \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "blocked pagination: the timeline call paginates and slurps into one array" \
   "1" "$(grep -cF -e 'api --paginate --slurp repos/owner/fixture/issues/1/timeline' "$BLGH_P/calls.log" 2>/dev/null)"
 
@@ -5770,7 +5840,7 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_D" GH_REPO=owner/fixture
 expect "blocked dep-cluster: a parenthetical #ref on the marker line is NOT a dependency (claim stands)" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Go?". Its dependencies are all closed — now resumable. Resume or drop it.' \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "blocked dep-cluster: the log flags resumed=1" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
 
 # (f16) dep-cap refusal: MORE THAN 10 distinct dependencies cannot all be verified —
@@ -5793,7 +5863,7 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_K11" GH_REPO=owner/fixture
 expect "blocked dep cap: 11 closed deps (cap exceeded) REFUSES the resumable claim" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "All closed?". Resume or drop it.' \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "blocked dep cap: the log keeps resumed=0 (unverifiable above the cap, never claimed)" \
   "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=0 approx=0' "$wl" 2>/dev/null)"
 BLGH_K10="$work/blgh-cap10"; mkdir -p "$BLGH_K10"
@@ -5811,7 +5881,7 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_K10" GH_REPO=owner/fixture
 expect "blocked dep cap: exactly 10 closed deps (fully verifiable) keep the claim" \
   'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "All closed, exactly ten?". Its dependencies are all closed — now resumable. Resume or drop it.' \
-  "$(head -1 "$WK" 2>/dev/null)"
+  "$(wk_first_msg)"
 expect "blocked dep cap: the log flags resumed=1 at the exact cap" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
 
 rm -rf "$BLGH" "$BLGH_M" "$BLGH_M2" "$BLGH_R" "$BLGH_X" "$BLGH_F" "$BLGH_N" "$BLGH_O" "$BLGH_E" "$work/blgh-nox" "$BLGH_T" "$BLGH_C" "$BLGH_B" "$BLGH_P" "$BLGH_D" "$BLGH_K11" "$BLGH_K10"
@@ -5824,7 +5894,7 @@ grep -qF "does NOT self-daemonize" "$LV_SPEC" && \
   grep -qF "does NOT self-daemonize" "$plugin/scripts/multipi-watch.sh" && \
   pass "spec §4 and the watch header agree: the script does NOT self-daemonize" || \
   fail "spec §4 / the watch header disagree on self-daemonization"
-rm -rf "$lvhome" "$work/lv-pty.out" "$work/lv-wake.out" "$work/lv-meminfo"
+rm -rf "$lvhome" "$work/lv-meminfo"
 kill "$LVPID" 2>/dev/null || true
 
 # --- the one-glance operator board (ticket #103: scripts/multipi-board.sh) ---------
@@ -5925,6 +5995,21 @@ expect "board rc 0: the same child UNDER its bound" "0" "$BOARD_RC"
 echo "$BOARD_OUT" | grep -qE "in-flight: 1/2 implementers — #88 \((4|5|6)m\)" && \
   pass "board: a young child renders plain" || fail "board in-flight: $(grep -F in-flight <<<"$BOARD_OUT" || echo '<none>')"
 rm -f "$bddir_state/dispatch.json"
+# The wake-inbox line (ticket #163): pending intents render as traffic (rc 0); an intent
+# PAST its escalation grace renders as pipeline trouble (rc 2 — nothing is consuming).
+mkdir -p "$bddir_state/wake-inbox"
+BV_NOW=$(date +%s%3N)
+printf '{"seq":"1.1.0","kind":"tool","message":"WAKE probe","createAt":%s,"daemonStamp":"fixture"}\n' "$BV_NOW" >"$bddir_state/wake-inbox/1.1.0-tool.json"
+board
+expect "board rc 0: a fresh pending wake is traffic, not trouble" "0" "$BOARD_RC"
+echo "$BOARD_OUT" | grep -qF "wake-inbox: 1 pending" && pass "board: a fresh pending wake renders the count" \
+  || fail "board wake-inbox: $(grep -F wake-inbox <<<"$BOARD_OUT" || echo '<none>')"
+printf '{"seq":"0.0.0","kind":"tool","message":"WAKE probe","createAt":%s,"daemonStamp":"fixture"}\n' "$((BV_NOW - 300000))" >"$bddir_state/wake-inbox/0.0.0-tool.json"
+board MULTIPI_WAKE_INBOX_GRACE_MS=120000
+expect "board rc 2: a past-grace pending wake is pipeline trouble (nothing is consuming)" "2" "$BOARD_RC"
+echo "$BOARD_OUT" | grep -qF "1 past grace" && pass "board: the past-grace intent renders its escalation age" \
+  || fail "board wake-inbox grace: $(grep -F wake-inbox <<<"$BOARD_OUT" || echo '<none>')"
+rm -rf "$bddir_state/wake-inbox"
 
 # (e2) two in-flight children: the census, the ordering, and the SECOND child's
 #     in-progress annotation (a mid-line lookup, not a line-start one). Dispatch keys
@@ -6112,9 +6197,9 @@ expect "multipi help: exits 0" "0" "$dl_r"
 dl_helpok=1
 for dl_tok in multipi-status.sh multipi-board.sh multipi-interrupt.sh multipi-watch.sh doctor.sh \
   "rc 0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage" \
-  "rc 0 clear · 1 ≥1 dl/blocked · 2 over-bound child or red gate · 4 usage/state" \
-  "rc 0 injected · 4 bad usage · 5 no live session · 6 no TTY (prints the fallback)" \
-  "rc 0 healthy · 4 bad usage/clock · 5 nothing to wake · 6 no usable TTY" \
+  "rc 0 clear · 1 ≥1 dl/blocked · 2 over-bound child, red gate or past-grace wake inbox · 4 usage/state" \
+  "rc 0 queued · 4 bad usage · 5 no live session · 6 no live session to target (prints the fallback)" \
+  "rc 0 healthy · 4 bad usage/clock · 5 nothing to wake · 6 no live session to target" \
   "rc 0 ready · 1 ≥1 problem"; do
   echo "$dl_out" | grep -qF "$dl_tok" || { dl_helpok=0; echo "help missing: $dl_tok"; }
 done

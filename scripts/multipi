@@ -30,7 +30,7 @@ multipi — the devloop operator console: one command (ticket #109)
   multipi status                          one line: is the session alive/idle/stale/dead?
                                           scripts/multipi-status.sh — rc 0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage
   multipi board                           one-glance dashboard: tickets (blocked first), last gate, children
-                                          scripts/multipi-board.sh — rc 0 clear · 1 ≥1 dl/blocked · 2 over-bound child or red gate · 4 usage/state
+                                          scripts/multipi-board.sh — rc 0 clear · 1 ≥1 dl/blocked · 2 over-bound child, red gate or past-grace wake inbox · 4 usage/state
   multipi interrupt [--dry-run] "msg"     queue a message into the live session's wake inbox
                                           scripts/multipi-interrupt.sh — rc 0 queued · 4 bad usage · 5 no live session · 6 no live session to target (prints the fallback)
   multipi watch [--daemon] [--interval N] wake a wedged session; nudge long-blocked tickets
