@@ -100,6 +100,17 @@ Then dispatch implementers per the normal rules. If the analyst came back `STATU
 - Never run two tickets that edit the same hot files at once — conflicts cost more than waiting. The
   area labels ARE that pairing rule; where a ticket declares no areas, treat its diff targets as the
   declaration and pair accordingly.
+- **Declared holds (stop-gate discipline):** when you LEGITIMATELY withhold a startable ticket —
+  same-hot-file pairing, critical-area serialization, an operator instruction — record the hold in
+  the loop state's `loop-holds.json`: an array of `{"tickets":[n,…],"reason":"…","heldAt":<epoch ms>,
+  "blocker":<ticket you wait on>}` (a usable entry REQUIRES a positive blocker; malformed entries
+  are ignored). The stop-gate then excludes held tickets from its nudge — an all-held settle
+  produces ONE informational "held … settling" line instead of re-injecting the impossible dispatch
+  instruction every turn — and the board lists the active holds (aged ones as a question line).
+  Holds auto-expire the moment the blocker's ticket closes or its child entry turns terminal (the
+  expiry runs BEFORE the suppression, so a stale hold never masks a startable ticket) — still,
+  CLEAR the entry when the condition ends (rewrite the file; `[]` = no holds). A hold is for
+  genuinely-blocked-on work, never for skipping the queue you should be driving.
 - After every report, gate or merge, dispatch the next startable ticket in the SAME turn. Continuous
   work is the norm; stopping to narrate is not.
 - **Cycle cleanup (only when `.devloop.json` sets `"factory": "dark"`):** once per loop cycle —
