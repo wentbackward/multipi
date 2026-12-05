@@ -228,9 +228,12 @@ is a seam; never introduce undocumented ones.
   age past which an ACTIVE declared hold (`<state>/loop-holds.json`, the stop-gate's
   hold registry) renders as a `└─ Q: HOLD …` question line on the board (canonical
   decimal ms, default 14400000 = 4h — the blocked-nudge pattern; malformed ⇒ silent
-  default). The gate and the board share the hold's expiry rule (blocker closed or
-  blocker dispatch entry terminal ⇒ the hold is expired and masks nothing); the board
-  rc contract is deliberately UNAFFECTED by holds (DECISIONS.md 2026-12-05, #164).
+  default). The gate and the board share the hold's expiry rule (blocker POSITIVELY
+  closed on the tracker or blocker dispatch entry terminal — a dead-running entry counts
+  as terminal, the reconcileState reclaim; an untracked blocker is unverifiable and the
+  hold stays ACTIVE, so its aged Q: HOLD line never vanishes ⇒ the hold is expired and
+  masks nothing); the board rc contract is deliberately UNAFFECTED by holds
+  (DECISIONS.md 2026-12-05, #164).
 - `MULTIPI_WATCH_BLOCKED_MS` — blocked-ticket surfacing (ticket #104), NOT a child
   seam: the `multipi-watch.sh` blocked-age nudge threshold (canonical decimal ms,
   default 14400000 = 4h; malformed ⇒ silent default, like the other runtime

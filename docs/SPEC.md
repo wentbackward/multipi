@@ -466,7 +466,10 @@ own rc 2. The named scripts remain fully standalone.
   or a wake-inbox intent past its escalation grace (ticket #163: nothing is consuming) —
   2 shadows 1 · 4 bad usage / unreadable state. Declared holds (ticket #164) render as
   `holds: …` lines (ticket, age, reason, blocker) with the gate's expiry rule applied —
-  an expired hold (blocker closed or its dispatch entry terminal) does not render, and a
+  an expired hold (blocker POSITIVELY closed on the tracker, or its dispatch entry
+  terminal — a dead-running entry counts as terminal, the reconcileState reclaim) does
+  not render, an untracked blocker is unverifiable and the hold stays visible (absence
+  from the open-issue list is {closed} ∪ {untracked}, never closed knowledge), and a
   hold aged past `MULTIPI_BOARD_HOLD_MS` (default 4h) renders a `└─ Q: HOLD …` question
   line; the rc contract is deliberately UNAFFECTED by holds (a hold is a machine-verifiable
   wait — its genuinely-stuck shape expires into the gate's nudge on its own).
