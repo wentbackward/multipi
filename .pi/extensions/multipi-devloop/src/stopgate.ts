@@ -300,7 +300,7 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	if (cls.dispatchable.length > 0 && clsEff.dispatchable.length === 0) {
 		const segs = activeHolds
 			.filter((h) => h.tickets.some((t) => cls.dispatchable.includes(t)))
-			.map((h) => `${name(h.tickets)} — ${h.reason}`);
+			.map((h) => `${name(h.tickets.filter((t) => cls.dispatchable.includes(t)))} — ${h.reason}`);
 		return { action: "pass", audit: `devloop stop-gate: held: ${segs.join("; ")} — settling` };
 	}
 	return { action: "pass" };
