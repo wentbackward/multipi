@@ -6249,12 +6249,12 @@ else
   # the held ticket is the second one.
   HOLD_B=$(cd "$HOLD_REPO" && FAKE_GH_DIR="$HOLD_GH" gh issue create "Blocker child" "the hold waits on this"); HOLD_B=${HOLD_B##*/}
   HOLD_N=$(cd "$HOLD_REPO" && FAKE_GH_DIR="$HOLD_GH" gh issue create "Hot-file hold target" "held behind the blocker"); HOLD_N=${HOLD_N##*/}
-  holdplant() { # holdplant BLOCKER_STATUS HELD_AGO_MS — dispatch entry + hold registry
-    local st=$1 ago=$2
+  holdplant() { # holdplant BLOCKER_STATUS HELD_AGO_MS [BLOCKER] — dispatch entry + hold registry
+    local st=$1 ago=$2 blk=${3:-$HOLD_B}
     printf '{"%s":{"pid":%s,"role":"implementer","worktree":"%s/wt-%s","startedAt":%s,"status":"%s"}}\n' \
-      "$HOLD_B" "$$" "$HOLD_STATE" "$HOLD_B" $(( $(date +%s%3N) - 600000 )) "$st" >"$HOLD_STATE/dispatch.json"
+      "$blk" "$$" "$HOLD_STATE" "$HOLD_B" $(( $(date +%s%3N) - 600000 )) "$st" >"$HOLD_STATE/dispatch.json"
     printf '[{"tickets":[%s],"reason":"same-hot-file behind #%s","heldAt":%s,"blocker":%s}]\n' \
-      "$HOLD_N" "$HOLD_B" $(( $(date +%s%3N) - ${ago:-0} )) "$HOLD_B" >"$HOLD_STATE/loop-holds.json"
+      "$HOLD_N" "$blk" $(( $(date +%s%3N) - ${ago:-0} )) "$blk" >"$HOLD_STATE/loop-holds.json"
   }
   holdsettle() { # holdsettle — evaluateSettle on the fixture repo, stdout+stderr (the info line rides stderr)
     (cd "$HOLD_REPO" && env MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
@@ -6265,8 +6265,9 @@ if (!d) console.log("SETTLE=pass");
 else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
 ' 2>&1)
   }
-  holdboard() { # holdboard — the board over the same fixture state; sets HOLD_BOARD_OUT/HOLD_BOARD_RC
-    HOLD_BOARD_OUT=$(cd "$HOLD_REPO" && env MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
+  holdboard() { # holdboard [nojq] — the board over the same fixture state; sets HOLD_BOARD_OUT/HOLD_BOARD_RC
+    local nj=${1:-}
+    HOLD_BOARD_OUT=$(cd "$HOLD_REPO" && env ${nj:+MULTIPI_NO_JQ=1} MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
       bash "$plugin/scripts/multipi-board.sh" 2>&1)
     HOLD_BOARD_RC=$?
   }
@@ -6311,6 +6312,49 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
   else
     fail "board expired hold: $(grep -F holds <<<"$HOLD_BOARD_OUT")"
   fi
+  # 6) UNTRACKED blocker (review round 1 MUST FIX 1): a typo'd/deleted blocker, or a PR
+  # number written as an issue number, is ABSENT from the open-issue list — and that set
+  # is {closed} ∪ {untracked}. The gate expires only on positive closed knowledge, so the
+  # hold stays ACTIVE there; the board must agree (an aged untracked-blocker hold renders,
+  # Q: HOLD included — it is the only visible surface of a gate-settled hold).
+  holdplant running $(( 6 * 3600 * 1000 )) 9999
+  holdboard
+  expect "board rc 0: an untracked blocker is not a human question (visibility, not a gate)" "0" "$HOLD_BOARD_RC"
+  # Same slack as pin 3: the board's `now` sinks the age a hair below 6h.
+  echo "$HOLD_BOARD_OUT" | grep -qE "holds: #$HOLD_N held [567]h.*same-hot-file behind #9999 \(blocker #9999\)" && \
+    pass "board: an aged hold on an UNTRACKED blocker still renders (no closed-knowledge forgery)" || \
+    fail "board untracked blocker: $(grep -F -e holds -e Q: <<<"$HOLD_BOARD_OUT")"
+  echo "$HOLD_BOARD_OUT" | grep -qF "└─ Q: HOLD #$HOLD_N" && \
+    pass "board: the untracked-blocker hold renders the aged Q: HOLD line (the anti-masking backstop)" || \
+    fail "board untracked Q line: $(grep -F Q: <<<"$HOLD_BOARD_OUT")"
+  # 7) POSITIVE closed knowledge expires the hold (the gate's expiry route, mirrored):
+  # the blocker closes on the tracker while its dispatch entry still reads running.
+  HOLD_C=$(cd "$HOLD_REPO" && FAKE_GH_DIR="$HOLD_GH" gh issue create "Will-close blocker" "closes while the hold stands"); HOLD_C=${HOLD_C##*/}
+  holdplant running $(( 6 * 3600 * 1000 )) "$HOLD_C"
+  (cd "$HOLD_REPO" && FAKE_GH_DIR="$HOLD_GH" gh issue close "$HOLD_C") >/dev/null
+  holdboard
+  if ! echo "$HOLD_BOARD_OUT" | grep -qF "holds:"; then
+    pass "board: a positively-CLOSED blocker expires the hold even while its dispatch entry reads running"
+  else
+    fail "board closed blocker: $(grep -F holds <<<"$HOLD_BOARD_OUT")"
+  fi
+  # 8) Backend parity (review round 1 SHOULD FIX 1): both backends apply the GATE's exact
+  # validity rule — a negative/float ticket refuses the entry WHOLESALE (the jq backend
+  # once rendered `#-1, #2.5` the gate refuses) — so the board can never disagree with
+  # the gate, or with itself, about what a hold is.
+  printf '[{"tickets":[-1,2.5],"reason":"bad","heldAt":%s,"blocker":1},{"tickets":[%s],"reason":"ghost-serialised","heldAt":%s,"blocker":9999}]\n' \
+    $(date +%s%3N) "$HOLD_N" $(( $(date +%s%3N) - 6 * 3600 * 1000 )) >"$HOLD_STATE/loop-holds.json"
+  for bh_nj in "" 1; do
+    holdboard "${bh_nj:+x}"
+    bh_be=$([ -z "$bh_nj" ] && echo jq || echo python)
+    expect "board ($bh_be backend): a refused hold entry (negative/float tickets) leaves exactly the valid one" "1" \
+      "$(grep -c '^holds: ' <<<"$HOLD_BOARD_OUT")"
+    if echo "$HOLD_BOARD_OUT" | grep -qF -e "#-1" -e "2.5"; then
+      fail "board ($bh_be backend): a phantom field rendered from a refused entry"
+    else
+      pass "board ($bh_be backend): no phantom field leaks from a refused entry"
+    fi
+  done
   rm -rf "$HOLDBASE"
 fi
 
