@@ -218,6 +218,10 @@ export function driveFingerprint(i: StopGateInputs, cls: DriveClasses): string {
  * invariant) and never bumps the bounded counter, EXCEPT the K-repeat release: an unchanged
  * drive state blocked K times consecutively passes with an audit line (console, not the
  * bounded-counter file) — an identical repeated message must not livelock the session.
+ * Declared orchestrator holds (ticket #164) sit INSIDE clause (3): held tickets leave the
+ * dispatch class before the clauses, the fingerprint and the breaker are computed, and an
+ * all-held settle passes with one informational line — the hold is the primary signal, the
+ * K-repeat release stays the backstop for undeclared stalls.
  */
 export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	if (!i.fastCheckPassed) {
@@ -283,7 +287,7 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 		if (i.lastDriveFingerprint === fp && (i.driveBlocks ?? 0) >= DRIVE_REPEAT_LIMIT) {
 			return {
 				action: "pass",
-				audit: `devloop stop-gate AUDIT: the drive state has been identical for ${DRIVE_REPEAT_LIMIT + 1} consecutive settles (startable ${name(cls.dispatchable) || "—"}; awaiting review ${name(cls.pending) || "—"}; awaiting gate ${name(cls.approved) || "—"}; awaiting merge ${name(cls.gated) || "—"}; running ${i.running}/${i.cap}) — releasing after ${DRIVE_REPEAT_LIMIT} identical blocks. Any change to the drive state re-blocks.`,
+				audit: `devloop stop-gate AUDIT: the drive state has been identical for ${DRIVE_REPEAT_LIMIT + 1} consecutive settles (startable ${name(clsEff.dispatchable) || "—"}; awaiting review ${name(cls.pending) || "—"}; awaiting gate ${name(cls.approved) || "—"}; awaiting merge ${name(cls.gated) || "—"}; running ${i.running}/${i.cap}) — releasing after ${DRIVE_REPEAT_LIMIT} identical blocks. Any change to the drive state re-blocks.`,
 			};
 		}
 		return { action: "block", bumpCounter: false, message: drive.join("\n"), fingerprint: fp };
