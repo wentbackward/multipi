@@ -4943,6 +4943,43 @@ mkstate active 1000 9 780000 "$DPID"   # a 13-min tool: the WAKE is due — dead
 lvwatch
 expect "wake rc 6: a safety wake with no live session target is the honest rc 6 (not a crash)" "6" "$LV_RC"
 expect "wake log: the safety no-target is ledgered (NOTARGET)" "1" "$(grep -cF ' NOTARGET' "$wl" 2>/dev/null)"
+# The #166 phantom child: a pid:0 dispatch entry (spawn hiccup, hand-edited state, a
+# crashed-spawn record) must never count as a live child. `kill -0 0` tests the CALLER'S
+# own process group and answers "alive", so pre-fix the phantom classified ALIVE forever:
+# the stall triad's clause (b) — every in-flight child within its bound — was blocked
+# indefinitely (the phantom can never be "done"), and the board rendered a child that does
+# not exist. lv_pid_alive (the single bash probe, mirroring the extension's isAlive in
+# extension/src/state.ts) now refuses pid <= 0 WITHOUT probing; every reader classifies
+# such an entry terminal — exactly like a dead-pid running entry.
+# (1) The probe itself: a non-positive / non-canonical pid is DEAD, never probed (a
+# regression here misclassifies at EVERY reader at once: watch children, triad, board,
+# status, the daemon pidfile sweep).
+( . "$plugin/scripts/lib/liveness.sh"
+  for bad in 0 00 -1 abc; do
+    lv_pid_alive "$bad" && echo "alive:$bad" || echo "dead:$bad"
+  done | tr '\n' ' ' ) >"$work/lv166probe" 2>/dev/null
+expect "lv_pid_alive: pid <= 0 (and non-canonical) reads DEAD, never probed — kill -0 0 is the caller's own process group" \
+  "dead:0 dead:00 dead:-1 dead:abc" "$(cat "$work/lv166probe")"
+# (2) The watcher: a stale pid:0 entry past the child bound is terminal — the triad hits
+# and accrues (pre-fix the over-bound phantom missed clause (b) every tick), and the wake
+# counts it as NOT in flight (kids=0).
+lvfresh; rm -f "$lvstate/watch-stall.json"
+stall_art
+printf '{"9":{"pid":0,"role":"implementer","worktree":"/wt","startedAt":%s,"status":"running"}}\n' \
+  "$((LV_NOW - 7200000))" >"$lvstate/dispatch.json"   # 2h old: past ANY bound
+touch -d "@$((LV_NOW / 1000))" "$lvstate/dispatch.json"
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2 MULTIPI_BOARD_CHILD_BOUND_MIN=1   # baseline
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2 MULTIPI_BOARD_CHILD_BOUND_MIN=1   # n=1
+expect "stall log: a pid:0 entry past its bound is not an in-flight child — the triad hits (STALL n=1, the phantom never blocked clause b)" \
+  "1" "$(grep -cF ' STALL n=1' "$wl" 2>/dev/null)"
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=2 MULTIPI_BOARD_CHILD_BOUND_MIN=1   # n=2 → the wake
+expect "stall: the wake's child count excludes the pid:0 phantom (0 children in flight)" \
+  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 2 ticks — last artifact move 3m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "$(wk_first_msg)"
+expect "stall log: the delivered wake ledger the phantom as terminal (kids=0)" "1" "$(grep -cF ' WAKE stall ticks=2 kids=0' "$wl" 2>/dev/null)"
 # Cleanup: leave the state exactly as this section found it (later sections key off it).
 kill "$STPID" 2>/dev/null || true
 rm -f "$lvstate/watch-stall.json" "$lvstate/dispatch.json" "$lvstate/gate-last.txt" "$lvstate/train-green.txt"
@@ -6047,6 +6084,16 @@ board MULTIPI_BOARD_CHILD_BOUND_MIN=60
 expect "board rc 0: the same child UNDER its bound" "0" "$BOARD_RC"
 echo "$BOARD_OUT" | grep -qE "in-flight: 1/2 implementers — #88 \((4|5|6)m\)" && \
   pass "board: a young child renders plain" || fail "board in-flight: $(grep -F in-flight <<<"$BOARD_OUT" || echo '<none>')"
+# #166: the phantom child — a stale pid:0 entry must render as TERMINAL, not in-flight
+# (pre-fix `kill -0 0` answered for the caller's own process group: a child that does not
+# exist rendered in-flight — and past its bound even drove rc 2 as OVER BOUND).
+printf '{"87":{"pid":0,"role":"implementer","worktree":"%s/wt-87","startedAt":%s,"status":"running"}}\n' \
+  "$bddir_state" "$(( $(date +%s%3N) - (10 * 3600 + 1800) * 1000 ))" >"$bddir_state/dispatch.json"
+board MULTIPI_BOARD_CHILD_BOUND_MIN=60
+expect "board rc 0: a stale pid:0 entry is terminal, not an over-bound phantom" "0" "$BOARD_RC"
+echo "$BOARD_OUT" | grep -qF "in-flight: none" && \
+  pass "board: the pid:0 phantom renders no in-flight child" || \
+  fail "board in-flight: $(grep -F in-flight <<<"$BOARD_OUT" || echo '<none>')"
 rm -f "$bddir_state/dispatch.json"
 # The wake-inbox line (ticket #163): pending intents render as traffic (rc 0); an intent
 # PAST its escalation grace renders as pipeline trouble (rc 2 — nothing is consuming).
