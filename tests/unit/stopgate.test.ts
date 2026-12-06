@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluateStopGate, countStartable } from "../../extension/src/stopgate.ts";
-import type { IssueInfo } from "../../extension/src/stopgate.ts";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { evaluateStopGate, countStartable, readLoopHolds, classifyDrive, driveFingerprint, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
+import type { IssueInfo, LoopHold } from "../../extension/src/stopgate.ts";
 
 const base = {
 	fastCheckPassed: true,
@@ -383,4 +386,112 @@ test("store on: mixed covered/uncovered board blocks only on the covered share",
 	// at capacity the covered ticket no longer forces continuation
 	const d2 = evaluateStopGate({ ...base, issues: [{ number: 8, blocked: false, deps: [] }], scenariosOn: true, covered: [8], running: 3 });
 	assert.equal(d2.action, "pass");
+});
+
+// ---------------------------------------------------------------------------
+// Declared orchestrator holds (ticket #164): a startable ticket the orchestrator
+// legitimately withholds (same-hot-file pairing, rule-capacity, operator stop)
+// is excluded from the dispatch clause; a hold whose blocker is verifiably
+// terminal EXPIRES before suppression (anti-masking — a stale hold never hides
+// a startable ticket), and an all-held settle emits ONE informational line
+// instead of burning the K-repeat cycle on an impossible dispatch instruction.
+// ---------------------------------------------------------------------------
+
+const hold = (tickets: number[], blocker: number, reason = "same-hot-file serialization behind the blocker"): LoopHold =>
+	({ tickets, reason, heldAt: 1700000000000, blocker });
+
+const hotPair: IssueInfo[] = [
+	{ number: 169, blocked: false, deps: [] },
+	{ number: 170, blocked: false, deps: [] },
+];
+
+test("declared hold: every startable ticket held -> settle with ONE held info line, no repeat block", () => {
+	// Fresh settle AND a settle carrying a deep repeat cycle: the hold settles WITHOUT
+	// burning the K-repeat backstop — the primary signal is the hold, not the release.
+	const fresh = evaluateStopGate({ ...base, issues: hotPair, holds: [hold([169, 170], 168)] });
+	assert.equal(fresh.action, "pass", "an all-held startable set must not force continuation");
+	assert.ok(fresh.audit, "the held settle carries ONE informational line");
+	assert.match(fresh.audit!, /held/, "the info line says the set is held");
+	assert.match(fresh.audit!, /#169/);
+	assert.match(fresh.audit!, /#170/);
+	assert.match(fresh.audit!, /same-hot-file/, "the info line names the declared reason");
+	assert.match(fresh.audit!, /settling/);
+	const deep = evaluateStopGate({ ...base, issues: hotPair, holds: [hold([169, 170], 168)], lastDriveFingerprint: "fp", driveBlocks: 99 });
+	assert.equal(deep.action, "pass");
+	assert.ok(deep.audit);
+	// NIT (review round 1): the info line names only the STARTABLE held tickets — a hold
+	// list wider than the dispatch class (e.g. also covering a blocked ticket) must not
+	// imply blocked work was withheld.
+	const wide = evaluateStopGate({ ...base, issues: [...hotPair, { number: 7, blocked: true, deps: [] }], holds: [hold([169, 170, 7], 168)] });
+	assert.equal(wide.action, "pass");
+	assert.ok(!wide.audit!.includes("#7"), `the info line names only startable tickets: ${wide.audit}`);
+});
+
+test("declared hold: the fingerprint sees the withheld set — a stale pre-hold fingerprint never triggers the K-release while a hold is active", () => {
+	// Mutation pin (review round 1 SHOULD FIX 2): the fingerprint must be computed over the
+	// HOLD-ADJUSTED drive class. If it were computed over the unfiltered class, a hold
+	// declared mid-K-cycle would inherit the pre-hold fingerprint and release at block K
+	// while an unheld startable ticket still waits.
+	const issues = [...hotPair, { number: 8, blocked: false, deps: [] }];
+	const i = { ...base, issues, holds: [hold([169], 168)] };
+	const preHoldCls = classifyDrive(issues, [], [], { on: false, covered: [] });
+	assert.ok(preHoldCls.dispatchable.includes(169) && preHoldCls.dispatchable.includes(8), "precondition: both startable before the hold");
+	const d = evaluateStopGate({ ...i, lastDriveFingerprint: driveFingerprint(i, preHoldCls), driveBlocks: DRIVE_REPEAT_LIMIT });
+	assert.equal(d.action, "block", "the hold changed the drive state — the K-cycle re-blocks instead of releasing on the stale pre-hold fingerprint");
+	assert.match(d.message, /#8/, "the unheld startable still drives");
+});
+
+test("declared hold: only the held tickets drop out — the remaining startable still drives, the held one is not named", () => {
+	const d = evaluateStopGate({ ...base, issues: [...hotPair, { number: 8, blocked: false, deps: [] }], holds: [hold([169], 168)] });
+	assert.equal(d.action, "block", "one unheld startable still drives");
+	assert.match(d.message, /#8/);
+	assert.match(d.message, /#170/);
+	assert.ok(!d.message.includes("#169"), "the held ticket is excluded from the nudge, not named as impossible work");
+});
+
+test("hold expiry runs BEFORE suppression: a closed blocker or a terminal dispatch entry returns the nudge the same turn", () => {
+	// Closed blocker (the blocker ticket merged/closed): the hold condition is over.
+	const closedBlocker = evaluateStopGate({ ...base, issues: hotPair, closed: [168], holds: [hold([169, 170], 168)] });
+	assert.equal(closedBlocker.action, "block", "a hold on a closed blocker must not mask the startable tickets");
+	assert.match(closedBlocker.message, /#169/);
+	// Terminal blocker (the blocker's own dispatch entry is done/crashed/…): likewise.
+	const terminalBlocker = evaluateStopGate({ ...base, issues: hotPair, holdBlockersTerminal: [168], holds: [hold([169, 170], 168)] });
+	assert.equal(terminalBlocker.action, "block");
+	assert.match(terminalBlocker.message, /#170/);
+	// Control: the blocker still live -> suppressed (the same input, no expiry fact).
+	const live = evaluateStopGate({ ...base, issues: hotPair, holdBlockersTerminal: [999], holds: [hold([169, 170], 168)] });
+	assert.equal(live.action, "pass");
+});
+
+test("declared hold touches only the dispatch clause: a held dl/approved ticket stays owned by the gate clause", () => {
+	// A hold must never silence a clause whose work is already in the pipeline (the
+	// #147 regression shape, inverted): the approved ticket drives devloop_gate anyway.
+	const d = evaluateStopGate({
+		...base,
+		issues: [{ number: 41, blocked: false, deps: [], labels: ["dl/approved"], implementer: "done" }],
+		holds: [hold([41], 9)],
+	});
+	assert.equal(d.action, "block");
+	assert.match(d.message, /#41/);
+	assert.match(d.message, /devloop_gate/);
+});
+
+test("readLoopHolds: missing/corrupt file reads as no holds; only fully-valid entries survive (an unverifiable hold can never mask forever)", () => {
+	const dir = mkdtempSync(path.join(tmpdir(), "holds-"));
+	const f = path.join(dir, "loop-holds.json");
+	assert.deepEqual(readLoopHolds(dir), [], "a missing registry reads as no holds");
+	writeFileSync(f, "{not json");
+	assert.deepEqual(readLoopHolds(dir), [], "a corrupt registry reads as no holds (fail-open: it may not suppress)");
+	writeFileSync(f, JSON.stringify([
+		hold([169, 170], 168),                                   // the one valid entry
+		{ ...hold([1], 2), tickets: [] },                        // empty ticket list
+		{ ...hold([1], 2), tickets: ["3"] },                     // non-number ticket
+		{ ...hold([1], 2), blocker: 0 },                         // no positive blocker: never expires — refused
+		{ ...hold([1], 2), reason: 42 },                         // non-string reason
+		{ ...hold([1], 2), heldAt: "yesterday" },                // non-numeric heldAt
+		"not an object",
+	]));
+	const parsed = readLoopHolds(dir);
+	assert.equal(parsed.length, 1, `only the fully-valid entry survives: ${JSON.stringify(parsed)}`);
+	assert.deepEqual(parsed[0], hold([169, 170], 168));
 });

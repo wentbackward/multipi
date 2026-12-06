@@ -148,9 +148,13 @@ bootstrap another project, the **`devloop-setup` skill**.
   from the gate-train `<state>/gate-last.txt` record), in-flight children (ages, capacity
   from `heavy.slots`, OVER BOUND past `MULTIPI_BOARD_CHILD_BOUND_MIN`), the open tickets —
   `dl/blocked` FIRST with the blocking question (`└─ Q:`), in-review with PR number + head,
-  gated with the mergeable note — and the blocked ages. rc 0 nothing needs the human ·
+  gated with the mergeable note — the declared holds (`holds: …` lines from
+  `<state>/loop-holds.json`, ticket #164, aged ones as `└─ Q: HOLD …` past
+  `MULTIPI_BOARD_HOLD_MS`, the gate's expiry rule applied, rc untouched) — and the blocked
+  ages. rc 0 nothing needs the human ·
   1 ≥1 `dl/blocked` · 2 ≥1 over-bound child OR last gate RED (2 shadows 1) · 4 bad usage/
-  unreadable state (seams `MULTIPI_BOARD_REPO`, `MULTIPI_BOARD_CHILD_BOUND_MIN`).
+  unreadable state (seams `MULTIPI_BOARD_REPO`, `MULTIPI_BOARD_CHILD_BOUND_MIN`,
+  `MULTIPI_BOARD_HOLD_MS`).
 - `scripts/doctor.sh` diagnoses; `scripts/install.sh <repo>` installs the loop into a project.
   Doctor also runs the **provider tool-name grammar probe** offline (static validation, no
   live API call — ticket #107, the #99 pin generalized): it checks the registered `devloop_*`
@@ -220,6 +224,16 @@ is a seam; never introduce undocumented ones.
   the expected bound of an in-flight one-shot child (canonical decimal minutes,
   default 480, 0 = disabled) — past-bound children tag OVER BOUND and drive rc 2
   (DECISIONS.md 2026-11-20, #103).
+- `MULTIPI_BOARD_HOLD_MS` — board hold surfacing (ticket #164), NOT a child seam: the
+  age past which an ACTIVE declared hold (`<state>/loop-holds.json`, the stop-gate's
+  hold registry) renders as a `└─ Q: HOLD …` question line on the board (canonical
+  decimal ms, default 14400000 = 4h — the blocked-nudge pattern; malformed ⇒ silent
+  default). The gate and the board share the hold's expiry rule (blocker POSITIVELY
+  closed on the tracker or blocker dispatch entry terminal — a dead-running entry counts
+  as terminal, the reconcileState reclaim; an untracked blocker is unverifiable and the
+  hold stays ACTIVE, so its aged Q: HOLD line never vanishes ⇒ the hold is expired and
+  masks nothing); the board rc contract is deliberately UNAFFECTED by holds
+  (DECISIONS.md 2026-12-05, #164).
 - `MULTIPI_WATCH_BLOCKED_MS` — blocked-ticket surfacing (ticket #104), NOT a child
   seam: the `multipi-watch.sh` blocked-age nudge threshold (canonical decimal ms,
   default 14400000 = 4h; malformed ⇒ silent default, like the other runtime
