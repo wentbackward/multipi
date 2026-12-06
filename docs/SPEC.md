@@ -494,6 +494,11 @@ own rc 2. The named scripts remain fully standalone.
   current/last train's branches and their stage (`red` = rode the last red train ·
   `green` = gated, awaiting merge · `merged` = squashed), from `gate-last.txt`'s `branches=`
   field (falling back to the train-green file's branch column for pre-#176 records).
+  A green record whose train-green.txt is ABSENT stages its branches `merged` — the record
+  is deleted only by merge-train.sh's full-merge-complete path (a red gate-last or a fresh
+  green record supersedes it otherwise), so the green record alone is the post-merge state
+  (review-176 round 2: staging it `green` re-announced every merged branch as awaiting
+  merge until the next train).
 
 ## 12. Exit-code contracts
 
