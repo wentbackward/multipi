@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { evaluateStopGate, countStartable, readLoopHolds, classifyDrive, driveFingerprint, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
+import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, driveFingerprint, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
 import type { IssueInfo, LoopHold } from "../../extension/src/stopgate.ts";
 
 const base = {
@@ -494,4 +494,115 @@ test("readLoopHolds: missing/corrupt file reads as no holds; only fully-valid en
 	const parsed = readLoopHolds(dir);
 	assert.equal(parsed.length, 1, `only the fully-valid entry survives: ${JSON.stringify(parsed)}`);
 	assert.deepEqual(parsed[0], hold([169, 170], 168));
+});
+
+// --- gate pipeline: TRAIN state (ticket #176) ----------------------------------
+// The 2026-12-05 shape: a branch rode a train through gate-RED → fix → re-gate while
+// its review verdict was already APPROVE, and the stop-gate kept emitting "N delivered
+// branch(es) await the reviewer" — the gate's per-ticket view had no representation of
+// the train state, so it fell back to the per-ticket heuristic and nagged about work
+// that is done or in the gate's hands. A ticket whose latest review verdict is APPROVE,
+// or whose branch rides the current/last train record, is IN THE GATE PIPELINE: the
+// review clause must not claim it, and an all-suppressed settle passes with ONE
+// informational line (the #164 held-line pattern).
+
+const delivered = (n: number, labels: string[] = []): IssueInfo => ({
+	number: n,
+	blocked: false,
+	deps: [],
+	labels,
+	implementer: "done",
+});
+
+test("gate pipeline (#176 defect): a delivered branch whose review verdict is APPROVE settles with ONE info line — no stale 'awaiting reviewer' nudge", () => {
+	const d = evaluateStopGate({ ...base, issues: [delivered(164)], gatePipeline: [164] });
+	assert.equal(d.action, "pass", "an APPROVE'd delivered branch must not force continuation");
+	assert.ok(d.audit, "the suppressed settle carries ONE informational line");
+	assert.match(d.audit!, /gate pipeline/);
+	assert.match(d.audit!, /#164/);
+	assert.match(d.audit!, /settling/);
+	// Control: without the pipeline fact the very same input drives the review clause.
+	const control = evaluateStopGate({ ...base, issues: [delivered(164)] });
+	assert.equal(control.action, "block");
+	assert.match(control.message, /await the reviewer/);
+});
+
+test("gate pipeline: a branch riding the train record drops out of the review clause and the info line names it", () => {
+	const d = evaluateStopGate({ ...base, issues: [delivered(166), delivered(167)], gatePipeline: [166] });
+	assert.equal(d.action, "block", "the un-suppressed delivered branch still drives");
+	assert.match(d.message, /#167/);
+	assert.ok(!d.message.includes("#166"), "the train-riding branch is excluded from the nudge, not named as impossible work");
+});
+
+test("gate pipeline touches only the review clause: a startable ticket still drives the dispatch clause, a dl/approved ticket still drives the gate clause", () => {
+	// Dispatch clause: red-train fix work must stay dispatchable even while a train record
+	// exists — suppression is scoped to "awaiting reviewer", never to re-dispatch.
+	const dispatched = evaluateStopGate({
+		...base,
+		issues: [{ number: 8, blocked: false, deps: [] }],
+		gatePipeline: [8],
+	});
+	assert.equal(dispatched.action, "block");
+	assert.match(dispatched.message, /startable/);
+	// Gate clause: an approved ticket in the pipeline set is label-owned and stays named.
+	const approved = evaluateStopGate({
+		...base,
+		issues: [delivered(41, ["dl/approved"])],
+		gatePipeline: [41],
+	});
+	assert.equal(approved.action, "block");
+	assert.match(approved.message, /devloop_gate/);
+	// A settled pipeline-suppressed review PLUS an active hold: one info line naming both.
+	const both = evaluateStopGate({
+		...base,
+		issues: [delivered(164), { number: 8, blocked: false, deps: [] }],
+		gatePipeline: [164],
+		holds: [{ tickets: [8], reason: "same-hot-file", heldAt: 1700000000000, blocker: 7 }],
+	});
+	assert.equal(both.action, "pass");
+	assert.match(both.audit!, /#164/);
+	assert.match(both.audit!, /#8/);
+	assert.match(both.audit!, /held/);
+	assert.match(both.audit!, /gate pipeline/);
+});
+
+test("gate pipeline: the fingerprint sees the suppressed set — a stale pre-suppression fingerprint never triggers the K-release", () => {
+	// Mirror of the #164 mutation pin: the fingerprint must be computed over the
+	// pipeline-adjusted class, so a suppression landing mid-K-cycle cannot inherit the
+	// pre-suppression fingerprint and release at block K while other review work waits.
+	const issues = [delivered(166), delivered(167)];
+	const i = { ...base, issues, gatePipeline: [166] };
+	const prePipeCls = classifyDrive(issues, [], [], { on: false, covered: [] });
+	const d = evaluateStopGate({ ...i, lastDriveFingerprint: driveFingerprint(i, prePipeCls), driveBlocks: DRIVE_REPEAT_LIMIT });
+	assert.equal(d.action, "block", "the suppression changed the drive state — the K-cycle re-blocks");
+	assert.match(d.message, /#167/);
+});
+
+test("readGatePipeline: APPROVE reports, gate-last branches= and train-green rows feed the set; missing/corrupt/legacy artifacts read as empty", () => {
+	const dir = mkdtempSync(path.join(tmpdir(), "pipeline-"));
+	assert.deepEqual(readGatePipeline(dir), [], "a missing state dir reads as an empty pipeline");
+	// The review-report ledger: only the LAST parsable APPROVE qualifies; a CHANGES
+	// report and an unparsable one do not.
+	mkdirSync(path.join(dir, "reports"), { recursive: true });
+	writeFileSync(path.join(dir, "reports", "review-3.md"), "body\nVERDICT: APPROVE\nfooter\n");
+	writeFileSync(path.join(dir, "reports", "review-4.md"), "VERDICT: CHANGES REQUIRED\n");
+	writeFileSync(path.join(dir, "reports", "review-5.md"), "no verdict here\n");
+	// The train records: the branches= field of the last-gate artifact (red or green) and
+	// the green train file's branch column. feat/<n>[-slug] maps to ticket #n.
+	writeFileSync(path.join(dir, "gate-last.txt"), "result=red ts=1 detail=check-a logdir=/logs branches=feat/6-rider,feat/7-sluggy\n");
+	writeFileSync(path.join(dir, "train-green.txt"), "feat/8-merged abc123 def456 merged\nfeat/9-pending abc def pending\n");
+	assert.deepEqual(
+		readGatePipeline(dir).sort((a, b) => a - b),
+		[3, 6, 7, 8, 9],
+	);
+	// A legacy record without the branches field contributes nothing on its own.
+	const legacy = mkdtempSync(path.join(tmpdir(), "pipeline-legacy-"));
+	writeFileSync(path.join(legacy, "gate-last.txt"), "result=green ts=1 detail=- logdir=/logs\n");
+	assert.deepEqual(readGatePipeline(legacy), []);
+	// Corrupt artifacts never widen the set (fail-honest: a broken file may not suppress).
+	const corrupt = mkdtempSync(path.join(tmpdir(), "pipeline-corrupt-"));
+	mkdirSync(path.join(corrupt, "reports"), { recursive: true });
+	writeFileSync(path.join(corrupt, "reports", "review-10.md"), "\x00\x01 VERDICT: APPROVE\xfe");
+	writeFileSync(path.join(corrupt, "gate-last.txt"), "branches=\x00\x01\n");
+	assert.deepEqual(readGatePipeline(corrupt), [], "binary garbage reads as no pipeline");
 });
