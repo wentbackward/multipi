@@ -145,7 +145,8 @@ bootstrap another project, the **`devloop-setup` skill**.
   for a human product owner — pure-read, offline-friendly (gh degrades to a local-only
   render, never hard-fails): header (tracker @ local base head, main synced/behind),
   the last gate (`gate: GREEN <age> (<log>) | RED <age> — <failing checks> | never run`,
-  from the gate-train `<state>/gate-last.txt` record), in-flight children (ages, capacity
+  from the gate-train `<state>/gate-last.txt` record; ticket #176 extends it with a
+  `— train: <branch>=<stage>` suffix — red/green/merged — from the record's `branches=` field), in-flight children (ages, capacity
   from `heavy.slots`, OVER BOUND past `MULTIPI_BOARD_CHILD_BOUND_MIN`), the open tickets —
   `dl/blocked` FIRST with the blocking question (`└─ Q:`), in-review with PR number + head,
   gated with the mergeable note — the declared holds (`holds: …` lines from

@@ -71,7 +71,10 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
   ticket #157; lost or corrupt ⇒ the baseline restarts), `loop-holds.json` (the DECLARED
   orchestrator holds: `[{tickets, reason, heldAt, blocker}]` — the stop-gate withholds held
   tickets from its dispatch nudge and the board surfaces them; ticket #164; missing/corrupt
-  or entries without a positive blocker read as no holds), `notes/`, `logs/`,
+  or entries without a positive blocker read as no holds), `gate-last.txt` (the last-gate
+  artifact, one line `result=green|red ts=<ms> detail=… logdir=… branches=<csv>` — the
+  `branches` field (ticket #176) names the train's branches so the stop-gate and the board can
+  represent the TRAIN state), `notes/`, `logs/`,
   `worktrees/<repo>/` (issue worktrees `<dir>/issue-<n>` + the gate worktree), `scenarios/`
   (scenario store, dark mode).
 - Repo git common dir: `devloop-stop-count` (stop-gate counter, never committed).
@@ -120,7 +123,15 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   runs BEFORE suppression (the anti-masking invariant): a hold whose blocker ticket is closed
   or whose blocker dispatch entry is terminal expires at gate-read time and its tickets nudge
   again the same turn. Only the dispatch clause is affected — the review/gate/merge clauses
-  own pipeline work and ignore holds. A broken gate never wedges the session: it
+  own pipeline work and ignore holds. **Gate pipeline** (ticket #176): a ticket whose latest
+  stored review verdict is APPROVE (`reports/review-<n>.md`) or whose branch (`feat/<n>…`)
+  rides the current/last train record (`gate-last.txt`'s additive `branches=` field or
+  `train-green.txt`) is IN THE GATE PIPELINE and leaves the REVIEW clause — a branch in the
+  gate's hands is not "awaiting reviewer"; when the suppression empties the drive the gate
+  settles with ONE informational console line (`in gate pipeline: … — settling`), the same
+  #164 pattern. Only the review clause is affected (red-train fix work stays dispatchable);
+  missing/corrupt artifacts contribute nothing to the pipeline set (a broken file may not
+  suppress a nudge). A broken gate never wedges the session: it
   fails open, reporting the error.
 - **Format-on-edit** (`tool_result`): after a successful write/edit, if `format` is configured
   and the file matches `format_extensions` (plain suffix matching — list every distinct
@@ -478,7 +489,11 @@ own rc 2. The named scripts remain fully standalone.
   from the open-issue list is {closed} ∪ {untracked}, never closed knowledge), and a
   hold aged past `MULTIPI_BOARD_HOLD_MS` (default 4h) renders a `└─ Q: HOLD …` question
   line; the rc contract is deliberately UNAFFECTED by holds (a hold is a machine-verifiable
-  wait — its genuinely-stuck shape expires into the gate's nudge on its own).
+  wait — its genuinely-stuck shape expires into the gate's nudge on its own). The gate line
+  carries the TRAIN state (ticket #176): `gate: … — train: <branch>=<stage>[, …]` naming the
+  current/last train's branches and their stage (`red` = rode the last red train ·
+  `green` = gated, awaiting merge · `merged` = squashed), from `gate-last.txt`'s `branches=`
+  field (falling back to the train-green file's branch column for pre-#176 records).
 
 ## 12. Exit-code contracts
 
