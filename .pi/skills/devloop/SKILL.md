@@ -154,6 +154,12 @@ the implementer. Never skip it; never merge on the implementer's self-review.
   PAST the commit the review reviewed, AND the report must cite the findings. HEAD unmoved or
   findings uncited ⇒ the round is FAILED (a verify-only report — the historical failure mode: a
   stale STATUS: DONE report read as "work complete"): re-dispatch, never advance the label.
+  **Mission dominance on re-dispatch (ticket #175):** the failed fix rounds (#164 14:40, #166
+  17:59) read their own prior `STATUS: DONE` report as the task — a re-dispatch on a ticket whose
+  worktree carries a DONE report delivers the outstanding mission in BOTH channels: appended to
+  the child's notes file AND posted as a comment on the ticket. Expect the shape of a real fix
+  round: the reviewer's findings implemented ON TOP of the reviewed head, nothing redone (#163's
+  fix round reported exactly that).
 - `VERDICT: APPROVE`: label `dl/approved`. **Rebase-on-approval (ticket #134, before the branch
   enters the gate):** after the fetch, if `git merge-base --is-ancestor origin/main <branch-head>`
   is FALSE the branch sits on a stale base — re-dispatch the OWNING IMPLEMENTER for the same ticket
