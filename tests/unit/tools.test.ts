@@ -160,6 +160,53 @@ test("dispatch stamps the child with its role (MULTIPI_CHILD_ROLE via the spawn 
 	}
 });
 
+// --- review mission (#172): the stored review verdict rides the re-dispatch brief -----
+
+test("dispatch brief states the stored non-APPROVE review verdict and its report path (fix-round mission)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	const taskFile = path.join(fx.dir, "task.txt");
+	process.env.FAKE_PI_ECHO_TASK = taskFile;
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Round two on a reviewed ticket");
+		// a stored review report with an outstanding verdict — exactly the post-review state
+		const reviewPath = path.join(ctx.stateDir, "reports", `review-${n}.md`);
+		mkdirSync(path.dirname(reviewPath), { recursive: true });
+		writeFileSync(reviewPath, "MUST FIX 1. extension/src/tools.ts:593 — the thing\n\nVERDICT: CHANGES REQUIRED\n");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, String(n));
+		const task = readFileSync(taskFile, "utf8");
+		assert.ok(task.includes("IS the mission"), "the mission-precedence block rides the brief");
+		assert.ok(task.includes("CHANGES REQUIRED"), "the verdict is stated");
+		assert.ok(task.includes(reviewPath), "the review report path rides the brief");
+	} finally {
+		delete process.env.FAKE_PI_ECHO_TASK;
+		fx.cleanup();
+	}
+});
+
+test("dispatch brief carries no review-mission block for a ticket with no stored review", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	const taskFile = path.join(fx.dir, "task.txt");
+	process.env.FAKE_PI_ECHO_TASK = taskFile;
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Fresh ticket, no review yet");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, String(n));
+		const task = readFileSync(taskFile, "utf8");
+		assert.ok(!task.includes("IS the mission"), "no mission block without a stored review");
+		assert.ok(!task.includes("CHANGES REQUIRED"), "no verdict sentence without a stored review");
+	} finally {
+		delete process.env.FAKE_PI_ECHO_TASK;
+		fx.cleanup();
+	}
+});
+
 // --- model inheritance (#130): a child rides the parent session's model ------
 //
 // The verifier path is the lightest end-to-end dispatch (no ticket, no worktree,

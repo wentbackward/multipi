@@ -3,6 +3,7 @@ import test from "node:test";
 import {
 	branchSlug, worktreePath, portRange,
 	assembleImplementerBrief, assembleReviewerBrief, assembleAnalystBrief, assembleVerifierBrief,
+	parseReviewVerdict,
 	assembleScenarioWriterBrief, parseScenarioLines, scenarioLinesForTicket, buildScenarioComment,
 } from "../../extension/src/brief.ts";
 
@@ -88,6 +89,63 @@ test("implementer brief carries the latest ticket comment verbatim", () => {
 		heavy: "/h", remote: "origin", baseBranch: "main", portRange: [9000, 9009],
 	});
 	assert.ok(!plain.includes("Latest ticket comment"), "no section without a comment");
+});
+
+// --- review mission (#172): an outstanding non-APPROVE verdict IS the mission ---
+
+test("parseReviewVerdict takes the last VERDICT line, ignoring body quotes and usage footers", () => {
+	// the real report shape: verdict, then a usage footer line after it
+	assert.equal(parseReviewVerdict("MUST FIX: do the thing\n\nVERDICT: CHANGES REQUIRED\n\n[usage: tokens 1/2]\n"), "CHANGES REQUIRED");
+	// a mid-body quote never wins over the terminal verdict
+	assert.equal(parseReviewVerdict("as agreed, VERDICT: CHANGES REQUIRED would block\n\nVERDICT: APPROVE\n"), "APPROVE");
+	// the contract vocabulary, spelled exactly
+	assert.equal(parseReviewVerdict("VERDICT: CHANGES\n"), "CHANGES");
+	// no parsable verdict (absent, unknown or truncated report) → null: the review stays outstanding
+	assert.equal(parseReviewVerdict("the review died halfway\n"), null);
+	assert.equal(parseReviewVerdict(""), null);
+	assert.equal(parseReviewVerdict("VERDICT: LGTM\n"), null);
+});
+
+test("implementer brief states the outstanding review verdict and the report path", () => {
+	const brief = assembleImplementerBrief({
+		ticket: 7, title: "Fix round", worktree: "/w/7", branch: "feat/7-fix",
+		notes: "/n.md", fastCheck: "true", heavy: "/h", remote: "origin", baseBranch: "main",
+		portRange: [9000, 9009],
+		outstandingReview: { verdict: "CHANGES REQUIRED", path: "/state/reports/review-7.md" },
+	});
+	assert.ok(brief.includes("IS the mission"), "the mission-precedence block is present");
+	assert.ok(brief.includes("CHANGES REQUIRED"), "the verdict is stated");
+	assert.ok(brief.includes("/state/reports/review-7.md"), "the review report path rides the brief");
+	assert.ok(/do not re-verify|FAILED/i.test(brief), "re-verification-only rounds are refused");
+	assert.ok(brief.includes("Findings addressed"), "the fix-round report owes a findings-citation section");
+});
+
+test("implementer brief flags an unparsable review report as outstanding with its path", () => {
+	const brief = assembleImplementerBrief({
+		ticket: 7, title: "Fix round", worktree: "/w/7", branch: "feat/7-fix",
+		notes: "/n.md", fastCheck: "true", heavy: "/h", remote: "origin", baseBranch: "main",
+		portRange: [9000, 9009],
+		outstandingReview: { verdict: null, path: "/state/reports/review-7.md" },
+	});
+	assert.ok(brief.includes("IS the mission"), "the mission-precedence block is present");
+	assert.ok(brief.includes("/state/reports/review-7.md"), "the report path rides the brief");
+});
+
+test("implementer brief carries no review-mission block on APPROVE or on a fresh ticket", () => {
+	const fresh = assembleImplementerBrief({
+		ticket: 7, title: "New", worktree: "/w/7", branch: "feat/7-new",
+		notes: "/n.md", fastCheck: "true", heavy: "/h", remote: "origin", baseBranch: "main",
+		portRange: [9000, 9009],
+	});
+	assert.ok(!fresh.includes("IS the mission"), "fresh ticket: no mission block");
+	const approved = assembleImplementerBrief({
+		ticket: 7, title: "Approved", worktree: "/w/7", branch: "feat/7-app",
+		notes: "/n.md", fastCheck: "true", heavy: "/h", remote: "origin", baseBranch: "main",
+		portRange: [9000, 9009],
+		outstandingReview: { verdict: "APPROVE", path: "/state/reports/review-7.md" },
+	});
+	assert.ok(!approved.includes("IS the mission"), "an APPROVE verdict is not an outstanding review");
+	assert.ok(!approved.includes("/state/reports/review-7.md"), "no report path leaks into an APPROVE brief");
 });
 
 
