@@ -6464,11 +6464,28 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
   # 6) Post-merge staleness (review-176 round 2 should-fix): merge-train.sh deletes
   #    train-green.txt when the FULL merge completes, but the green gate-last.txt with its
   #    branches= field persists — the stage must still read =merged, not the stale =green.
+  #    The branch is NOT on origin here (its remote ref never existed): merge-train.sh
+  #    deletes the remote branch after the squash, so the absent ref IS the merged signal.
   rm -f "$TR_STATE/train-green.txt"
   tr_board
   echo "$TR_BOARD_OUT" | grep -qF "train: $TR_BRANCH=merged" &&
     pass "board: after the full merge deleted the train record the stage renders =merged, not stale =green" ||
     fail "board post-merge train line: $(grep -F 'gate:' <<<"$TR_BOARD_OUT")"
+  # 7) Killed-gate hole (review-176 round 3 should-fix): a gate that dies after
+  #    gate-train.sh's start-time train-record deletion leaves the SAME artifacts as a
+  #    full merge — except the branch is still on origin (delete_branch). The surviving
+  #    local remote-tracking ref must discriminate: still resolving ⇒ NOT merged ⇒ the
+  #    stage renders =green, never a false =merged. Regression prevented: the killed
+  #    mid-run gate rendering every unmerged branch as squashed.
+  git -C "$TR_REPO" update-ref "refs/remotes/origin/$TR_BRANCH" "$(git -C "$TR_REPO" rev-parse HEAD)"
+  tr_plant
+  tr_records green "$TR_BRANCH"
+  tr_board
+  echo "$TR_BOARD_OUT" | grep -qF "train: $TR_BRANCH=green" &&
+    ! echo "$TR_BOARD_OUT" | grep -qF "train: $TR_BRANCH=merged" &&
+    pass "board: a killed mid-run gate (train record deleted, remote ref alive) stages =green, not false =merged" ||
+    fail "board killed-gate train line: $(grep -F 'gate:' <<<"$TR_BOARD_OUT")"
+  git -C "$TR_REPO" update-ref -d "refs/remotes/origin/$TR_BRANCH"
   rm -rf "$TRBASE"
 fi
 
