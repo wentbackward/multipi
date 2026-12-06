@@ -42,6 +42,33 @@ export interface ImplementerBriefInput {
 	resumed?: boolean;
 	/** Latest comment on the ticket (verbatim) — reviewer findings and requirement changes ride here. */
 	reviewNote?: string;
+	/** The stored review report of this ticket when its verdict is outstanding (#172). */
+	outstandingReview?: OutstandingReview;
+}
+
+/** The review-mission state of a stored review report (#172): an outstanding non-APPROVE
+ * verdict IS the mission of the re-dispatched implementer. */
+export interface OutstandingReview {
+	/** The last `VERDICT:` line's value (e.g. `CHANGES REQUIRED`); null when the report carries
+	 * no parsable verdict (still running / crashed / truncated) — the review is outstanding either way. */
+	verdict: string | null;
+	/** Path of the stored review report — the child must read its findings from here. */
+	path: string;
+}
+
+/**
+ * The verdict a stored review report carries: the LAST parsable `VERDICT:` line wins (a real
+ * report may append a usage footer after the verdict, and body quotes never decide), matched
+ * against the reviewer's contract vocabulary exactly (`APPROVE` / `CHANGES` / `CHANGES REQUIRED`).
+ * Null when no parsable verdict exists — an unparsable report leaves the review outstanding.
+ */
+export function parseReviewVerdict(report: string): string | null {
+	let found: string | null = null;
+	for (const line of report.split("\n")) {
+		const m = /^VERDICT:\s*(APPROVE|CHANGES(?:\s+REQUIRED)?)\b/i.exec(line.trim());
+		if (m) found = m[1].replace(/\s+/g, " ").toUpperCase();
+	}
+	return found;
 }
 
 export function assembleImplementerBrief(i: ImplementerBriefInput): string {
@@ -60,8 +87,27 @@ exists, re-read the ticket (it may have changed), and either finish or discard i
 ${i.reviewNote}
 `
 		: "";
+	// Review mission (#172): an outstanding non-APPROVE verdict IS the mission — the child must
+	// implement the findings, never spend the round re-verifying prior work.
+	const rv = i.outstandingReview;
+	const verdictLine = rv
+		? rv.verdict === null
+			? `No parsable review verdict found in ${rv.path} — the review of this ticket is OUTSTANDING.`
+			: `Review verdict: ${rv.verdict} — the reviewer's findings are in ${rv.path}.`
+		: "";
+	const reviewMission = rv && rv.verdict !== "APPROVE"
+		? `
+## Review round — the outstanding review IS the mission
+${verdictLine}
+That review is YOUR mission this round: implement every MUST FIX and SHOULD FIX finding from it
+on top of the existing work. An old STATUS: DONE report never outranks an outstanding review.
+Do NOT spend the round re-validating prior work — a fix round that only re-verifies is a FAILED
+round, and verify-only reports are disallowed as fix-round outcomes. Cite each finding you
+address (finding + its commit) in a "## Findings addressed" section of your final report.
+`
+		: "";
 	return `Implement ticket #${i.ticket}: ${i.title}
-${review}
+${review}${reviewMission}
 ## Grounds you were given (from the orchestrator — authoritative)
 - Worktree: ${i.worktree}   (branch ${i.branch}, based on ${base})
 - Notes file (outside git, do NOT commit): ${i.notes}
