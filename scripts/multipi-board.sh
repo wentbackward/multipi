@@ -138,9 +138,17 @@ fi
 if [ -n "$train_branches" ]; then
   # Post-merge inference: a GREEN gate record with train-green.txt ABSENT means the last
   # train was FULLY MERGED — merge-train.sh deletes the record only at the end of the
-  # full-merge path (gate-train.sh's start-time deletion is always followed by either a
-  # fresh green record or a red gate-last). Staging it =green would re-announce every
-  # merged branch as "awaiting merge" until the next train.
+  # full-merge path. Staging it =green would re-announce every merged branch as "awaiting
+  # merge" until the next train. HONEST LIMIT (review-176 round 3): gate-train.sh ALSO
+  # deletes the record at ITS start, and a gate killed in the window between (stacking +
+  # heavy checks — minutes; OOM-killed gate children are this project's documented failure
+  # mode) leaves the same artifact shape as a full merge. So the deletion alone is not
+  # proof: per branch, the LOCAL remote-tracking ref discriminates — merge-train.sh removes
+  # the branch from origin after the squash (merge.delete_branch, default true), so a still-
+  # resolving refs/remotes/$DL_REMOTE/<branch> means NOT merged => stage =green (awaiting
+  # merge, the truthful state); only a vanished ref infers =merged. Best effort by design
+  # (the board never fetches): delete_branch=false keeps refs after merging and a stale
+  # unpruned ref reads unmerged — both render the conservative =green, never a false merged.
   tb_no_record=0
   if [ "$gres" = green ] && [ ! -f "$(dl_train_file)" ]; then tb_no_record=1; fi
   train_list=""; tb_old_ifs=$IFS; IFS=','
@@ -150,7 +158,11 @@ if [ -n "$train_branches" ]; then
     tb_stage=red
     if [ "$gres" = green ]; then
       if [ "$tb_no_record" = 1 ]; then
-        tb_stage=merged
+        if git -C "$DL_ROOT" rev-parse -q --verify "refs/remotes/$DL_REMOTE/$tb" >/dev/null 2>&1; then
+          tb_stage=green   # the branch is still on origin — not merged (killed gate or unpushed)
+        else
+          tb_stage=merged  # ref gone: deleted by merge-train.sh after the squash
+        fi
       else
         tb_stage=green
         tb_st=$(awk -v b="$tb" '$1 == b {print $4}' "$(dl_train_file)" 2>/dev/null)
