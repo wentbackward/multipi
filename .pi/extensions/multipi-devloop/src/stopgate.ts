@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { parseReviewVerdict } from "./brief.ts";
 import { collectStream } from "./streamcap.ts";
 
 export interface IssueInfo {
@@ -52,6 +53,12 @@ export interface StopGateInputs {
 	/** Ticket numbers whose DISPATCH ENTRY has reached a terminal state (done/crashed/
 	 * interrupted/blocked) — a hold whose blocker is among these, or in `closed`, has expired. */
 	holdBlockersTerminal?: number[];
+	/** Ticket numbers IN THE GATE PIPELINE (ticket #176): the latest stored review verdict is
+	 * APPROVE (the review-report ledger) or the ticket's branch rides the current/last train
+	 * record. The raw read is supplied by the caller (readGatePipeline: missing/corrupt reads
+	 * as []); the gate applies it ONLY to the review clause — such a ticket is not "awaiting
+	 * reviewer", it is in the gate's hands. */
+	gatePipeline?: number[];
 }
 
 /** One open ticket's drive class (the loop-drive classification, ticket #147). */
@@ -185,6 +192,75 @@ export function readLoopHolds(stateDir: string): LoopHold[] {
 }
 
 /**
+ * The ticket number a loop branch carries, or null: the loop's branch vocabulary is
+ * `feat/<n>` / `feat/<n>-<slug>` (tools.ts builds exactly those); anything else maps to no
+ * ticket and drops out of the pipeline set.
+ */
+export function ticketFromBranch(branch: string): number | null {
+	const m = /^feat\/(\d+)(?:-.*)?$/.exec(branch.trim());
+	return m ? Number(m[1]) : null;
+}
+
+/** The `branches=` field of a gate-last.txt line (ticket #176; additive since the ticket):
+ * comma-separated branch names, mapped to ticket numbers. Absent field ⇒ []. */
+export function parseGateLastBranches(line: string): number[] {
+	const m = /(?:^|\s)branches=(\S*)/.exec(line);
+	if (!m || m[1] === "") return [];
+	return m[1].split(",").map((b) => ticketFromBranch(b)).filter((n): n is number => n !== null);
+}
+
+/**
+ * The GATE PIPELINE (ticket #176): ticket numbers whose work is in the gate's hands —
+ *  - the review-report ledger: `<state>/reports/review-<n>.md` whose LAST parsable verdict
+ *    is APPROVE (the shared parser, brief.ts — an unparsable or CHANGES report does not qualify);
+ *  - the train records: the `branches=` field of `<state>/gate-last.txt` (red OR green — the
+ *    field is written at every terminal path) and the branch column of `<state>/train-green.txt`.
+ * Missing/corrupt/binary artifacts contribute NOTHING (fail-honest in the #164 direction: a
+ * broken file may not suppress a nudge). The caller hands the set to evaluateStopGate as the
+ * `gatePipeline` input; the gate applies it to the review clause only.
+ */
+export function readGatePipeline(stateDir: string): number[] {
+	const tickets = new Set<number>();
+	const add = (xs: number[]) => {
+		for (const n of xs) tickets.add(n);
+	};
+	// The review-report ledger: one file per review, keyed by the ticket.
+	let reports: string[];
+	try {
+		reports = readdirSync(path.join(stateDir, "reports"));
+	} catch {
+		reports = [];
+	}
+	for (const f of reports) {
+		const m = /^review-(\d+)\.md$/.exec(f);
+		if (!m) continue;
+		let body: string;
+		try {
+			body = readFileSync(path.join(stateDir, "reports", f), "utf8");
+		} catch {
+			continue;
+		}
+		if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(body)) continue; // binary garbage: not a report
+		if (parseReviewVerdict(body) === "APPROVE") tickets.add(Number(m[1]));
+	}
+	// The train records: last-gate artifact (any result) + the green train file.
+	try {
+		add(parseGateLastBranches(readFileSync(path.join(stateDir, "gate-last.txt"), "utf8")));
+	} catch {
+		/* missing: no last-gate record */
+	}
+	try {
+		for (const line of readFileSync(path.join(stateDir, "train-green.txt"), "utf8").split("\n")) {
+			const n = ticketFromBranch(line.split(/\s+/)[0] ?? "");
+			if (n !== null) tickets.add(n);
+		}
+	} catch {
+		/* missing: no green train recorded */
+	}
+	return [...tickets].sort((a, b) => a - b);
+}
+
+/**
  * K for the drive repeat breaker: consecutive settles against an UNCHANGED drive state block
  * at most K times, then the gate passes with an audit line. K=3: three identical messages are
  * enough for the instruction to be unmistakably understood, and they bound the context pollution
@@ -221,7 +297,10 @@ export function driveFingerprint(i: StopGateInputs, cls: DriveClasses): string {
  * Declared orchestrator holds (ticket #164) sit INSIDE clause (3): held tickets leave the
  * dispatch class before the clauses, the fingerprint and the breaker are computed, and an
  * all-held settle passes with one informational line — the hold is the primary signal, the
- * K-repeat release stays the backstop for undeclared stalls.
+ * K-repeat release stays the backstop for undeclared stalls. The gate pipeline (ticket #176)
+ * sits alongside: pipeline tickets leave the REVIEW class by the same mechanism (a branch
+ * whose review already landed or rides the train record is not "awaiting reviewer"), and the
+ * suppressed settle carries the same #164-style one-line audit.
  */
 export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	if (!i.fastCheckPassed) {
@@ -256,7 +335,15 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	const activeHolds = (i.holds ?? []).filter((h) => !termBlockers.has(h.blocker) && !i.closed.includes(h.blocker));
 	const heldTickets = new Set<number>();
 	for (const h of activeHolds) for (const t of h.tickets) heldTickets.add(t);
-	const clsEff: DriveClasses = { ...cls, dispatchable: cls.dispatchable.filter((n) => !heldTickets.has(n)) };
+	// The gate pipeline (ticket #176): train-record riders and APPROVE'd reviews leave the
+	// REVIEW class only — the dispatch clause (red-train fix work) and the label-owned
+	// clauses stay untouched, so a pipeline fact can never mask work that still needs a hand.
+	const pipeline = new Set(i.gatePipeline ?? []);
+	const clsEff: DriveClasses = {
+		...cls,
+		dispatchable: cls.dispatchable.filter((n) => !heldTickets.has(n)),
+		pending: cls.pending.filter((n) => !pipeline.has(n)),
+	};
 	// The loop drive: work that is dispatchable, delivered-but-unreviewed, approved-but-
 	// ungated, or gated-but-unmerged. Every clause is unbounded (the harness invariant) and
 	// names the tickets it counts — an unnamed count is the 2026-11-25 livelock shape.
@@ -267,9 +354,9 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 			`${clsEff.dispatchable.length} ticket(s) are startable (unblocked, dependencies closed) and a dispatch slot is free (running ${i.running}/${i.cap}): ${name(clsEff.dispatchable)}. Keep going: dispatch them with devloop_dispatch, gate and merge what is dl/gated.`,
 		);
 	}
-	if (cls.pending.length > 0) {
+	if (clsEff.pending.length > 0) {
 		drive.push(
-			`${cls.pending.length} delivered branch(es) await the reviewer (the implementer child finished, but no review has been dispatched): ${name(cls.pending)}. Keep going: dispatch the code-reviewer for each (devloop_dispatch), then gate and merge what is dl/gated.`,
+			`${clsEff.pending.length} delivered branch(es) await the reviewer (the implementer child finished, but no review has been dispatched): ${name(clsEff.pending)}. Keep going: dispatch the code-reviewer for each (devloop_dispatch), then gate and merge what is dl/gated.`,
 		);
 	}
 	if (cls.approved.length > 0) {
@@ -287,22 +374,30 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 		if (i.lastDriveFingerprint === fp && (i.driveBlocks ?? 0) >= DRIVE_REPEAT_LIMIT) {
 			return {
 				action: "pass",
-				audit: `devloop stop-gate AUDIT: the drive state has been identical for ${DRIVE_REPEAT_LIMIT + 1} consecutive settles (startable ${name(clsEff.dispatchable) || "—"}; awaiting review ${name(cls.pending) || "—"}; awaiting gate ${name(cls.approved) || "—"}; awaiting merge ${name(cls.gated) || "—"}; running ${i.running}/${i.cap}) — releasing after ${DRIVE_REPEAT_LIMIT} identical blocks. Any change to the drive state re-blocks.`,
+				audit: `devloop stop-gate AUDIT: the drive state has been identical for ${DRIVE_REPEAT_LIMIT + 1} consecutive settles (startable ${name(clsEff.dispatchable) || "—"}; awaiting review ${name(clsEff.pending) || "—"}; awaiting gate ${name(cls.approved) || "—"}; awaiting merge ${name(cls.gated) || "—"}; running ${i.running}/${i.cap}) — releasing after ${DRIVE_REPEAT_LIMIT} identical blocks. Any change to the drive state re-blocks.`,
 			};
 		}
 		return { action: "block", bumpCounter: false, message: drive.join("\n"), fingerprint: fp };
 	}
-	// Every startable ticket is held and no other clause drives (ticket #164): settle —
-	// but name the hold ONCE (an informational line on the console channel, the K-release
-	// audit's ride) so the absence of a dispatch nudge is explained, not silent. The pass
-	// shape carries no fingerprint, so the caller's drive-repeat state clears as usual —
-	// the K-repeat backstop is never burned by a legitimately-held settle.
-	if (cls.dispatchable.length > 0 && clsEff.dispatchable.length === 0) {
-		const segs = activeHolds
-			.filter((h) => h.tickets.some((t) => cls.dispatchable.includes(t)))
-			.map((h) => `${name(h.tickets.filter((t) => cls.dispatchable.includes(t)))} — ${h.reason}`);
-		return { action: "pass", audit: `devloop stop-gate: held: ${segs.join("; ")} — settling` };
-	}
+	// Every startable/review-pending ticket is held or in the gate pipeline and no other
+	// clause drives (#164 + #176): settle — but name the withheld set ONCE (informational
+	// lines on the console channel, the K-release audit's ride) so the absence of a dispatch
+	// nudge is explained, not silent. The pass shape carries no fingerprint, so the caller's
+	// drive-repeat state clears as usual — the K-repeat backstop is never burned by a
+	// legitimately-held settle.
+	const heldSeg =
+		cls.dispatchable.length > 0 && clsEff.dispatchable.length === 0
+			? `held: ${activeHolds
+					.filter((h) => h.tickets.some((t) => cls.dispatchable.includes(t)))
+					.map((h) => `${name(h.tickets.filter((t) => cls.dispatchable.includes(t)))} — ${h.reason}`)
+					.join("; ")}`
+			: "";
+	const pipeSeg =
+		cls.pending.length > 0 && clsEff.pending.length === 0
+			? `in gate pipeline: ${name(cls.pending)} — review landed or rides a train record`
+			: "";
+	const segs = [heldSeg, pipeSeg].filter(Boolean);
+	if (segs.length > 0) return { action: "pass", audit: `devloop stop-gate: ${segs.join("; ")} — settling` };
 	return { action: "pass" };
 }
 

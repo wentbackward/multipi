@@ -42,6 +42,7 @@ import {
 	writeDriveState,
 	resetDriveState,
 	readLoopHolds,
+	readGatePipeline,
 } from "./stopgate.ts";
 import { runGateTrain, type GateOutcome } from "./gate.ts";
 import { runMergeTrain, type MergeOutcome } from "./merge.ts";
@@ -1059,6 +1060,9 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			driveBlocks: dstate?.n ?? 0,
 			holds: readLoopHolds(ctx.stateDir),
 			holdBlockersTerminal,
+			// The gate pipeline (ticket #176): APPROVE'd reviews + train-record riders read
+			// from the state dir; the gate applies them to the review clause only.
+			gatePipeline: readGatePipeline(ctx.stateDir),
 		});
 		if (decision.action === "pass") {
 			if (decision.gaveUp) {

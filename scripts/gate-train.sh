@@ -15,8 +15,11 @@
 # scenario stage (scenario-stage.sh) then runs on the train top: a red stage is TRAIN RED (no record), the
 # stage's exit 2 propagates as the gate's exit 2, and a failed check prints `scenarios skipped` instead.
 # Every terminal path also records the LAST-GATE ARTIFACT <state>/gate-last.txt (one line:
-# `result=green|red ts=<ms> detail=<failing-checks|gate_setup|scenarios|-> logdir=<logs>`) — the
-# board's "last gate" source (ticket #103); additive, it carries no new exit-code contract.
+# `result=green|red ts=<ms> detail=<failing-checks|gate_setup|scenarios|-> logdir=<logs> branches=<csv>`) — the
+# board's "last gate" source (ticket #103); the branches field (ticket #176) names the train's
+# branches (the conflict branch INCLUDED — it is stacked when the record is written) so the
+# stop-gate and the board can represent the TRAIN state; additive, it carries no new exit-code
+# contract.
 #
 # Exit: 0 TRAIN GREEN (recorded for merge-train.sh), 1 TRAIN RED (includes gate_setup failure),
 # 2 usage/config (includes a stage usage/config error), 3 rebase conflict (the output names the branch:
@@ -59,12 +62,23 @@ mkdir -p "$logs" "$DL_STATE" || dl_die "cannot create $logs"
 train_file=$(dl_train_file)
 rm -f "$train_file"
 last_file="$DL_STATE/gate-last.txt"
-# gate_record RESULT DETAIL — write the last-gate artifact (ticket #103): the board reads it,
-# nothing else consumes it. tmp+rename so a concurrent read never sees a torn line.
+# The train's branch names in stacking order (ticket #176): filled BEFORE each branch stacks,
+# so a rebase-conflict record names the conflicting branch too — "the current/last train".
+stacked=()
+# gate_record RESULT DETAIL [BRANCHES] — write the last-gate artifact (ticket #103, extended by
+# #176): the board and the stop-gate read it, nothing else consumes it. tmp+rename so a
+# concurrent read never sees a torn line. BRANCHES: comma-separated names appended as the
+# additive `branches=` field.
 gate_record() {
-  local ts
+  local ts br=""
   ts=$(date +%s%3N)
-  printf 'result=%s ts=%s detail=%s logdir=%s\n' "$1" "$ts" "$2" "$logs" >"$last_file.tmp.$$" && mv "$last_file.tmp.$$" "$last_file"
+  [ $# -ge 3 ] && [ -n "$3" ] && br=" branches=$3"
+  printf 'result=%s ts=%s detail=%s logdir=%s%s\n' "$1" "$ts" "$2" "$logs" "$br" >"$last_file.tmp.$$" && mv "$last_file.tmp.$$" "$last_file"
+}
+# stacked_csv — the stacked branches, comma-separated (the branches= field).
+stacked_csv() {
+  local IFS=,
+  printf '%s' "${stacked[*]-}"
 }
 cd "$gate" || exit 2
 
@@ -322,7 +336,7 @@ stack_branch() {
   done
   git rebase --abort >/dev/null 2>&1
   git checkout -q --detach "$DL_REMOTE/$DL_BASE"
-  gate_record red "rebase-conflict-at-$branch"
+  gate_record red "rebase-conflict-at-$branch" "$(stacked_csv)"
   echo "TRAIN rebase conflict at $branch"
   exit 3
 }
@@ -333,6 +347,7 @@ for branch in "$@"; do
   source_head=$(git rev-parse "$DL_REMOTE/$branch")
   git branch -q -f "train-$branch" "$source_head"
   git checkout -q "train-$branch"
+  stacked+=("$branch")
   stack_branch "$branch"
   base_ref="train-$branch"
   previous=$branch
@@ -343,7 +358,7 @@ done
 setup=$(cfg gate_setup "")
 if [ -n "$setup" ]; then
   if ! bash -c "$setup" >"$logs/train-setup.log" 2>&1; then
-    gate_record red gate_setup
+    gate_record red gate_setup "$(stacked_csv)"
     echo "gate_setup failed (log: $logs/train-setup.log)"
     echo "TRAIN RED"
     exit 1
@@ -424,7 +439,7 @@ if [ "$scen_on" = on ] && [ -n "$all_green" ]; then
   if [ "$scen_rc" -ne 0 ]; then
     git checkout -q --detach "$DL_REMOTE/$DL_BASE"
     [ "$scen_rc" -eq 2 ] && exit 2
-    gate_record red scenarios
+    gate_record red scenarios "$(stacked_csv)"
     echo "TRAIN RED"
     exit 1
   fi
@@ -435,10 +450,10 @@ fi
 git checkout -q --detach "$DL_REMOTE/$DL_BASE"
 if [ -n "$all_green" ]; then
   printf '%s' "$records" >"$train_file"
-  gate_record green -
+  gate_record green - "$(stacked_csv)"
   echo "TRAIN GREEN"
   exit 0
 fi
-gate_record red "$failures"
+gate_record red "$failures" "$(stacked_csv)"
 echo "TRAIN RED"
 exit 1
