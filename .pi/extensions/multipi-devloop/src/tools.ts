@@ -17,9 +17,11 @@ import {
 	assembleVerifierBrief,
 	assembleAnalystBrief,
 	assembleScenarioWriterBrief,
+	parseReviewVerdict,
 	parseScenarioLines,
 	scenarioLinesForTicket,
 	buildScenarioComment,
+	type OutstandingReview,
 } from "./brief.ts";
 import * as childreg from "./childreg.ts";
 import { spawnPi, parentModelArg, type ChildResult } from "./child.ts";
@@ -126,6 +128,25 @@ async function runBounded<T>(name: string, toolCtx: { cwd: string }, fn: (ctx: T
 	const r = await withTimeout(() => runGuarded(toolCtx, fn, ctx), ms);
 	if (r.status === "ok") return r.value;
 	return { ...text(timeoutText(name, r.ms)), isError: true } as AgentToolResult<T>;
+}
+
+/**
+ * The stored review report of a ticket, when its verdict is outstanding (#172): the report
+ * exists and its last parsable VERDICT is anything but APPROVE (an absent or unparsable
+ * report keeps the review outstanding — fail-closed). Undefined for a fresh ticket or an
+ * APPROVE'd one, so the brief stays quiet.
+ */
+function storedOutstandingReview(ctx: ToolContext, ticket: number): OutstandingReview | undefined {
+	const p = reportFilePath(ctx, `review-${ticket}`);
+	let report: string;
+	try {
+		report = readFileSync(p, "utf8");
+	} catch {
+		return undefined; // no stored review for this ticket
+	}
+	const verdict = parseReviewVerdict(report);
+	if (verdict === "APPROVE") return undefined;
+	return { verdict, path: p };
 }
 
 export function noteFilePath(ctx: ToolContext, branch: string): string {
@@ -592,6 +613,9 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 	};
 	const idx = runningImplementers.length; // this child's port slice position
 	const reviewNote = latestComment(ctx.repoSlug, ticket);
+	// Review mission (#172): a stored review report whose verdict is outstanding (non-APPROVE,
+	// or no parsable verdict) states the mission in the brief — the fix round implements findings.
+	const outstandingReview = storedOutstandingReview(ctx, ticket);
 	const brief = assembleImplementerBrief({
 		ticket,
 		title: issue.title,
@@ -605,6 +629,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		portRange: portRange(ctx.cfg.heavy, idx),
 		resumed: !!prev,
 		reviewNote,
+		outstandingReview,
 	});
 	persistEntry(ctx, key, entry);
 	const ac = spawnAndTrack(ctx, key, role, { task: brief, worktree, signal, onUpdate, parentModel });
