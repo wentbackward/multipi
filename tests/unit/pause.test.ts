@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildHandoff, pauseImpl, buildContext } from "../../extension/src/tools.ts";
 import { writeState } from "../../extension/src/state.ts";
-import { makeFixture, type Fixture } from "../fixtures.ts";
+import { makeFixture, spyProcessKill, type Fixture } from "../fixtures.ts";
 
 const CFG = JSON.stringify({
 	fast_check: "true",
@@ -132,5 +132,22 @@ test("pause: idle checkpoint — no children, still writes the handoff", async (
 		assert.ok(body2(res.content![0] as { type: string; text?: string }).includes("no children were running"));
 		const notesDir = path.join(ctx.paths.stateDir, "notes");
 		assert.ok(readFileSync(path.join(notesDir, "HANDOFF.md"), "utf8").includes("idle checkpoint"));
+	});
+});
+
+test("pause with a pid:0 phantom signals NOTHING — the sibling kill site is guarded too (#171)", async () => {
+	await withFixture(async (fx) => {
+		const ctx = buildContext(fx.repo);
+		// Spawn-hiccup shape: running, pid placeholder never landed, no in-process controller.
+		writeState(ctx.paths.stateDir, { "7": { pid: 0, role: "implementer", worktree: path.join(fx.dir, "wt-7"), startedAt: Date.now(), status: "running" } });
+		const spy = spyProcessKill();
+		let res: Awaited<ReturnType<typeof pauseImpl>>;
+		try { res = await pauseImpl(ctx); } finally { spy.restore(); }
+		const sigterms = spy.calls.filter((c) => c.signal === "SIGTERM");
+		assert.deepEqual(sigterms, [], `a pid<=0 pause must signal nothing, got ${JSON.stringify(spy.calls)}`);
+		assert.ok(spy.calls.every((c) => c.pid > 0), `no signal may target pid<=0: ${JSON.stringify(spy.calls)}`);
+		assert.ok(!res.isError, "pause succeeds, the phantom is just reclaimed");
+		const st = JSON.parse(readFileSync(path.join(ctx.paths.stateDir, "dispatch.json"), "utf8"));
+		assert.equal(st["7"].status, "interrupted");
 	});
 });

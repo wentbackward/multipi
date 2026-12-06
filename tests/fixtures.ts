@@ -52,3 +52,24 @@ export const BASE_CONFIG = JSON.stringify({
 	stop_gate: { require_clean_tree: true, max_blocks: 5 },
 	merge: { method: "squash", delete_branch: true },
 });
+
+/**
+ * Replace process.kill with a recorder (ticket #171): every signal — liveness probes included —
+ * is captured, NONE is delivered, so a test can assert the exact signal traffic of the code under
+ * test without any risk of signalling the test runner's own process group (the pid:0 hazard).
+ */
+export function spyProcessKill(): { calls: Array<{ pid: number; signal: unknown }>; restore: () => void } {
+	const real = process.kill;
+	const calls: Array<{ pid: number; signal: unknown }> = [];
+	(process as unknown as { kill: (...a: unknown[]) => boolean }).kill = ((pid: number, signal?: unknown) => {
+		calls.push({ pid, signal: signal ?? 0 });
+		return true;
+	}) as (...a: unknown[]) => boolean;
+	return {
+		calls,
+		restore: () => {
+			(process as unknown as { kill: (...a: unknown[]) => boolean }).kill = ((pid: number, signal?: unknown) =>
+				real.call(process, pid, signal as NodeJS.Signals)) as (...a: unknown[]) => boolean;
+		},
+	};
+}
