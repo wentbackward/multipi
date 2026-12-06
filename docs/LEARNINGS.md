@@ -20,9 +20,10 @@ landing here; `docs/DECISIONS.md` carries the full decision record.
   default 45) and on expiry RESOLVES with reconciliation text — it never hangs; (2) the
   liveness sidecar heartbeat; (3) `multipi-status.sh` (rc 2 = STALE/wedge); (4) the watchdog
   wakes a tool in flight > 12 min (WAKE) or a heartbeat silent > 10 min (WEDGE, outranks WAKE);
-  (5) `multipi-interrupt.sh` force-sends a message by PASTING into the session TTY — a wedged
-  event loop needs no cooperation to be reached (honest limit: a detached terminal is
-  unreachable, rc 6 prints the kill-and-resume fallback).
+  (5) `multipi-interrupt.sh` queues the message into the WAKE INBOX (`<state>/wake-inbox/`),
+  consumed by any live session via `pi.sendUserMessage` — consumed = delivered, structurally
+  (an earlier revision of this lesson advertised pts-paste delivery; that channel was
+  output-direction — every pasted wake was a false positive — and is retired, lesson #15).
 - **Pinned at:** spec `2026-11-15-orchestrator-liveness.md`; `tests/smoke.sh` (watch/wake/wedge
   matrix, `wait_for`-bounded); `liveness.test.ts`; AGENTS.md "Operator console".
 
@@ -190,3 +191,81 @@ landing here; `docs/DECISIONS.md` carries the full decision record.
   it); a report with no terminal marker is `crashed`, and a crashed child opens no PR.
 - **Pinned at:** `tests/unit/tools.test.ts` (mid-body quotes never decide; per-role
   contracts; marker-less ⇒ crashed ⇒ no PR); `docs/DECISIONS.md` (2026-11-01/2026-11-06).
+
+## 11. Policy rules match command TEXT, not intent (2026-12-05, #163–#172 night, #175)
+
+- **Symptom:** denied-before-execution TWICE in one night: appending a mission whose prose quoted
+  the force-push deny rule's pattern verbatim, and filing the first draft of THIS lesson's ticket
+  (which quoted the same pattern), were both denied — neither command attempted any push.
+- **Root cause:** the permission dialect matches the command STRING (anchored patterns over the
+  text — spec §3); a deny pattern cannot tell an actual invocation from prose quoting it, and a
+  heredoc or an echoed payload silently carries the pattern into the command string.
+- **Now prevents:** the convention this entry itself obeys: a deny pattern's literal text never
+  appears in any command string an agent runs (heredocs, echoes and file payloads included);
+  sanctioned carve-outs are described in prose instead — the #153/#164 pattern names them by
+  MECHANISM (compiled-binary resolution, scrubbed gate PATH, lease pin). Docs that must discuss a
+  deny rule name its class, never spell its glob — this entry is written to stay safely quotable.
+- **Pinned at:** this entry (the double-demonstration IS the record); the text-matching dialect is
+  spec'd in `docs/superpowers/specs/2026-11-09-multipi-permission-policy.md` §3.
+
+## 12. Verify-only fix rounds are FAILED rounds (2026-12-05, #163–#172 night, #175)
+
+- **Symptom:** two consecutive fix rounds — #164 (14:40) and #166 (17:59) — reported `STATUS: DONE`
+  without moving the branch: "the previous run's work is complete... I validated rather than
+  redid it." Both would have reached review on a stale head.
+- **Root cause:** the child read its OWN prior DONE report as the task — a DONE report sitting in
+  the worktree outranked the outstanding review in the child's reading. Both were caught only by
+  two orchestrator checks: the branch head had moved past the reviewed commit, and the report
+  cited each finding with its commit.
+- **Now prevents:** two halves. The BRIEF/ROLE half (#172): an outstanding non-APPROVE verdict IS
+  the implementer's mission — brief and role both state a stale `STATUS: DONE` never outranks it,
+  and the fix-round report owes a `## Findings addressed` section citing each finding with its
+  commit. The COLLECTING half (#175): the skill's review-loop step verifies head-moved-PAST-the-
+  reviewed-commit AND findings-cited BEFORE dispatching the review round — a no-head-move report
+  is a failed round: re-dispatch (under lesson #13's procedure), never review it.
+- **Pinned at:** `agents/implementer.md` (PRECEDENCE); `skills/devloop/SKILL.md` §4 (the collect
+  checks); lesson #13 below (the re-dispatch procedure).
+
+## 13. Mission dominance: deliver the re-dispatch mission in BOTH channels (2026-12-05, #175)
+
+- **Symptom:** the same failed rounds as lesson #12: a re-dispatched child resumed in a worktree
+  whose notes file and report tail still read `STATUS: DONE`, treated that as the task — the
+  outstanding review never reached it.
+- **Root cause:** the re-dispatch mission lived in ONE channel (the dispatch brief); the
+  worktree's own artifacts (the prior DONE report, the stale notes) competed with it and won.
+- **Now prevents:** mission dominance, as procedure in the skill's collection step: a re-dispatch
+  on a ticket whose worktree carries a DONE report delivers the outstanding mission APPENDED TO
+  THE NOTES FILE *and* POSTED AS A COMMENT ON THE TICKET. The successful counter-example (#163's
+  fix round) reported "implemented the reviewer's findings on top, nothing redone" — findings
+  implemented ON TOP of the reviewed head, never work redone, is the shape a real fix round takes.
+- **Pinned at:** `skills/devloop/SKILL.md` §4 (the re-dispatch procedure).
+
+## 14. A pin that fires at the gate is the system working, not noise (2026-12-05, #175)
+
+- **Symptom:** twice the train gate went RED *after* a review APPROVE: the mirror-drift pin caught
+  #171's missed installed `.pi/` twin, and the deterministically-red smoke pin caught #166's
+  trailing-space join. At a glance both read like gate flakiness on an approved branch.
+- **Root cause:** drift classes (an unmirrored installed twin, whitespace-sensitive joins) are
+  invisible at authoring time and silent until a deterministic pin runs; the after-APPROVE timing
+  invites dismissing the red as a flake to re-run away.
+- **Now prevents:** the stated posture: a deterministic pin failing at the gate is the system
+  catching a real regression the review missed — the record says so, and the fix is the drift,
+  never a re-run. The mirrors are pinned byte-for-byte (source + mirror edited in the SAME
+  commit) and the smoke pin is deterministic-red by construction, so neither drift class survives.
+- **Pinned at:** `tests/unit/installsync.test.ts` (byte mirrors, skills included);
+  `tests/smoke.sh` (the deterministic-red sections).
+
+## 15. Terminal injection is a dead channel: pts-paste never delivered (2026-12-05, #175)
+
+- **Symptom:** wakes "delivered" by pasting into the orchestrator's TTY looked successful — the
+  text visibly appeared — yet sessions stayed asleep; `REPORT LANDED` lines painted in a session's
+  chat area are the signature of the old mechanism.
+- **Root cause:** a pts-slave write is OUTPUT-direction: it paints to whatever reads the terminal,
+  never feeds the reading application's input. The one true input-injection ioctl (TIOCSTI)
+  returns EIO on this host's kernel. Every pasted wake was a false-positive delivery.
+- **Now prevents:** #163's replacement architecture: the wake inbox (`<state>/wake-inbox/`
+  intents) consumed by any live orchestrator session via `pi.sendUserMessage` — consumed =
+  delivered, STRUCTURALLY, because consumption happens inside the session. The pts-paste channel
+  and its `MULTIPI_INTERRUPT_TTY` seam are retired (`docs/DECISIONS.md` 2026-12-05).
+- **Pinned at:** `tests/unit/wakeinbox.test.ts`; `tests/unit/spec-liveness-docs.test.ts`;
+  AGENTS.md "Operator console".
