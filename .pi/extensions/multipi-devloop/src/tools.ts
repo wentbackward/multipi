@@ -760,6 +760,17 @@ function ensureWorktree(ctx: ToolContext, branch: string, worktree: string, fres
 // ---------------------------------------------------------------------------
 // Cancel
 // ---------------------------------------------------------------------------
+
+/**
+ * Ticket #171: the pid guard for EVERY kill site. `process.kill(0, …)` signals the CALLER's
+ * own process group and a negative pid signals a process group, so a pid<=0 entry — the spawn
+ * placeholder that never landed — must never reach process.kill. Same rule as `isAlive`
+ * (state.ts) and `lv_pid_alive` (scripts/lib/liveness.sh): pid <= 0 is not a process.
+ */
+function canSignal(pid: number): boolean {
+	return pid > 0;
+}
+
 export function cancelImpl(ctx: ToolContext, key: string): AgentToolResult<undefined> {
 	const state = readState(ctx.stateDir);
 	pruneDead(state);
@@ -767,13 +778,17 @@ export function cancelImpl(ctx: ToolContext, key: string): AgentToolResult<undef
 	if (!entry) return { ...text(`no dispatch known for '${key}'`), isError: true };
 	if (entry.status !== "running") return { ...text(`dispatch '${key}' is ${entry.status}, not running`), isError: true };
 	const controller = controllers.get(key);
-	if (controller) controller.abort();
-	else {
+	let signalled = false;
+	if (controller) {
+		controller.abort();
+		signalled = true;
+	} else if (canSignal(entry.pid)) {
 		try {
 			process.kill(entry.pid, "SIGTERM");
 		} catch {
 			/* process already gone; status below records the intent */
 		}
+		signalled = true;
 	}
 	updateState(ctx.stateDir, (s) => {
 		const e = s[key];
@@ -782,7 +797,11 @@ export function cancelImpl(ctx: ToolContext, key: string): AgentToolResult<undef
 			e.endedAt = Date.now();
 		}
 	});
-	return { ...text(`cancel sent for '${key}' (pid ${entry.pid || "?"}); the worktree is kept for a re-dispatch`) };
+	// A pid<=0 entry has no process to signal (#171): the state update above is the whole
+	// action — the same reclaim pruneDead's grace window would apply 60 s later, sooner.
+	return signalled
+		? { ...text(`cancel sent for '${key}' (pid ${entry.pid || "?"}); the worktree is kept for a re-dispatch`) }
+		: { ...text(`no live child for '${key}' (pid ${entry.pid} is not a signalable pid — a spawn placeholder that never landed); marked interrupted, the worktree is kept for a re-dispatch`) };
 }
 
 // ---------------------------------------------------------------------------
@@ -871,7 +890,9 @@ export async function pauseImpl(ctx: ToolContext): Promise<AgentToolResult<undef
 	for (const key of runningKeys) {
 		const controller = controllers.get(key);
 		if (controller) controller.abort();
-		else {
+		else if (canSignal(state[key]!.pid)) {
+			// The pid guard (#171): a pid<=0 entry has no process to signal — the loop below
+			// still marks it interrupted, the same reclaim pruneDead would apply later.
 			try {
 				process.kill(state[key]!.pid, "SIGTERM");
 			} catch {
