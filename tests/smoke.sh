@@ -444,6 +444,11 @@ expect "train-feat/2-second carries exactly the two branch commits on main" "2" 
   "$(git -C "$gate" rev-list --count origin/main..train-feat/2-second)"
 echo "$out" | grep -q "^3 passed" && pass "gate prints the check summary" || fail "no check summary"
 expect "the green train record was written" "2" "$(wc -l <"$work/home/project/train-green.txt" | tr -d ' ')"
+# The last-gate artifact names the train's branches (ticket #176: the stop-gate and the board
+# read the TRAIN state off this field — the record is WRITTEN by the gate, not hand-planted).
+grep -qF "branches=feat/1-first,feat/2-second" "$work/home/project/gate-last.txt" &&
+  pass "the green last-gate record names the train's branches (branches= field, #176)" ||
+  fail "green gate-last lacks branches=: $(cat "$work/home/project/gate-last.txt")"
 
 # A red train: a branch whose content fails the check.
 git checkout -q -B feat/3-broken origin/main
@@ -456,6 +461,11 @@ expect "gate-train is red for a failing check" "1" "$rc"
 echo "$out" | grep -q "TRAIN RED" && pass "red train announced" || fail "no TRAIN RED line"
 [ ! -f "$work/home/project/train-green.txt" ] && pass "red train leaves no green record" ||
   fail "red train left a green record"
+# The RED record still names the branches (ticket #176): the stale-nudge suppression reads
+# the TRAIN state off a RED train exactly as much as a green one.
+grep -qF "branches=feat/3-broken" "$work/home/project/gate-last.txt" &&
+  pass "the red last-gate record names the branches too (#176)" ||
+  fail "red gate-last lacks branches=: $(cat "$work/home/project/gate-last.txt")"
 [ -f "$work/home/project/logs/train-unit.log" ] && pass "red train kept the check log" ||
   fail "red train lost the check log"
 
@@ -6356,6 +6366,102 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
     fi
   done
   rm -rf "$HOLDBASE"
+fi
+
+# --- TRAIN state (ticket #176): stale-nudge suppression across the gate-red/fix/regate shape --
+# The 2026-12-05 shape, end to end: a branch rode a train through gate-RED → fix → re-gate
+# while its review verdict was already APPROVE, and the stop-gate kept emitting "N delivered
+# branch(es) await the reviewer" — the gate's per-ticket view had no representation of the
+# train state. A branch whose latest review verdict is APPROVE, or which rides the current/
+# last train record, is IN THE GATE PIPELINE: the review clause stops claiming it and the
+# settle passes with ONE informational line (the #164 held-line pattern). Its OWN fixture repo
+# (same isolation reasoning as the hold section), own state home and tracker.
+TRBASE="$work/train176"
+TR_HOME="$TRBASE/home"
+TR_GH="$TRBASE/gh"
+TR_REPO="$TRBASE/repo"
+TR_STATE="$TR_HOME/repo"   # resolveState keys on the repo basename ("repo")
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP train-state section (node not found; evaluateSettle cannot be driven)"
+else
+  mkdir -p "$TR_STATE/reports" "$TR_GH"
+  git clone -q "$work/origin.git" "$TR_REPO"
+  printf '{"base_branch":"main","fast_check":"true"}\n' >"$TR_REPO/.devloop.json"
+  git -C "$TR_REPO" add .devloop.json &&
+    git -C "$TR_REPO" -c user.email=smoke@test -c user.name=smoke commit -q -m "chore: train-state fixture" &&
+    pass "train-state precondition: a clean fixture repo with a passing fast check" ||
+    fail "train-state precondition: the fixture repo did not commit"
+  # One delivered ticket — the branch that rides the train.
+  TR_N=$(cd "$TR_REPO" && FAKE_GH_DIR="$TR_GH" gh issue create "Rides the train" "delivered, review landed"); TR_N=${TR_N##*/}
+  TR_BRANCH="feat/$TR_N-train-rider"
+  tr_plant() { # tr_plant [REPORT_VERDICT] — the delivered dispatch entry + clean train artifacts [+ a review report]
+    printf '{"%s":{"pid":%s,"role":"implementer","worktree":"%s/wt-%s","startedAt":%s,"status":"done"}}\n' \
+      "$TR_N" "$$" "$TR_STATE" "$TR_N" "$(date +%s%3N)" >"$TR_STATE/dispatch.json"
+    rm -f "$TR_STATE/gate-last.txt" "$TR_STATE/train-green.txt" "$TR_STATE/reports/review-$TR_N.md"
+    if [ -n "${1:-}" ]; then
+      printf 'review report\nVERDICT: %s\n' "$1" >"$TR_STATE/reports/review-$TR_N.md"
+    fi
+    return 0
+  }
+  tr_records() { # tr_records RESULT BRANCHES — the last-gate artifact exactly as gate-train.sh writes it
+    printf 'result=%s ts=%s detail=%s logdir=%s branches=%s\n' "$1" "$(date +%s%3N)" "$([ "$1" = red ] && echo chk || echo -)" "-" "$2" >"$TR_STATE/gate-last.txt"
+  }
+  tr_settle() { # tr_settle — evaluateSettle on the fixture repo; stdout+stderr (the info line rides stderr)
+    (cd "$TR_REPO" && env MULTIPI_HOME="$TR_HOME" FAKE_GH_DIR="$TR_GH" \
+      MULTIPI_PLUGIN_DIR="$plugin" node --input-type=module -e '
+const { evaluateSettle } = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/tools.ts");
+const d = await evaluateSettle(process.cwd());
+if (!d) console.log("SETTLE=pass");
+else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
+' 2>&1)
+  }
+  tr_board() { # tr_board — the board over the same fixture state; sets TR_BOARD_OUT
+    TR_BOARD_OUT=$(cd "$TR_REPO" && env MULTIPI_HOME="$TR_HOME" FAKE_GH_DIR="$TR_GH" \
+      bash "$plugin/scripts/multipi-board.sh" 2>&1)
+  }
+  # 1) Control: no train artifacts — the delivered branch drives the review clause.
+  tr_plant
+  tr_settle >"$TRBASE/s1.out"
+  grep -qF "SETTLE=block" "$TRBASE/s1.out" && grep -qF "await the reviewer" "$TRBASE/s1.out" && grep -qF "#$TR_N" "$TRBASE/s1.out" &&
+    pass "train state: without pipeline facts the delivered branch still drives the review clause (control)" ||
+    fail "train-state control: $(cat "$TRBASE/s1.out")"
+  # 2) The RED train: the branch rides a red train record — the stale nudge is suppressed and
+  #    the settle passes with ONE info line naming the ticket (the #176 defect).
+  tr_plant
+  tr_records red "$TR_BRANCH"
+  tr_settle >"$TRBASE/s2.out"
+  grep -qF "SETTLE=pass" "$TRBASE/s2.out" &&
+    grep -qF "in gate pipeline" "$TRBASE/s2.out" && grep -qF "#$TR_N" "$TRBASE/s2.out" && grep -qF "settling" "$TRBASE/s2.out" &&
+    pass "train state: a branch riding a RED train settles with ONE info line — no stale 'awaiting reviewer' nudge" ||
+    fail "train-state red settle: $(cat "$TRBASE/s2.out")"
+  # 3) The APPROVE ledger: no train artifacts, but the stored review verdict is APPROVE —
+  #    the observed two-APPROVEs shape: the review landed, the label simply never moved.
+  tr_plant APPROVE
+  tr_settle >"$TRBASE/s3.out"
+  grep -qF "SETTLE=pass" "$TRBASE/s3.out" && grep -qF "in gate pipeline" "$TRBASE/s3.out" && grep -qF "#$TR_N" "$TRBASE/s3.out" &&
+    pass "train state: an APPROVE'd review lands the ticket in the pipeline — the settle carries the info line" ||
+    fail "train-state approve settle: $(cat "$TRBASE/s3.out")"
+  # 4) Anti-masking: an OUTSTANDING verdict (CHANGES REQUIRED) with no train record is not
+  #    pipeline work — the review clause claims it the same turn.
+  tr_plant "CHANGES REQUIRED"
+  tr_settle >"$TRBASE/s4.out"
+  grep -qF "SETTLE=block" "$TRBASE/s4.out" && grep -qF "await the reviewer" "$TRBASE/s4.out" &&
+    pass "train state: an outstanding verdict with no train record drives the review clause (no permanent mask)" ||
+    fail "train-state anti-masking: $(cat "$TRBASE/s4.out")"
+  # 5) The board: the gate line names the train's branches and their stage (#176).
+  tr_plant
+  tr_records red "$TR_BRANCH"
+  tr_board
+  echo "$TR_BOARD_OUT" | grep -qF "train: $TR_BRANCH=red" &&
+    pass "board: a red gate record renders the train stage line naming the branch" ||
+    fail "board red train line: $(grep -F 'gate:' <<<"$TR_BOARD_OUT")"
+  printf 'result=green ts=%s detail=- logdir=%s branches=%s\n' "$(date +%s%3N)" "$TR_STATE/logs" "$TR_BRANCH" >"$TR_STATE/gate-last.txt"
+  printf '%s abc123 def456 merged\n' "$TR_BRANCH" >"$TR_STATE/train-green.txt"
+  tr_board
+  echo "$TR_BOARD_OUT" | grep -qF "train: $TR_BRANCH=merged" &&
+    pass "board: a green train whose row is merged renders =merged" ||
+    fail "board green train line: $(grep -F 'gate:' <<<"$TR_BOARD_OUT")"
+  rm -rf "$TRBASE"
 fi
 
 # --- the unified operator entry point (ticket #109: scripts/multipi) -------------
