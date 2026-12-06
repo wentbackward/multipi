@@ -6461,6 +6461,14 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
   echo "$TR_BOARD_OUT" | grep -qF "train: $TR_BRANCH=merged" &&
     pass "board: a green train whose row is merged renders =merged" ||
     fail "board green train line: $(grep -F 'gate:' <<<"$TR_BOARD_OUT")"
+  # 6) Post-merge staleness (review-176 round 2 should-fix): merge-train.sh deletes
+  #    train-green.txt when the FULL merge completes, but the green gate-last.txt with its
+  #    branches= field persists — the stage must still read =merged, not the stale =green.
+  rm -f "$TR_STATE/train-green.txt"
+  tr_board
+  echo "$TR_BOARD_OUT" | grep -qF "train: $TR_BRANCH=merged" &&
+    pass "board: after the full merge deleted the train record the stage renders =merged, not stale =green" ||
+    fail "board post-merge train line: $(grep -F 'gate:' <<<"$TR_BOARD_OUT")"
   rm -rf "$TRBASE"
 fi
 
