@@ -388,6 +388,7 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	const heldSeg =
 		cls.dispatchable.length > 0 && clsEff.dispatchable.length === 0
 			? `held: ${activeHolds
+					.filter((h) => h.tickets.some((t) => cls.dispatchable.includes(t)))
 					.map((h) => `${name(h.tickets.filter((t) => cls.dispatchable.includes(t)))} — ${h.reason}`)
 					.join("; ")}`
 			: "";

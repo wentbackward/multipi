@@ -425,6 +425,21 @@ test("declared hold: every startable ticket held -> settle with ONE held info li
 	const wide = evaluateStopGate({ ...base, issues: [...hotPair, { number: 7, blocked: true, deps: [] }], holds: [hold([169, 170, 7], 168)] });
 	assert.equal(wide.action, "pass");
 	assert.ok(!wide.audit!.includes("#7"), `the info line names only startable tickets: ${wide.audit}`);
+	// #176 review MUST FIX: a hold NON-OVERLAPPING with the dispatch class (covering only
+	// a ticket in no drive clause) must not contribute a segment at all — otherwise the
+	// audit attributes its reason to nothing (an empty-named ` — reason` segment).
+	const disjoint = evaluateStopGate({
+		...base,
+		issues: [...hotPair, { number: 7, blocked: true, deps: [] }],
+		holds: [
+			hold([169, 170], 168),
+			{ tickets: [7], reason: "operator instruction", heldAt: 1700000000000, blocker: 9 },
+		],
+	});
+	assert.equal(disjoint.action, "pass");
+	assert.match(disjoint.audit!, /#169/, "the overlapping hold is still named");
+	assert.ok(!disjoint.audit!.includes("operator instruction"), `a non-overlapping hold's reason must not appear in the audit: ${disjoint.audit}`);
+	assert.ok(!/;\s+—|^devloop stop-gate: held:\s+—/.test(disjoint.audit!), `no empty-named segment in the audit: ${disjoint.audit}`);
 });
 
 test("declared hold: the fingerprint sees the withheld set — a stale pre-hold fingerprint never triggers the K-release while a hold is active", () => {
