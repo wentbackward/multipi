@@ -136,15 +136,26 @@ if [ -z "$train_branches" ] && [ "$gres" = green ] && [ -f "$(dl_train_file)" ];
   train_branches=$(awk '{printf "%s%s", sep, $1; sep=","}' "$(dl_train_file)")
 fi
 if [ -n "$train_branches" ]; then
+  # Post-merge inference: a GREEN gate record with train-green.txt ABSENT means the last
+  # train was FULLY MERGED — merge-train.sh deletes the record only at the end of the
+  # full-merge path (gate-train.sh's start-time deletion is always followed by either a
+  # fresh green record or a red gate-last). Staging it =green would re-announce every
+  # merged branch as "awaiting merge" until the next train.
+  tb_no_record=0
+  if [ "$gres" = green ] && [ ! -f "$(dl_train_file)" ]; then tb_no_record=1; fi
   train_list=""; tb_old_ifs=$IFS; IFS=','
   for tb in $train_branches; do
     IFS=$tb_old_ifs
     [ -n "$tb" ] || continue
     tb_stage=red
     if [ "$gres" = green ]; then
-      tb_stage=green
-      tb_st=$(awk -v b="$tb" '$1 == b {print $4}' "$(dl_train_file)" 2>/dev/null)
-      [ "$tb_st" = merged ] && tb_stage=merged
+      if [ "$tb_no_record" = 1 ]; then
+        tb_stage=merged
+      else
+        tb_stage=green
+        tb_st=$(awk -v b="$tb" '$1 == b {print $4}' "$(dl_train_file)" 2>/dev/null)
+        [ "$tb_st" = merged ] && tb_stage=merged
+      fi
     fi
     train_list="${train_list:+$train_list, }$tb=$tb_stage"
   done
