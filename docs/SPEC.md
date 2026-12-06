@@ -300,7 +300,13 @@ open-ticket lookup (default 1500 ms).
 Guarded roles (the role guard, §4): `implementer`, `code-reviewer`, `verifier`.
 
 **The review loop** is mechanical and bounded: CHANGES REQUIRED → comment the must-fix list
-verbatim → re-dispatch the same implementer → re-review. Must-fix rounds never count toward the
+verbatim → re-dispatch the same implementer → re-review. A re-dispatch onto a ticket whose stored
+review report (`review-<n>`, verdict parsed from its last parsable `VERDICT:` line — `parseReviewVerdict`)
+carries an outstanding verdict (anything but APPROVE, or no parsable verdict) states the mission IN
+the brief: the child implements every finding and cites each with its commit in a `## Findings
+addressed` section — a verify-only fix round is FAILED (ticket #172), and the orchestrator's
+collection check is branch-head-moved-past-the-reviewed-commit + findings-cited, else re-dispatch.
+Must-fix rounds never count toward the
 budget; at/over `review.max_followup_depth` the should-fix tail is ACCEPTED (`scripts/polish-tail.sh`)
 and parks verbatim as a comment on the reviewed ticket — the ticket's own comment thread is the
 record, and no polish-backlog ticket is ever created — while the ticket proceeds as `dl/approved`.

@@ -148,6 +148,12 @@ the implementer. Never skip it; never merge on the implementer's self-review.
 - `VERDICT: CHANGES REQUIRED`: comment the must-fix list verbatim on the issue, re-dispatch the
   implementer for the same ticket (it resumes in the same worktree), then review again. Repeat until
   APPROVE. Cheap should-fix items: fold them into the same round. Expensive ones: follow-up issue.
+  **Collecting a fix round is a check, not a trust (ticket #172):** the re-dispatch brief already
+  states the outstanding verdict as the mission, and the child owes a `## Findings addressed`
+  section citing each finding with its commit — but you verify: the branch head must have moved
+  PAST the commit the review reviewed, AND the report must cite the findings. HEAD unmoved or
+  findings uncited ⇒ the round is FAILED (a verify-only report — the historical failure mode: a
+  stale STATUS: DONE report read as "work complete"): re-dispatch, never advance the label.
 - `VERDICT: APPROVE`: label `dl/approved`. **Rebase-on-approval (ticket #134, before the branch
   enters the gate):** after the fetch, if `git merge-base --is-ancestor origin/main <branch-head>`
   is FALSE the branch sits on a stale base — re-dispatch the OWNING IMPLEMENTER for the same ticket

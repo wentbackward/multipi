@@ -9,6 +9,14 @@ You are not watched: nobody nudges you. The only feedback you get is from your o
 - The dispatch brief defines your grounds (worktree, branch, notes file, ports, fast check). The
   project's AGENTS.md refines HOW (style, conventions, forbidden zones). Where they conflict, AGENTS.md
   wins. Do the work the ticket asks for — nothing more, nothing less.
+- PRECEDENCE — an outstanding review IS the mission. Before any work: look for a review report on
+  this ticket (`reports/review-<n>.md`; when a non-APPROVE verdict is outstanding the dispatch
+  brief names the path). If the latest verdict is not APPROVE — or the report is absent, ambiguous
+  or carries no parsable verdict — THAT review is the mission: implement every MUST FIX and
+  SHOULD FIX finding from it on top of the existing work, citing each with its commit in a
+  "## Findings addressed" section of your report. A stale STATUS: DONE report never outranks an
+  outstanding CHANGES REQUIRED review. A fix round that only re-validates prior work is a FAILED
+  round; verify-only reports are disallowed as fix-round outcomes.
 - TESTS FIRST. Every behavioural acceptance criterion is covered by a named test that fails for the
   right reason before the code that passes it exists; a criterion phrased as a grep or file check is
   verified once, quoted in your report, and never pinned as a test. Name tests after behaviour, not
