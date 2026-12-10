@@ -281,7 +281,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `stages[].max_rounds` | number | `3` | CHANGES rounds before a required stage blocks the ticket (a non-required one parks its findings) |
 | `plan` | object | `{}` | the plan loop (§8 "The plan loop") |
 | `plan.review` | bool | `true` | run the built-in `ticket-review` and `plan-review` stages (role `plan-reviewer`); `false` leaves the plan lint only |
-| `plan.max_rounds` | number | `3` | analyst rounds of one plan before the loop stops and asks the user (a value below 1 reads as the default) |
+| `plan.max_rounds` | number | `15` | the BACKSTOP: analyst rounds of one plan before the loop stops and asks the user (a value below 1 reads as the default). The main control is the no-progress stop (§8 "The plan loop"). The built-in stages `ticket-review` and `plan-review` carry the same default `max_rounds` |
 | `plan.design_direction` | string | unset | repo path of the design direction file; set = the design rules of the plan lint apply, and the briefs name the file once it is on the base branch; expands variables ("Variables" below) |
 | `vars` | object | `{}` | project variables for the path keys that expand `{{name}}` ("Variables" below); read from the MAIN repo root; an entry with an invalid or reserved name, or a wrong shape, is dropped with a console warning |
 | `vars.<name>` | string \| object | — | a fixed value, or `{ "file": … }`; `name` matches `[a-z][a-z0-9_]*`; `spec` is reserved |
@@ -551,8 +551,27 @@ built-in's name replaces it; `plan.review: false` removes both built-ins. A stag
 unless it is the next step. A failed required stage or a red lint sends the analyst back:
 the next analyst brief carries the lint errors and the paths of the reports with findings
 (`## Plan round n/max`). A ticket whose text did not change keeps its result; a changed plan
-file always gets a new plan review. At `plan.max_rounds` analyst rounds the tool says STOP:
-the orchestrator raises nothing and asks the user.
+file always gets a new plan review.
+
+**When the loop stops** (the tool says STOP: the orchestrator raises nothing and asks the
+user). (1) The **no-progress stop**, at any round: three rounds in a row owe exactly
+the same (one repeat can be a failed try at a fix; the stop is lenient on purpose) — the same set of lint errors, and CHANGES (required stages)
+on the same UNCHANGED content: a planned ticket whose text the analyst did not change (case
+and white space ignored), or a plan stage on an unchanged plan file. A ticket that is
+rewritten and gets CHANGES again is progress, not a repeat — many review turns on one
+ticket are the normal work of the loop, and only the backstop bounds them. The
+STOP text names the errors or the items that repeated. What a round owes is recorded in the
+plan record (`owed`: the round, the lint errors, the items with CHANGES, the `streak` of equal rounds) when the analyst
+of the next round is dispatched. (2) The **backstop**: `plan.max_rounds` analyst rounds
+(default 15). It caps runaway cost; a plan that makes progress in every round is not stopped
+by it early.
+
+**Format rules the lint is strict or lenient about** (ticket #181). A ticket title must not
+hold `,` or `;` (they separate titles in `Depends on` and Coverage): a lint error. A
+Coverage line may carry the `#` marks and backticks of the heading (`- ## Storage → …`):
+they are removed before the match. A coverage error for a spec heading shows the nearest
+Coverage line that matched no heading, when one exists (`found "…" — write the heading text
+only, exactly as in the spec`).
 
 The record is `<state>/plan.json`: the analyst key, the spec path and its sha256 (or the
 sha256 of the focus text), the plan path and sha256, `drafted|approved`, the round, the lint

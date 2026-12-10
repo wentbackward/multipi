@@ -381,7 +381,7 @@ export function assembleAnalystBrief(i: AnalystBriefInput): string {
 	const coverage = i.spec
 		? `
 ## Coverage
-- <EVERY \`##\` and \`###\` heading of the spec, verbatim> → <ticket title>[, <ticket title>…]
+- <EVERY \`##\` and \`###\` heading of the spec: the heading text without the \`#\` marks> → <ticket title>[, <ticket title>…]
 - <a heading no ticket covers> → out of scope: <reason>
 (one line per heading; every ticket must appear in at least one line)
 `
@@ -431,7 +431,7 @@ Before planning:
 Write the plan to \`${i.planPath}\` (outside git — never commit it) and repeat the FULL plan text
 at the end of your report. Exact format, tickets in dependency order:
 
-## Ticket: <imperative title, <= 10 words>
+## Ticket: <imperative title, <= 10 words, no \`,\` and no \`;\`>
 Why: <one or two sentences, anchored in the spec/feedback>
 Acceptance criteria:
 - [ ] <falsifiable: a test or a command proves it>
@@ -445,7 +445,8 @@ After the tickets:
 - <spec/feedback item deliberately not ticketed, and why>
 ${coverage}${design}
 A machine lints this plan before anyone reads it: a ticket with no criterion, no Size or no
-Visual line, a duplicate title, a \`Depends on\` that names no EARLIER ticket title (verbatim),
+Visual line, a duplicate title, a title that holds \`,\` or \`;\` (they separate titles in
+\`Depends on\` and Coverage), a \`Depends on\` that names no EARLIER ticket title (verbatim),
 a missing section${i.spec ? ", a spec heading the coverage omits, a ticket no coverage line names" : ""} — each
 sends the plan back to you. Then a reviewer scores every ticket alone, then the whole plan.
 ${i.stamp ? `\nEVERY ticket ends with this exact line, unchanged (the loop reads it; the lint fails a ticket without it):\n${i.stamp}\n` : ""}

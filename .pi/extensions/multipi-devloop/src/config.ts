@@ -404,10 +404,14 @@ export interface PlanConfig {
 	designDirection?: string;
 }
 
+/** The default round backstop of the plan loop and of its two built-in stages (ticket #181):
+ * wide on purpose. It caps runaway cost; the no-progress stop (plan.ts) is the main control. */
+export const PLAN_MAX_ROUNDS = 15;
+
 export function parsePlanBlock(raw: unknown): PlanConfig {
 	const o = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
-	const maxRounds = num(o.max_rounds, 3);
-	return { review: bool(o.review, true), maxRounds: maxRounds >= 1 ? Math.floor(maxRounds) : 3, designDirection: str(o.design_direction) || undefined };
+	const maxRounds = num(o.max_rounds, PLAN_MAX_ROUNDS);
+	return { review: bool(o.review, true), maxRounds: maxRounds >= 1 ? Math.floor(maxRounds) : PLAN_MAX_ROUNDS, designDirection: str(o.design_direction) || undefined };
 }
 
 /** The bundled role that reviews planned tickets and the plan (spec §4.3). */
@@ -415,8 +419,8 @@ export const PLAN_REVIEWER_ROLE = "plan-reviewer";
 
 /** The two built-in plan-loop stages. A project stage of the same name replaces one. */
 export const BUILTIN_PLAN_STAGES: readonly StageSpec[] = [
-	{ name: "ticket-review", role: PLAN_REVIEWER_ROLE, at: "ticket", required: true, rubric: ["grounded", "falsifiable", "self-contained", "vertical-slice", "right-size"], threshold: 0.7, prepareSeconds: 300, prepareHeavy: false, maxRounds: 3 },
-	{ name: "plan-review", role: PLAN_REVIEWER_ROLE, at: "plan", required: true, rubric: ["complete", "consistent", "ordered", "minimal"], threshold: 0.7, prepareSeconds: 300, prepareHeavy: false, maxRounds: 3 },
+	{ name: "ticket-review", role: PLAN_REVIEWER_ROLE, at: "ticket", required: true, rubric: ["grounded", "falsifiable", "self-contained", "vertical-slice", "right-size"], threshold: 0.7, prepareSeconds: 300, prepareHeavy: false, maxRounds: PLAN_MAX_ROUNDS },
+	{ name: "plan-review", role: PLAN_REVIEWER_ROLE, at: "plan", required: true, rubric: ["complete", "consistent", "ordered", "minimal"], threshold: 0.7, prepareSeconds: 300, prepareHeavy: false, maxRounds: PLAN_MAX_ROUNDS },
 ];
 
 /** Every stage the loop runs: the project's, plus the built-in plan stages it does not

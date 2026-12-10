@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { dropPlanRecord, lintPlan, nextPlanStep, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, updatePlanRecord, PLAN_RECORD_FILE, type PlanRecord, type PlanStages } from "../../extension/src/plan.ts";
+import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, planOwes, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, PLAN_RECORD_FILE, type PlanRecord, type PlanStages } from "../../extension/src/plan.ts";
 import { allStages, parsePlanBlock, BUILTIN_PLAN_STAGES } from "../../extension/src/config.ts";
 
 const ticket = (title: string, extra = "", deps = "none", visual = "no") =>
@@ -141,9 +141,55 @@ test("config plan block: defaults, review off, a project stage replaces the buil
 	assert.ok(d.maxRounds >= 1);
 	assert.equal(d.designDirection, undefined);
 	assert.equal(parsePlanBlock({ review: false, max_rounds: 2, design_direction: "docs/design.md" }).designDirection, "docs/design.md");
-	assert.equal(parsePlanBlock({ max_rounds: 0 }).maxRounds, 3, "a malformed budget reads as the default");
+	assert.equal(d.maxRounds, 15, "the default is the wide backstop (#181)");
+	assert.equal(parsePlanBlock({ max_rounds: 0 }).maxRounds, 15, "a malformed budget reads as the default");
+	assert.equal(parsePlanBlock({ max_rounds: 2 }).maxRounds, 2, "an explicit value wins");
+	assert.deepEqual(BUILTIN_PLAN_STAGES.map((s) => s.maxRounds), [15, 15], "the built-in plan stages share the backstop");
 	const names = (plan: ReturnType<typeof parsePlanBlock>, stages: unknown[] = []) => allStages({ plan, stages } as never).map((s) => s.name);
 	assert.deepEqual(names(d), BUILTIN_PLAN_STAGES.map((s) => s.name));
 	assert.deepEqual(names(parsePlanBlock({ review: false })), []);
 	assert.equal(names(d, [{ name: "ticket-review", role: "mine", at: "ticket", required: true }]).filter((n) => n === "ticket-review").length, 1);
+});
+
+// ---- ticket #181: format slips and the no-progress stop -----------------------
+
+test("#181 coverage: a leading # marker (and backticks) is not part of the heading; a near-match line is shown in the error", () => {
+	const plan = (cov: string) => parsePlan(["# Plan", "", ticket("Store notes"), "## Out of scope", "- x", "", "## Coverage", cov, ""].join("\n"));
+	assert.deepEqual(lintPlan(plan("- ## Acceptance Criteria → Store notes"), { specHeadings: ["Acceptance Criteria"] }), []);
+	assert.deepEqual(lintPlan(plan("- `### Acceptance Criteria` → Store notes"), { specHeadings: ["Acceptance Criteria"] }), []);
+	assert.deepEqual(lintPlan(plan("- 3. Acceptance Criteria: → Store notes"), { specHeadings: ["Acceptance Criteria"] }), [
+		'spec heading "Acceptance Criteria": the coverage section does not list it (found "3. Acceptance Criteria:" — write the heading text only, exactly as in the spec)',
+	]);
+	assert.deepEqual(lintPlan(plan("- Something else entirely → Store notes"), { specHeadings: ["Acceptance Criteria"] }), ['spec heading "Acceptance Criteria": the coverage section does not list it']);
+});
+
+test("#181 lint: a ticket title with , or ; fails with the rule's message", () => {
+	for (const title of ["Wire the start, pause and help shell", "Store; list"]) {
+		const errors = lintPlan(parsePlan(["# Plan", "", ticket(title), "## Out of scope", "- x", ""].join("\n")));
+		assert.deepEqual(errors, [`ticket "${title}": a ticket title must not hold \`,\` or \`;\` (they separate titles in Depends on and Coverage)`]);
+	}
+});
+
+test("#181 noProgress: the same lint set or the same CHANGES set three rounds in a row; anything else is progress", () => {
+	const base: PlanRecord = { key: "analyst-x", sourceSha: "s", planPath: "/p", planSha: "p2", state: "drafted", round: 2, lint: ["b", "a"], tickets: {}, plans: {}, at: 0 };
+	const stages: PlanStages = { ticket: [{ name: "ticket-review", required: true }], plan: [{ name: "plan-review", required: true }] };
+	const plan = parsePlan(GOOD);
+	const owes = (r: PlanRecord) => planOwes(r, plan, stages);
+	assert.equal(noProgress(base, owes(base)), null, "no snapshot of the round before");
+	assert.equal(noProgress({ ...base, owed: { round: 1, lint: ["a", "b"], changes: [] } }, owes(base)), null, "one repeat is not a stop");
+	assert.equal(owedStreak({ round: 1, lint: ["a", "b"], changes: [] }, owes(base)), 2, "the same set in another order");
+	assert.deepEqual(noProgress({ ...base, owed: { round: 1, streak: 2, lint: ["a", "b"], changes: [] } }, owes(base))?.lint, ["b", "a"], "three rounds in a row stop");
+	assert.equal(noProgress({ ...base, owed: { round: 1, streak: 2, lint: ["a"], changes: [] } }, owes(base)), null, "one error more starts again");
+	assert.equal(noProgress({ ...base, round: 3, owed: { round: 1, streak: 2, lint: ["a", "b"], changes: [] } }, owes({ ...base, round: 3 })), null, "the snapshot is not of the round before");
+	const mark = (t: string, result: "APPROVE" | "CHANGES") => ({ [ticketKey(t)]: { sha: sha256(plan.tickets.find((x) => x.title === t)!.text), result } });
+	const changes: PlanRecord = { ...base, lint: [], tickets: { "ticket-review": { ...mark("Store notes", "CHANGES"), ...mark("List notes", "APPROVE") } } };
+	const store = plan.tickets.find((x) => x.title === "Store notes")!;
+	assert.deepEqual(owes(changes).changes, [ticketOwedKey(store)]);
+	assert.match(ticketOwedKey(store), /^ticket:store notes:[0-9a-f]{64}$/);
+	assert.equal(ticketOwedKey({ ...store, text: `  ${store.text.toUpperCase()}\n` }), ticketOwedKey(store), "case and white space are not a change");
+	assert.ok(noProgress({ ...changes, owed: { round: 1, streak: 2, lint: [], changes: [ticketOwedKey(store)] } }, owes(changes)), "the same ticket text still has CHANGES");
+	assert.equal(noProgress({ ...changes, owed: { round: 1, streak: 2, lint: [], changes: [ticketOwedKey({ ...store, text: `${store.text} more` })] } }, owes(changes)), null, "the same title with another text is progress");
+	assert.equal(noProgress({ ...changes, owed: { round: 1, streak: 2, lint: [], changes: [ticketOwedKey(store), "ticket:list notes:x"] } }, owes(changes)), null, "one ticket fewer is progress");
+	const green: PlanRecord = { ...base, lint: [] };
+	assert.equal(noProgress({ ...green, owed: { round: 1, streak: 2, lint: [], changes: [] } }, owes(green)), null, "a plan that owes nothing is not stuck");
 });

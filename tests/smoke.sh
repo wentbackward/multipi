@@ -1553,7 +1553,7 @@ echo "$out" | grep -qF "PROBLEM 1 stages entry(ies) are invalid and were dropped
   pass "doctor counts a dropped stage entry (invalid at)" || fail "no PROBLEM for the dropped stage entry"
 echo "$out" | grep -qF "PROBLEM stage audit (review, role verifier, required): the role has contract status" &&
   pass "doctor refuses a stage on a status-contract role" || fail "no PROBLEM for the status-contract stage"
-echo "$out" | grep -qF "plan loop: review on, max_rounds 3, design direction not set" &&
+echo "$out" | grep -qF "plan loop: review on, max_rounds 15, design direction not set" &&
   pass "doctor reports the plan loop settings" || fail "no plan loop line"
 echo "$out" | grep -qF "stage ticket-review (ticket, role plan-reviewer, required)" &&
   pass "doctor checks the built-in ticket-review stage" || fail "no line for the built-in ticket-review stage"

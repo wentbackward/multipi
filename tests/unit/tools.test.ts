@@ -2378,7 +2378,7 @@ test("plan loop: a red lint is plan-invalid — no review runs, and the analyst 
 		const ctx = ctxWithAgents(fx);
 		const report = await runAnalyst(fx, ctx, PLAN_GOOD.replace("- Listing → List notes\n", ""));
 		assert.match(report, /## Plan loop \(decided by the tool\)/);
-		assert.match(report, /Round 1\/3 · 2 ticket\(s\) · lint RED — plan-invalid/);
+		assert.match(report, /Round 1\/15 · 2 ticket\(s\) · lint RED — plan-invalid/);
 		assert.match(report, /spec heading "Listing": the coverage section does not list it/);
 		assert.match(report, /Next: the plan lint is red .* re-dispatch the analyst/);
 		const r = readPlanRecord(ctx.stateDir)!;
@@ -2393,7 +2393,7 @@ test("plan loop: a red lint is plan-invalid — no review runs, and the analyst 
 			const again = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
 			assert.equal(again.isError ?? false, false, textOf(again));
 			const e = await waitTerminal(ctx, "analyst-prd-md");
-			assert.match(e.report ?? "", /Plan round 2\/3/);
+			assert.match(e.report ?? "", /Plan round 2\/15/);
 			assert.match(e.report ?? "", /spec heading "Listing"/);
 		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
 	} finally { fx.cleanup(); }
@@ -2484,14 +2484,14 @@ test("plan loop: findings send the analyst back; only the CHANGED ticket is revi
 		const pr = readFileSync(path.join(ctx.stateDir, "reports", "stage-plan-review.md"), "utf8");
 		assert.match(pr, /VERDICT: CHANGES REQUIRED/);
 		assert.match(pr, /criterion 1: not testable — fix: name the command/);
-		assert.match(textOf(await call(ctx, "devloop_status", {})), /Next: the plan stage plan-review asked for changes — re-dispatch the analyst .*round 2\/3/);
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /Next: the plan stage plan-review asked for changes — re-dispatch the analyst .*round 2\/15/);
 		// round 2: the brief carries the stored findings; the analyst rewrites ticket 1 only
 		process.env.FAKE_PI_ECHO_TASK = "1";
 		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
 		assert.equal(res.isError ?? false, false, textOf(res));
 		const e = await waitTerminal(ctx, "analyst-prd-md");
 		delete process.env.FAKE_PI_ECHO_TASK;
-		assert.match(e.report ?? "", /Plan round 2\/3/);
+		assert.match(e.report ?? "", /Plan round 2\/15/);
 		assert.match(e.report ?? "", /stage-plan-review\.md/, "the brief names the stored findings");
 		const second = PLAN_GOOD.replace("- [ ] it works", "- [ ] `make test` passes");
 		const report = await runAnalyst(fx, ctx, second);
@@ -2504,7 +2504,11 @@ test("plan loop: findings send the analyst back; only the CHANGED ticket is revi
 		await runPlanStage(fx, ctx, "plan-review", SCORE_BAD(PLAN_RUBRIC), ["stage-plan-review"]);
 		await runAnalyst(fx, ctx, second);
 		assert.equal(readPlanRecord(ctx.stateDir)!.round, 3);
-		assert.match(textOf(await call(ctx, "devloop_status", {})), /plan\.max_rounds \(3\) is reached — STOP/);
+		// one repeat is not a stop (#181); a second one is
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /re-dispatch the analyst .*round 4\/15/);
+		await runAnalyst(fx, ctx, second);
+		// the no-progress stop (#181): the plan file did not change, so the plan stage still says CHANGES
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /round 4 made NO PROGRESS — CHANGES on the same unchanged items 3 rounds in a row: the plan stage plan-review \(the plan file did not change\) — STOP/);
 		const d = await evaluateSettle(ctx.cwd);
 		assert.ok(!d || !/A ticket plan is drafted/.test(d.entries[0].content), "a spent budget stops the drive (ask the user)");
 	} finally { fx.cleanup(); }
@@ -2881,10 +2885,87 @@ test("a new plan never starts on an old plan file: round 1 moves it into the arc
 			assert.ok(!/old plan file/.test(textOf(res)), "round 2 archives nothing");
 			assert.ok(existsSync(planPath), "round 2 keeps the plan file in place");
 			await waitTerminal(ctx, "analyst-prd-md");
-			assert.match(readFileSync(echo, "utf8"), /Plan round 2\/3/);
+			assert.match(readFileSync(echo, "utf8"), /Plan round 2\/15/);
 			assert.ok(!/The plan file does not exist yet/.test(readFileSync(echo, "utf8")));
 		} finally {
 			delete process.env.FAKE_PI_ECHO_TASK;
 		}
 	} finally { fx.cleanup(); }
+});
+
+// ---- the no-progress stop and the wide backstop (ticket #181) -----------------
+
+const planWith = (tickets: string, coverage: string) => `# Plan\n\n${tickets}\n## Out of scope\n- sync\n\n## Coverage\n${coverage}\n`;
+
+test("plan loop (#181): three rounds in a row with the same lint errors stop the loop before plan.max_rounds, and the STOP text names the errors", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		const bad = planWith(planTicket("Store notes"), "- Storage → Store notes");
+		let report = await runAnalyst(fx, ctx, bad);
+		assert.match(report, /Round 1\/15 .* lint RED/);
+		assert.match(report, /re-dispatch the analyst .*round 2\/15/);
+		report = await runAnalyst(fx, ctx, `${bad}\nA note that changes nothing.\n`);
+		assert.match(report, /Round 2\/15/);
+		assert.match(report, /re-dispatch the analyst .*round 3\/15/);
+		assert.ok(!/STOP/.test(report), "one repeat is not a stop");
+		report = await runAnalyst(fx, ctx, `${bad}\nA second note that changes nothing.\n`);
+		assert.match(report, /round 3 made NO PROGRESS — the same lint errors 3 rounds in a row: spec heading "Listing": the coverage section does not list it — STOP: raise no ticket/);
+		const d = await evaluateSettle(ctx.cwd);
+		assert.ok(!d || !/A ticket plan is drafted/.test(d.entries[0].content), "a no-progress stop ends the drive (ask the user)");
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop (#181): three rounds that each fix different errors do not stop at round 3; a format slip (## in a Coverage line) costs no round", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		// round 1: a comma in a title; round 2: a heading the coverage omits; round 3: no Size line
+		let report = await runAnalyst(fx, ctx, planWith(`${planTicket("Store, keep notes")}\n${planTicket("List notes")}`, "- Storage → Store, keep notes\n- Listing → List notes"));
+		assert.match(report, /ticket "Store, keep notes": a ticket title must not hold `,` or `;` \(they separate titles in Depends on and Coverage\)/);
+		report = await runAnalyst(fx, ctx, planWith(`${planTicket("Store notes")}\n${planTicket("List notes")}`, "- Storage → Store notes\n- Listings → List notes"));
+		assert.match(report, /spec heading "Listing": the coverage section does not list it \(found "Listings" — write the heading text only, exactly as in the spec\)/);
+		report = await runAnalyst(fx, ctx, planWith(`${planTicket("Store notes")}\n${planTicket("List notes").replace("Size: S\n", "")}`, "- Storage → Store notes\n- Listing → List notes"));
+		assert.match(report, /Round 3\/15 .* lint RED/);
+		assert.match(report, /re-dispatch the analyst .*round 4\/15/);
+		assert.ok(!/STOP/.test(report), "three rounds of real progress are not a stop");
+		// round 4: the analyst copies the `##` marks into the Coverage lines — the lint accepts them
+		report = await runAnalyst(fx, ctx, planWith(`${planTicket("Store notes")}\n${planTicket("List notes")}`, "- ## Storage → Store notes\n- `## Listing` → List notes"));
+		assert.match(report, /Round 4\/15 · 2 ticket\(s\) · lint GREEN/);
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop (#181): rewritten tickets that get CHANGES again go on; tickets the analyst did not change stop the loop; an explicit plan.max_rounds still wins", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_GOOD);
+		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /re-dispatch the analyst .*round 2\/15/);
+		// round 2: both tickets are rewritten, and both get CHANGES again — iteration, not a loop
+		const round2 = PLAN_GOOD.replaceAll("- [ ] it works", "- [ ] it works well");
+		await runAnalyst(fx, ctx, round2);
+		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		let status = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(status, /re-dispatch the analyst .*round 3\/15/);
+		assert.ok(!/STOP/.test(status), "the same titles with new text are progress");
+		// rounds 3 and 4: the analyst returns the same ticket text (white space only)
+		const bad = ["stage-ticket-review-t1", "stage-ticket-review-t2"];
+		await runAnalyst(fx, ctx, round2.replaceAll("- [ ] it works well", "- [ ]  it works well"));
+		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), bad);
+		status = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(status, /re-dispatch the analyst .*round 4\/15/);
+		assert.ok(!/STOP/.test(status), "one repeat is not a stop");
+		await runAnalyst(fx, ctx, round2.replaceAll("- [ ] it works well", "- [ ]   it works well"));
+		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), bad);
+		status = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(status, /round 4 made NO PROGRESS — CHANGES on the same unchanged items 3 rounds in a row: ticket "Store notes" \(its text did not change\); ticket "List notes" \(its text did not change\) — STOP/);
+	} finally { fx.cleanup(); }
+	const capped = planFixture({ plan: { max_rounds: 2 } });
+	try {
+		const ctx = ctxWithAgents(capped);
+		await runAnalyst(capped, ctx, planWith(planTicket("Store notes"), "- Storage → Store notes"));
+		const report = await runAnalyst(capped, ctx, planWith(planTicket("Store notes").replace("Size: S\n", ""), "- Storage → Store notes\n- Listing → Store notes"));
+		assert.match(report, /plan\.max_rounds \(2\) is reached — STOP/);
+	} finally { capped.cleanup(); }
 });

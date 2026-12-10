@@ -57,7 +57,8 @@ Follow it, nothing else:
 - `devloop_dispatch {stage: "ticket-review"}` → one reviewer per planned ticket, in the
   background. Poll `devloop_status` until all have reported.
 - `devloop_dispatch {stage: "plan-review"}` → one reviewer for the whole plan.
-- `plan.max_rounds … STOP` → raise nothing. Tell the user what the plan still owes and wait.
+- `… STOP` (a round made NO PROGRESS, or `plan.max_rounds` is reached) → raise nothing. Tell
+  the user what the plan still owes and wait.
 - APPROVED → raise the tickets (below).
 
 While the plan is drafted, the tool refuses every implementer dispatch (`plan-pending`).

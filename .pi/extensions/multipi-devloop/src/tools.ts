@@ -8,7 +8,7 @@ import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@
 import { allStages, loadConfig, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type StageSpec } from "./config.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
-import { dropPlanRecord, lintPlan, nextPlanStep, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
+import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
 import { readState, updateState, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
 import {
@@ -935,6 +935,18 @@ function planNext(ctx: ToolContext, rec: PlanRecord, plan: Plan): { step: PlanSt
 	const max = ctx.cfg.plan.maxRounds;
 	if (step.kind === "approved") return { step, stop: false, text: "the plan is APPROVED — raise its tickets (gh issue create, the ticket text verbatim, in plan order)." };
 	if (step.kind === "analyst") {
+		// The no-progress stop (ticket #181), at any round: three rounds in a row owe the same.
+		const stuck = noProgress(rec, planOwes(rec, plan, planStagesOf(ctx)));
+		if (stuck) {
+			// Named in plan order: the lint errors, the tickets, then the plan stages.
+			const items = [
+				...stuck.lint,
+				...plan.tickets.filter((t) => stuck.changes.includes(ticketOwedKey(t))).map((t) => `ticket "${t.title}" (its text did not change)`),
+				...stuck.changes.filter((c) => c.startsWith("plan:")).map((c) => `the plan stage ${c.split(":")[1]} (the plan file did not change)`),
+			];
+			const shown = items.slice(0, 8).join("; ") + (items.length > 8 ? `; and ${items.length - 8} more` : "");
+			return { step, stop: true, text: `${step.reason}, and round ${rec.round} made NO PROGRESS — ${stuck.lint.length > 0 ? "the same lint errors" : "CHANGES on the same unchanged items"} ${stuck.streak} rounds in a row: ${shown} — STOP: raise no ticket, tell the user what the plan still owes, and wait for a decision (the BLOCKED analyst path).` };
+		}
 		if (rec.round >= max) {
 			return { step, stop: true, text: `${step.reason}, and plan.max_rounds (${max}) is reached — STOP: raise no ticket, tell the user what the plan still owes, and wait for a decision (the BLOCKED analyst path).` };
 		}
@@ -1031,6 +1043,7 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 				tickets: same ? prev.tickets : {},
 				plans: same ? prev.plans : {},
 				...(Object.keys(values).length > 0 ? { vars: values } : {}),
+				...(same && prev.owed ? { owed: prev.owed } : {}),
 				at: Date.now(),
 			};
 		});
@@ -1314,6 +1327,13 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		const round = sameSource
 			? { round: prevPlan.round + 1, maxRounds: ctx.cfg.plan.maxRounds, lint: prevPlan.lint, reports: outstandingPlanFindings(prevPlan, planOf(prevPlan)) }
 			: undefined;
+		// The no-progress stop (ticket #181): record what the plan owes NOW, before the analyst
+		// rewrites the plan file; the next round is compared with it.
+		if (sameSource) {
+			const now = planOwes(prevPlan, planOf(prevPlan), planStagesOf(ctx));
+			const owed = { ...now, streak: owedStreak(prevPlan.owed, now) };
+			updatePlanRecord(ctx.stateDir, (rec) => (rec && rec.key === key ? { ...rec, owed } : rec));
+		}
 		// Variables (config-variables spec §4.1): resolved ONCE, now, and put in the brief as
 		// the stamp line every ticket of the plan carries.
 		const resolved = varsInUse(ctx) ? resolveVars(ctx.cfg, { spec: params.spec ? specVar(params.spec) : focusSpecVar(ctx, params.focus) }) : { values: {}, warnings: [] };

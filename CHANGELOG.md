@@ -144,3 +144,15 @@ round 1 moves an existing plan file to `<state>/archive/<UTC time>/notes/`.
 
 `scripts/paths.sh reports-dir` is new. A config with no placeholder in `notes_dir` and no
 `reports_dir` behaves as before.
+
+### The plan loop stops on no progress, not on a tight round count (#181)
+
+- Default `plan.max_rounds` is now `15` (was `3`). It is a backstop. An explicit value still wins.
+- New stop: three plan rounds in a row that owe the same lint errors, or CHANGES on tickets
+  whose text the analyst did not change, stop the loop at any round. The STOP text
+  names what repeated. A ticket that is rewritten and gets CHANGES again is not a repeat:
+  many review turns on one ticket are normal.
+- The plan lint accepts `- ## Heading → …` in Coverage, fails a ticket title that holds `,` or
+  `;`, and shows the nearest Coverage line in a "does not list it" error.
+
+**If your project runs this loop:** to keep the old cap, set `"plan": {"max_rounds": 3}`.

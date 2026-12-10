@@ -96,7 +96,10 @@ export function parsePlan(text: string): Plan {
 				if (!m) continue;
 				const target = m[2].trim();
 				const oos = /^out of scope\b/i.test(target);
-				plan.coverage.push({ heading: m[1].trim().replace(/^`|`$/g, ""), tickets: oos ? [] : target.split(/\s*[;,]\s*/).map((t) => t.trim()).filter(Boolean), outOfScope: oos });
+				// The heading text only: backticks and a leading `#` marker are not part of it
+				// (the analyst may copy `## Heading` verbatim from the spec — ticket #181).
+				const heading = m[1].trim().replace(/^`|`$/g, "").replace(/^#{1,6}\s*/, "").replace(/^`|`$/g, "").trim();
+				plan.coverage.push({ heading, tickets: oos ? [] : target.split(/\s*[;,]\s*/).map((t) => t.trim()).filter(Boolean), outOfScope: oos });
 			}
 		} else if (/^design direction\b/i.test(s.head)) {
 			plan.designDirection = s.body.join("\n").trim();
@@ -117,6 +120,38 @@ export interface LintOptions {
 	unresolved?: string[];
 }
 
+/** Letters and digits only, lower case: what two headings share when only marks differ. */
+const bare = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+function editDistance(a: string, b: string): number {
+	let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+	for (let i = 1; i <= a.length; i++) {
+		const next = [i];
+		for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+		row = next;
+	}
+	return row[b.length];
+}
+
+/**
+ * The coverage heading nearest to a spec heading, among the lines that match NO spec
+ * heading (ticket #181): the same letters and digits, one text inside the other, or a small
+ * edit distance. Undefined when no line is near.
+ */
+function nearCoverage(heading: string, unmatched: readonly string[]): string | undefined {
+	const want = bare(heading);
+	if (!want) return undefined;
+	let best: { text: string; score: number } | undefined;
+	for (const c of unmatched) {
+		const got = bare(c);
+		if (!got) continue;
+		const score = got === want ? 0 : got.includes(want) || want.includes(got) ? 1 : 2 + editDistance(got, want);
+		if (score > 2 + Math.max(2, Math.floor(want.length * 0.3))) continue;
+		if (!best || score < best.score) best = { text: c, score };
+	}
+	return best?.text;
+}
+
 /** True when `title` names the design foundation ticket. */
 export const isFoundation = (title: string): boolean => /^design foundation\b/i.test(title.trim());
 
@@ -135,6 +170,7 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 	for (const t of plan.tickets) {
 		const where = `ticket "${t.title}"`;
 		if (!t.title) errors.push("a ticket has an empty title");
+		if (/[,;]/.test(t.title)) errors.push(`${where}: a ticket title must not hold \`,\` or \`;\` (they separate titles in Depends on and Coverage)`);
 		if (t.criteria.length === 0) errors.push(`${where}: no acceptance criterion (\`- [ ]\` line)`);
 		if (!t.size) errors.push(`${where}: no \`Size:\` line`);
 		if (t.visual === null) errors.push(`${where}: no \`Visual: yes|no\` line`);
@@ -158,8 +194,12 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 		else {
 			const titles = new Set(plan.tickets.map((t) => norm(t.title)));
 			const covered = new Set(plan.coverage.map((c) => norm(c.heading)));
+			const wanted = new Set(o.specHeadings.map(norm));
+			const unmatched = plan.coverage.map((c) => c.heading).filter((c) => !wanted.has(norm(c)));
 			for (const h of o.specHeadings) {
-				if (!covered.has(norm(h))) errors.push(`spec heading "${h}": the coverage section does not list it`);
+				if (covered.has(norm(h))) continue;
+				const near = nearCoverage(h, unmatched);
+				errors.push(`spec heading "${h}": the coverage section does not list it${near ? ` (found "${near}" — write the heading text only, exactly as in the spec)` : ""}`);
 			}
 			const named = new Set<string>();
 			for (const c of plan.coverage) {
@@ -235,7 +275,24 @@ export interface PlanRecord {
 	plans: Record<string, ReviewMark>;
 	/** The variable values resolved when the analyst was dispatched (the plan's stamp). */
 	vars?: Record<string, string>;
+	/** What the plan owed when the analyst of the NEXT round was dispatched (ticket #181):
+	 * the no-progress stop compares the current round with it. */
+	owed?: PlanOwed;
 	at: number;
+}
+
+/** What sends the analyst back: the lint errors, and the reviews with CHANGES. */
+export interface PlanOwed {
+	/** The round this was taken at. */
+	round: number;
+	/** How many rounds in a row, this one included, owed exactly this (absent = 1). */
+	streak?: number;
+	lint: string[];
+	/** `ticket:<normalised title>:<sha of the normalised ticket text>` for a planned ticket
+	 * with CHANGES on its current text; `plan:<stage>:<plan sha>` for a plan stage with
+	 * CHANGES on the current plan file. The content is in the key: a rewritten ticket is a
+	 * different item, so many review turns on one ticket are never a repeat. */
+	changes: string[];
 }
 
 export const PLAN_RECORD_FILE = "plan.json";
@@ -305,6 +362,52 @@ export function nextPlanStep(rec: PlanRecord, plan: Plan, stages: PlanStages): P
 		if (!current) return { kind: "plan-stage", stage: st.name };
 	}
 	return { kind: "approved" };
+}
+
+/** The no-progress key of a planned ticket: its title AND its text (case and white space ignored). */
+export const ticketOwedKey = (t: PlanTicket): string => `ticket:${ticketKey(t.title)}:${sha256(norm(t.text))}`;
+
+/** What the CURRENT plan of a record owes (required stages only), as a comparable snapshot. */
+export function planOwes(rec: PlanRecord, plan: Plan, stages: PlanStages): PlanOwed {
+	const changes = new Set<string>();
+	for (const st of stages.ticket.filter((s) => s.required)) {
+		const marks = rec.tickets[st.name] ?? {};
+		for (const t of plan.tickets) {
+			const m = marks[ticketKey(t.title)];
+			if (m && m.sha === sha256(t.text) && m.result === "CHANGES") changes.add(ticketOwedKey(t));
+		}
+	}
+	for (const st of stages.plan.filter((s) => s.required)) {
+		const m = rec.plans[st.name];
+		if (m && m.sha === rec.planSha && m.result === "CHANGES") changes.add(`plan:${st.name}:${rec.planSha}`);
+	}
+	return { round: rec.round, lint: [...rec.lint], changes: [...changes].sort() };
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
+
+/**
+ * The no-progress stop (ticket #181): NO_PROGRESS_ROUNDS rounds in a row owe exactly the
+ * same — the same set of lint errors, and CHANGES on the same UNCHANGED content
+ * (a ticket whose text the analyst did not change; a plan stage on an unchanged plan file).
+ * A ticket that is rewritten and reviewed again is progress, however many turns it takes:
+ * review turns are the purpose of the loop. Returns what repeated, or null. It applies at
+ * any round; `plan.max_rounds` is only the backstop.
+ */
+export function noProgress(rec: PlanRecord, now: PlanOwed): PlanOwed | null {
+	const streak = owedStreak(rec.owed, now);
+	return streak >= NO_PROGRESS_ROUNDS ? { ...now, streak } : null;
+}
+
+/** Rounds in a row that must owe the same before the loop stops. Lenient on purpose: one
+ * repeat can be a failed try at a fix; a stuck model repeats again. */
+export const NO_PROGRESS_ROUNDS = 3;
+
+/** The streak of `now` given the snapshot of the round before it (1 = no repeat). */
+export function owedStreak(before: PlanOwed | undefined, now: PlanOwed): number {
+	if (!before || before.round !== now.round - 1) return 1;
+	if (now.lint.length + now.changes.length === 0) return 1;
+	return sameSet(before.lint, now.lint) && sameSet(before.changes, now.changes) ? (before.streak ?? 1) + 1 : 1;
 }
 
 /** The stored reports with outstanding findings for the CURRENT plan (the analyst's next mission). */
