@@ -114,6 +114,21 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"roles",
 	"roles.<name>.model",
 	"roles.<name>.thinking",
+	"stages",
+	"stages[].name",
+	"stages[].role",
+	"stages[].at",
+	"stages[].required",
+	"stages[].paths",
+	"stages[].labels",
+	"stages[].rubric",
+	"stages[].threshold",
+	"stages[].needs_image",
+	"stages[].prepare",
+	"stages[].prepare_seconds",
+	"stages[].prepare_heavy",
+	"stages[].trusted_paths",
+	"stages[].max_rounds",
 ] as const;
 
 /** Permission-policy posture (permission-policy spec §3): what an UNMATCHED call does. */
@@ -187,6 +202,8 @@ export interface DevloopConfig {
 	deploy?: string;
 	/** Per-role model / thinking overrides (`roles.<name>.*`); `{}` when the block is absent. */
 	roles: Record<string, RoleOverride>;
+	/** Configured stages (`stages[]`), valid entries only; `[]` when the key is absent. */
+	stages: StageSpec[];
 }
 
 export interface Paths {
@@ -280,6 +297,84 @@ export function parseRolesBlock(raw: unknown): Record<string, RoleOverride> {
 	return out;
 }
 
+/** Where a stage runs in the pipeline (spec 2026-12-09 §2.1). */
+export type StageAt = "ticket" | "plan" | "review";
+
+/** One configured stage: a role placed at a fixed point of the pipeline (spec §2). */
+export interface StageSpec {
+	name: string;
+	role: string;
+	at: StageAt;
+	/** A required stage blocks (the gate, for `review`). Default true. */
+	required: boolean;
+	/** `review`: globs — the stage applies only when the branch changes a match. */
+	paths?: string[];
+	/** `review`: the stage applies only to a ticket carrying one of these labels. */
+	labels?: string[];
+	/** The items a `score` role must score. */
+	rubric?: string[];
+	/** The pass mark of each rubric item, 0..1. Default 0.7. */
+	threshold: number;
+	/** Rubric items only an image can prove — not counted in text mode. */
+	needsImage?: string[];
+	/** `review`: shell command the TOOL runs before the child. */
+	prepare?: string;
+	prepareSeconds: number;
+	prepareHeavy: boolean;
+	/** `review`: globs of files `prepare` takes from the base, never from the branch. */
+	trustedPaths?: string[];
+	/** CHANGES rounds before the stage gives up. Default 3. */
+	maxRounds: number;
+}
+
+const strList = (v: unknown): string[] | undefined => {
+	if (!Array.isArray(v)) return undefined;
+	const xs = v.filter((x): x is string => typeof x === "string" && x !== "");
+	return xs.length > 0 ? xs : undefined;
+};
+
+/**
+ * Parse the `stages` array. An entry that is not an object, has no valid `name`
+ * (`[a-z0-9-]+`), no `role`, an invalid `at`, or repeats an earlier name is DROPPED with a
+ * warning (a half-understood stage must never run, and never silently). Other values coerce
+ * to their defaults (config-layer discipline).
+ */
+export function parseStagesBlock(raw: unknown, warn: (w: string) => void = () => {}): StageSpec[] {
+	if (!Array.isArray(raw)) return [];
+	const out: StageSpec[] = [];
+	raw.forEach((e, i) => {
+		const where = `stages[${i}]`;
+		if (typeof e !== "object" || e === null || Array.isArray(e)) return warn(`${where}: not an object — dropped`);
+		const o = e as Record<string, unknown>;
+		const name = str(o.name);
+		if (!/^[a-z0-9-]+$/.test(name)) return warn(`${where}: name ${JSON.stringify(o.name)} is not [a-z0-9-]+ — dropped`);
+		if (out.some((s) => s.name === name)) return warn(`${where}: duplicate stage name "${name}" — dropped`);
+		const role = str(o.role);
+		if (!role) return warn(`${where} (${name}): no role — dropped`);
+		if (o.at !== "ticket" && o.at !== "plan" && o.at !== "review") return warn(`${where} (${name}): at ${JSON.stringify(o.at)} is not "ticket", "plan" or "review" — dropped`);
+		const threshold = num(o.threshold, 0.7);
+		const prepareSeconds = num(o.prepare_seconds, 300);
+		const maxRounds = num(o.max_rounds, 3);
+		out.push({
+			name,
+			role,
+			at: o.at,
+			required: bool(o.required, true),
+			paths: strList(o.paths),
+			labels: strList(o.labels),
+			rubric: strList(o.rubric),
+			threshold: threshold >= 0 && threshold <= 1 ? threshold : 0.7,
+			needsImage: strList(o.needs_image),
+			prepare: str(o.prepare) || undefined,
+			prepareSeconds: prepareSeconds > 0 ? prepareSeconds : 300,
+			prepareHeavy: bool(o.prepare_heavy, false),
+			trustedPaths: strList(o.trusted_paths),
+			maxRounds: maxRounds >= 1 ? Math.floor(maxRounds) : 3,
+		});
+	});
+	return out;
+}
+
 /** Locate and parse .devloop.json for the repo containing cwd. Null when not in a repo, no config, or invalid JSON. */
 export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): DevloopConfig | null {
 	const root = mainRoot(cwd);
@@ -363,6 +458,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		review: { maxFollowupDepth: rb.maxFollowupDepth },
 		deploy: str(raw.deploy) || undefined,
 		roles: parseRolesBlock(raw.roles),
+		stages: parseStagesBlock(raw.stages, (w) => console.warn(`devloop config: ${w}`)),
 	};
 }
 

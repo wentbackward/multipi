@@ -60,3 +60,25 @@ With none, it runs on its usual model in **text mode**, and the receipt and the 
 so. `scripts/doctor.sh` lists the roles and fails on a `roles.<name>` that names no role.
 
 Action for installs: re-run `scripts/install.sh <repo>`. No config change is needed.
+
+### Review stages: extra judges per ticket, enforced at the gate (project roles and stages spec, M2)
+
+A project can place a role after the code review with a `stages` entry
+(`{"name", "role", "at": "review", …}`) — for example a design review of screenshots. Run it
+with `devloop_dispatch {stage: "<name>", ticket: <n>}`.
+
+- A stage approval is bound to the **content** it judged (the files the branch changes,
+  optionally limited by `paths`), not to a commit. A rebase that does not touch those files
+  keeps the approval; a new change to them needs a new run.
+- `devloop_gate` **refuses** a train with `stage-pending` while a required stage is not
+  satisfied. The stop gate and `devloop_status` name the stage and the next call.
+- `prepare` runs a shell command before the judge (capture screenshots, run machine checks).
+  Scripts it calls should be listed in `trusted_paths` and called through
+  `$MULTIPI_STAGE_TRUSTED`: that copy comes from the base branch, so the branch under review
+  cannot change what the judge sees.
+- A `score` role reports numbers for the stage's `rubric`; the tool decides with `threshold`.
+- After `max_rounds` rounds of changes a required stage sets `dl/blocked`; a non-required
+  stage leaves its findings as a comment.
+
+New seams for `prepare`: `MULTIPI_STAGE_NAME`, `MULTIPI_STAGE_TICKET`, `MULTIPI_STAGE_BASE`,
+`MULTIPI_STAGE_OUT`, `MULTIPI_STAGE_TRUSTED`. With no `stages` key nothing changes.

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { loadConfig, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths } from "./config.ts";
+import { loadConfig, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type StageSpec } from "./config.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
 import { readState, updateState, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
 import {
@@ -26,7 +26,9 @@ import {
 import * as childreg from "./childreg.ts";
 import { spawnPi, parentModelArg, type ChildResult } from "./child.ts";
 import { contractOfName, discoverRoles, findRole, isPinnedRole, type BaseRoleSource, type RoleContract, type RoleDef } from "./roles.ts";
-import { parseScore } from "./score.ts";
+import { decideScore, parseScore } from "./score.ts";
+import { baseRef, branchRef, labelsApply, putStageRecord, readStageRecords, stageEntryKey, stageFingerprint, stageKey, stageSatisfied, stageState, stagesAt, type Fingerprint, type StageRecord, type StageState } from "./stages.ts";
+import { freshDir, listFiles, materializeTrusted, runPrepare } from "./stageprep.ts";
 import { resolveRoleModel, selectRoleModel, TEXT_MODE_MARK, type RegistryModel } from "./modelselect.ts";
 import { listOpenIssues, listClosedIssueNumbers, setLifecycleLabel, latestComment, issueComments, addComment, type Issue } from "./issues.ts";
 import { countShouldFixRounds, acceptTailDue } from "./polish.ts";
@@ -45,6 +47,8 @@ import {
 	resetDriveState,
 	readLoopHolds,
 	readGatePipeline,
+	ticketFromBranch,
+	type StageWork,
 } from "./stopgate.ts";
 import { runGateTrain, type GateOutcome } from "./gate.ts";
 import { runMergeTrain, type MergeOutcome } from "./merge.ts";
@@ -154,6 +158,32 @@ function storedOutstandingReview(ctx: ToolContext, ticket: number): OutstandingR
 	const verdict = parseReviewVerdict(report);
 	if (verdict === "APPROVE") return undefined;
 	return { verdict, path: p };
+}
+
+/**
+ * The outstanding mission of a re-dispatched implementer: the stored code review when its
+ * verdict is outstanding (#172); else the review stages whose record says CHANGES (spec
+ * 2026-12-09 §2.1) — an outstanding stage result is treated exactly like an outstanding
+ * review verdict. A parked (non-required, budget-exhausted) stage is not a mission.
+ */
+/** True when the stored code review of the ticket ends in APPROVE. */
+function storedReviewApproved(ctx: ToolContext, ticket: number): boolean {
+	try {
+		return parseReviewVerdict(readFileSync(reportFilePath(ctx, `review-${ticket}`), "utf8")) === "APPROVE";
+	} catch {
+		return false;
+	}
+}
+
+function storedOutstandingMission(ctx: ToolContext, ticket: number): OutstandingReview | undefined {
+	const review = storedOutstandingReview(ctx, ticket);
+	if (review) return review;
+	const names = new Set(stagesAt(ctx.cfg.stages, "review").map((s) => s.name));
+	const open = Object.values(readStageRecords(ctx.stateDir))
+		.filter((r) => r.ticket === ticket && r.result === "CHANGES" && !r.parked && names.has(r.stage) && r.report)
+		.sort((a, b) => a.stage.localeCompare(b.stage));
+	if (open.length === 0) return undefined;
+	return { verdict: "CHANGES REQUIRED", path: open[0].report!, also: open.slice(1).map((r) => r.report!), stages: open.map((r) => r.stage) };
 }
 
 export function noteFilePath(ctx: ToolContext, branch: string): string {
@@ -429,13 +459,296 @@ export function classifyReport(role: string, report: string, contract: RoleContr
 }
 
 interface DispatchParams {
-	role: string;
+	role?: string;
+	stage?: string;
 	ticket?: number;
 	branch?: string;
 	worktree?: string;
 	task?: string;
 	spec?: string;
 	focus?: string;
+}
+
+// ---- review stages (spec 2026-12-09 §2, §3) --------------------------------
+
+/** One review stage as seen for one branch: its state and the facts behind it. */
+interface StageView {
+	stage: StageSpec;
+	state: StageState;
+	record?: StageRecord;
+}
+
+/**
+ * The state of every configured `review` stage for one branch. `ticketLabels` null = the
+ * labels are unknown (the tracker was not asked or did not answer): a `labels` filter then
+ * APPLIES (fail closed). A branch whose ref does not resolve reads `pending` (fail closed).
+ */
+function reviewStageViews(ctx: ToolContext, branch: string, ticket: number | null, ticketLabels: readonly string[] | null, state: DispatchState, records: Record<string, StageRecord>): StageView[] {
+	const stages = stagesAt(ctx.cfg.stages, "review");
+	if (stages.length === 0) return [];
+	const ref = branchRef(ctx.cfg.root, ctx.cfg.remote, branch);
+	const base = baseRef(ctx.cfg.root, ctx.cfg.remote, ctx.cfg.baseBranch);
+	return stages.map((stage) => {
+		const record = ticket !== null ? records[stageKey(stage.name, ticket)] : undefined;
+		const running = ticket !== null && state[stageEntryKey(stage.name, ticket)]?.status === "running";
+		let fp: Fingerprint | null = null;
+		if (ref) {
+			try {
+				fp = stageFingerprint(ctx.cfg.root, base, ref, stage.paths);
+			} catch {
+				fp = null;
+			}
+		}
+		if (!fp) return { stage, state: running ? "running" : "pending", record };
+		const applies = ticketLabels === null ? true : labelsApply(stage, ticketLabels);
+		return { stage, state: stageState({ applies, fingerprint: fp.fingerprint, record, running }), record };
+	});
+}
+
+/** The ticket a branch belongs to: its dispatch entry, else the `feat/<n>-…` convention. */
+function ticketOfBranch(state: DispatchState, branch: string): number | null {
+	const hit = Object.entries(state).find(([k, e]) => /^\d+$/.test(k) && e.branch === branch);
+	return hit ? Number(hit[0]) : ticketFromBranch(branch);
+}
+
+/**
+ * The gate's hard enforcement (spec §3.2 rule 1): the branches of a train that hold an
+ * unsatisfied REQUIRED review stage, as `branch: stage (state), …` lines. Empty = the gate
+ * may run. No stage configured = no work at all (no git, no tracker).
+ */
+export function pendingStageLines(ctx: ToolContext, branches: readonly string[]): string[] {
+	const required = stagesAt(ctx.cfg.stages, "review").filter((s) => s.required);
+	if (required.length === 0) return [];
+	const state = readState(ctx.stateDir);
+	const records = readStageRecords(ctx.stateDir);
+	let issues: Issue[] | null = null;
+	if (required.some((s) => s.labels)) {
+		try {
+			issues = listOpenIssues(ctx.repoSlug);
+		} catch {
+			issues = null; // labels unknown: a labels filter applies (fail closed)
+		}
+	}
+	const lines: string[] = [];
+	for (const branch of branches) {
+		const ticket = ticketOfBranch(state, branch);
+		const labels = issues && ticket !== null ? (issues.find((i) => i.number === ticket)?.labels ?? null) : null;
+		const open = reviewStageViews(ctx, branch, ticket, labels, state, records).filter((v) => v.stage.required && !stageSatisfied(v.state));
+		if (open.length > 0) lines.push(`${branch}: ${open.map((v) => `${v.stage.name} (${v.state})`).join(", ")}`);
+	}
+	return lines;
+}
+
+/** How a stage state reads in the status (`changes (round n/max)`). */
+function stageStateText(v: StageView): string {
+	const mode = v.record?.textMode && (v.state === "approve" || v.state === "changes") ? ` · ${TEXT_MODE_MARK}` : "";
+	if (v.state === "changes") return `changes (round ${v.record?.round ?? 1}/${v.stage.maxRounds})${mode}`;
+	return `${v.state}${mode}`;
+}
+
+/** A finished run that never had a child: a failed (or aborted) `prepare`. */
+function syntheticResult(finalText: string, aborted: boolean): ChildResult {
+	return { exitCode: 0, finalText, stderr: "", aborted, toolCalls: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: 0 } };
+}
+
+/** The report of a failed prepare, in the role's own terminal contract (a failed round). */
+function prepareFailureReport(contract: RoleContract, stage: StageSpec, timedOut: boolean, tail: string): string {
+	const what = timedOut ? `timed out after ${stage.prepareSeconds} s` : "failed";
+	const body = `The stage could not prepare its inputs: \`prepare\` ${what}. No judge ran.\n\n## MUST FIX\n- The stage's prepare command must succeed on this branch. Log tail:\n\n${tail || "(no output)"}\n`;
+	if (contract === "score") {
+		return `${body}\n${JSON.stringify({ scores: {}, findings: [{ where: "stage prepare", problem: `the stage could not prepare its inputs (prepare ${what})`, fix: "make the prepare command succeed on this branch; the log tail is above" }] })}`;
+	}
+	return `${body}\nVERDICT: CHANGES REQUIRED`;
+}
+
+/**
+ * Dispatch one REVIEW stage for a ticket (spec §2.2): decide applicability from the
+ * content fingerprint, then — in the background, behind the fire-and-poll receipt — run
+ * `prepare` and the role child. A stage child takes no implementer slot.
+ */
+async function dispatchStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole, params: DispatchParams, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined): Promise<AgentToolResult<DispatchDetails | undefined>> {
+	const err = (m: string): AgentToolResult<DispatchDetails | undefined> => ({ ...text(m), isError: true });
+	if (stage.at !== "review") return err(`stage '${stage.name}' runs at "${stage.at}": only a "review" stage is dispatched per ticket`);
+	if (role.contract === "status") return err(`stage '${stage.name}': the role '${role.name}' has contract "status"; a review stage needs "verdict" or "score"`);
+	if (role.contract === "score" && !stage.rubric) return err(`stage '${stage.name}': the role '${role.name}' has contract "score" but the stage has no rubric`);
+	const ticket = params.ticket;
+	if (ticket === undefined) return err(`stage '${stage.name}' requires \`ticket\``);
+	const state = reconcileState(ctx.stateDir).state;
+	const key = stageEntryKey(stage.name, ticket);
+	if (state[key]?.status === "running") return err(`stage '${stage.name}' for #${ticket} is already running. In-flight: ${inFlightList(state)}`);
+	const ticketEntry = state[String(ticket)];
+	const branch = params.branch ?? ticketEntry?.branch;
+	if (!branch) return err(`no known branch for ticket #${ticket}; pass \`branch\``);
+	const worktree = ticketEntry?.worktree ?? worktreePath(ctx.cfg.root, ticket, ctx.paths.worktreeDir);
+	const cwd = role.cwd === "worktree" ? worktree : ctx.cfg.root;
+	if (!existsSync(cwd)) return err(`ticket #${ticket} has no worktree at ${cwd}; dispatch the implementer first`);
+	const ref = branchRef(ctx.cfg.root, ctx.cfg.remote, branch);
+	if (!ref) return err(`branch ${branch} does not exist (locally or on ${ctx.cfg.remote})`);
+	const base = baseRef(ctx.cfg.root, ctx.cfg.remote, ctx.cfg.baseBranch);
+	let fp: Fingerprint;
+	try {
+		fp = stageFingerprint(ctx.cfg.root, base, ref, stage.paths);
+	} catch (e) {
+		return err(`stage '${stage.name}': cannot compare ${branch} with ${base}: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
+	}
+	const issue = await findOpenTicket(ctx.repoSlug, ticket);
+	if (!issue) return err(`ticket #${ticket} not found among open issues (already merged/closed?)`);
+	const prev = readStageRecords(ctx.stateDir)[stageKey(stage.name, ticket)];
+	const applies = labelsApply(stage, issue.labels);
+	if (!applies || fp.fingerprint === "") {
+		putStageRecord(ctx.stateDir, { stage: stage.name, ticket, branch, result: "skipped", round: prev?.round ?? 0, sha: fp.sha, fingerprint: "", at: Date.now() });
+		const why = !applies ? `the ticket carries none of the labels ${stage.labels!.join(", ")}` : stage.paths ? `the branch changes no file matching ${stage.paths.join(", ")}` : "the branch changes no file";
+		return text(`STAGE ${stage.name} #${ticket}: skipped — ${why}. No child was spawned; the stage is satisfied.`);
+	}
+	if (prev?.result === "APPROVE" && prev.fingerprint === fp.fingerprint) {
+		return text(`STAGE ${stage.name} #${ticket}: already approved for this content (judged at ${prev.sha.slice(0, 9)}). No child was spawned.`);
+	}
+
+	const entry: DispatchEntry = {
+		pid: 0,
+		role: role.name,
+		branch,
+		worktree: cwd,
+		startedAt: Date.now(),
+		status: "running",
+		contract: role.contract,
+		...(role.textMode ? { textMode: true } : {}),
+	};
+	persistEntry(ctx, key, entry);
+
+	const run = async (): Promise<ChildResult> => {
+		const stem = path.join(ctx.paths.logsDir, `stage-${stage.name}-${ticket}`);
+		const outDir = freshDir(stem);
+		if (stage.prepare) {
+			const prepCtl = new AbortController();
+			if (signal) {
+				if (signal.aborted) prepCtl.abort();
+				else signal.addEventListener("abort", () => prepCtl.abort(), { once: true });
+			}
+			controllers.set(key, prepCtl);
+			const env: NodeJS.ProcessEnv = {
+				...process.env,
+				MULTIPI_STAGE_NAME: stage.name,
+				MULTIPI_STAGE_TICKET: String(ticket),
+				MULTIPI_STAGE_BASE: ctx.cfg.baseBranch,
+				MULTIPI_STAGE_OUT: outDir,
+			};
+			delete env.MULTIPI_STAGE_TRUSTED;
+			let prep;
+			try {
+				if (stage.trustedPaths) {
+					const trusted = `${stem}.trusted`;
+					materializeTrusted(ctx.cfg.root, base, stage.trustedPaths, trusted);
+					env.MULTIPI_STAGE_TRUSTED = trusted;
+				}
+				prep = await runPrepare({
+					command: stage.prepare,
+					cwd,
+					env,
+					logPath: `${stem}.prepare.log`,
+					seconds: stage.prepareSeconds,
+					heavy: stage.prepareHeavy ? path.join(ctx.scriptsDir, "heavy.sh") : undefined,
+					signal: prepCtl.signal,
+					onSpawn: (pid) => {
+						if (pid === undefined) return;
+						updateState(ctx.stateDir, (st) => {
+							if (st[key]?.status === "running") st[key].pid = pid;
+						});
+					},
+				});
+			} catch (e) {
+				prep = { ok: false, timedOut: false, aborted: false, exitCode: 1, tail: `the trusted files could not be read from ${base}: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}` };
+			}
+			controllers.delete(key);
+			if (prep.aborted) return syntheticResult("", true);
+			if (!prep.ok) return syntheticResult(prepareFailureReport(role.contract, stage, prep.timedOut, prep.tail), false);
+		}
+		return spawnAndTrack(ctx, key, role, {
+			task: assembleRoleBrief({
+				role: role.name,
+				contract: role.contract,
+				cwd,
+				baseBranch: ctx.cfg.baseBranch,
+				ticket: { number: issue.number, title: issue.title, body: issue.body },
+				branch,
+				task: params.task,
+				focus: params.focus,
+				rubric: stage.rubric,
+				needsImage: stage.needsImage,
+				stageOut: outDir,
+				stageFiles: listFiles(outDir),
+				textMode: role.textMode,
+			}),
+			worktree: cwd,
+			signal,
+			onUpdate,
+			ticket,
+			branch,
+		}).promise;
+	};
+	attachCompletion(ctx, run(), key, entry, stageCompletion(stage, role, ticket, branch, fp, prev));
+	return dispatchReceipt(ctx, role.name, key, ticket, entry, {});
+}
+
+/**
+ * Settle a stage run (spec §2.1, §3.2 rule 4): the TOOL decides the result, appends it to
+ * the stored report in the reviewer's own vocabulary (so the #172 mission path reads a
+ * stage report like a review report), stores the record, and applies the round budget.
+ * An interrupted or crashed child changes no record — it is re-dispatched, not judged.
+ */
+function stageCompletion(stage: StageSpec, role: SpawnRole, ticket: number, branch: string, fp: Fingerprint, prev: StageRecord | undefined): CompletionFn {
+	return async (ctx, key, _entry, res, warns) => {
+		if (res.aborted) return;
+		const cur = readState(ctx.stateDir)[key];
+		if (!cur || cur.status === "interrupted") return;
+		let result: "APPROVE" | "CHANGES";
+		const lines: string[] = [];
+		if (role.contract === "score") {
+			const report = parseScore(res.finalText);
+			if (!report && res.exitCode !== 0) return; // a crash, not a judgement
+			const skip = role.textMode ? (stage.needsImage ?? []) : [];
+			const decision = decideScore(report, stage.rubric ?? [], stage.threshold, skip);
+			result = decision.result;
+			if (!report) lines.push("The report did not end with a valid score line: a failed round.");
+			if (decision.failed.length > 0) lines.push(`Rubric items below the pass mark ${stage.threshold}: ${decision.failed.map((f) => `${f} (${report && Object.hasOwn(report.scores, f) ? report.scores[f] : "no score"})`).join(", ")}`);
+			if (skip.length > 0) lines.push(`Not scored (text mode): ${skip.join(", ")}`);
+			if (report && result === "CHANGES") {
+				lines.push("", "## MUST FIX", ...(report.findings.length > 0 ? report.findings.map((f) => `- ${f.where}: ${f.problem} — fix: ${f.fix}`) : ["- (the judge listed no finding; raise the failed rubric items above)"]));
+			}
+		} else {
+			if (cur.status === "crashed") return;
+			result = parseReviewVerdict(res.finalText) === "APPROVE" ? "APPROVE" : "CHANGES";
+		}
+		const round = result === "CHANGES" ? (prev?.round ?? 0) + 1 : 0;
+		const summary = [
+			"",
+			"## Stage result (decided by the tool)",
+			`Stage ${stage.name} · ticket #${ticket} · judged commit ${fp.sha.slice(0, 9)}${result === "CHANGES" ? ` · round ${round}/${stage.maxRounds}` : ""}${role.textMode ? ` · ${TEXT_MODE_MARK}` : ""}`,
+			...lines,
+			"",
+			result === "APPROVE" ? "VERDICT: APPROVE" : "VERDICT: CHANGES REQUIRED",
+		].join("\n");
+		updateState(ctx.stateDir, (s) => {
+			const e = s[key];
+			if (e && e.status !== "running") e.report = `${(e.report ?? "").replace(/\n+$/, "")}\n${summary}`;
+		});
+		const record: StageRecord = { stage: stage.name, ticket, branch, result, round, sha: fp.sha, fingerprint: fp.fingerprint, report: reportFilePath(ctx, key), at: Date.now(), ...(role.textMode ? { textMode: true } : {}) };
+		if (result === "CHANGES" && round >= stage.maxRounds) {
+			const findings = `${res.finalText.slice(-4000)}\n${summary}`;
+			try {
+				if (stage.required) {
+					setLifecycleLabel(ctx.repoSlug, ticket, "dl/blocked");
+					addComment(ctx.repoSlug, ticket, `devloop: BLOCKED — the required stage \`${stage.name}\` asked for changes ${round} time(s) (max_rounds ${stage.maxRounds}). A human decision is needed. The last findings:\n\n${findings}`);
+				} else {
+					addComment(ctx.repoSlug, ticket, `devloop: the non-required stage \`${stage.name}\` asked for changes ${round} time(s) (max_rounds ${stage.maxRounds}). Its findings are PARKED here and the ticket proceeds:\n\n${findings}`);
+					record.parked = true;
+				}
+			} catch (e) {
+				warns.push(`stage ${stage.name} budget action failed: ${e instanceof Error ? e.message : String(e)}`);
+			}
+		}
+		putStageRecord(ctx.stateDir, record);
+	};
 }
 
 /** What the dispatching session contributes to model selection. */
@@ -468,9 +781,22 @@ async function probeModel(ctx: ToolContext, model: string): Promise<boolean> {
 }
 
 async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined, session: DispatchSession = {}): Promise<AgentToolResult<DispatchDetails | undefined>> {
-	const found = findRole(ctx.bundledAgentsDir, params.role, ctx.projectAgentsDir, ctx.baseRoles);
+	// A stage names its role (spec 2026-12-09 §2.2): a differing `role` argument is an error.
+	let stage: StageSpec | undefined;
+	if (params.stage !== undefined) {
+		stage = ctx.cfg.stages.find((s) => s.name === params.stage);
+		if (!stage) {
+			return { ...text(`Unknown stage '${params.stage}'. Configured stages: ${ctx.cfg.stages.map((s) => `${s.name} (${s.at})`).join(", ") || "(none)"}`), isError: true };
+		}
+		if (params.role !== undefined && params.role !== stage.role) {
+			return { ...text(`stage '${stage.name}' runs the role '${stage.role}'; the \`role\` argument '${params.role}' differs (omit it)`), isError: true };
+		}
+	}
+	const roleName = stage?.role ?? params.role;
+	if (!roleName) return { ...text("devloop_dispatch requires `role` (or `stage`)"), isError: true };
+	const found = findRole(ctx.bundledAgentsDir, roleName, ctx.projectAgentsDir, ctx.baseRoles);
 	if (!found) {
-		return { ...text(`Unknown role '${params.role}'. Available roles: ${findRoleNames(ctx).join(", ") || "(none)"}`), isError: true };
+		return { ...text(`Unknown role '${roleName}'. Available roles: ${findRoleNames(ctx).join(", ") || "(none)"}`), isError: true };
 	}
 	if (found.name === "scenario-judge") {
 		return { ...text("scenario-judge is spawned by the scenario stage of the gate; it is never dispatched."), isError: true };
@@ -485,9 +811,10 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		probe: (m) => probeModel(ctx, m),
 	});
 	const role: SpawnRole = { ...found, model: choice.model, thinking: override?.thinking, textMode: choice.textMode };
+	if (stage) return dispatchStage(ctx, stage, role, params, signal, onUpdate);
 
 	// ---- verifier: free-form read-only task ---------------------------------
-	if (params.role === "verifier") {
+	if (role.name === "verifier") {
 		if (!params.task) return { ...text("verifier requires a `task` description"), isError: true };
 		const worktree = params.worktree ?? ctx.cfg.root;
 		const key = `verifier-${params.ticket ?? Date.now().toString(36)}`;
@@ -512,7 +839,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 	}
 
 	// ---- analyst: spec/feedback -> ticket plan (no ticket, no capacity slot) --
-	if (params.role === "analyst") {
+	if (role.name === "analyst") {
 		if (!params.spec && !params.focus) return { ...text("analyst requires `spec` (a spec path) or `focus` (operator feedback)"), isError: true };
 		const state = readState(ctx.stateDir);
 		pruneDead(state);
@@ -541,7 +868,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 	}
 
 	// ---- scenario-writer: holdout scenarios for a ticket (repo root, no worktree, no capacity slot)
-	if (params.role === "scenario-writer") {
+	if (role.name === "scenario-writer") {
 		const ticket = params.ticket;
 		if (ticket === undefined) return { ...text("scenario-writer requires `ticket`"), isError: true };
 		if (!scenariosOn(ctx.cfg)) {
@@ -576,7 +903,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 	}
 
 	// ---- code-reviewer: reviews an existing pushed branch -------------------
-	if (params.role === "code-reviewer") {
+	if (role.name === "code-reviewer") {
 		const state = readState(ctx.stateDir);
 		pruneDead(state);
 		const ticket = params.ticket;
@@ -728,7 +1055,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 	const reviewNote = latestComment(ctx.repoSlug, ticket);
 	// Review mission (#172): a stored review report whose verdict is outstanding (non-APPROVE,
 	// or no parsable verdict) states the mission in the brief — the fix round implements findings.
-	const outstandingReview = storedOutstandingReview(ctx, ticket);
+	const outstandingReview = storedOutstandingMission(ctx, ticket);
 	const brief = assembleImplementerBrief({
 		ticket,
 		title: issue.title,
@@ -1142,6 +1469,32 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 		const holdBlockersTerminal = Object.keys(state)
 			.filter((k) => /^\d+$/.test(k) && state[k].status !== "running")
 			.map(Number);
+		// Required review stages (spec 2026-12-09 §3.2 rule 2): for each in-review ticket whose
+		// code review is APPROVE and whose branch is at rest, the stages that still owe work.
+		// A ticket whose implementer finished AFTER its review landed while a stage asked for
+		// changes is a stage fix round: its old APPROVE is stale, so it leaves the gate
+		// pipeline and the ordinary "await the reviewer" clause drives the re-review first.
+		const stageWork: StageWork[] = [];
+		const staleReview = new Set<number>();
+		if (stagesAt(cfg.stages, "review").some((s) => s.required)) {
+			const records = readStageRecords(ctx.stateDir);
+			for (const i of issues) {
+				if (i.labels.includes("dl/blocked") || !i.labels.includes("dl/in-review")) continue;
+				const impl = state[String(i.number)];
+				const rev = state[`review-${i.number}`];
+				if (!impl?.branch || impl.status === "running" || rev?.status === "running") continue;
+				if (!storedReviewApproved(ctx, i.number)) continue;
+				const views = reviewStageViews(ctx, impl.branch, i.number, i.labels, state, records).filter((v) => v.stage.required);
+				const fixRound = (impl.endedAt ?? 0) > (rev?.endedAt ?? 0) && views.some((v) => v.record?.result === "CHANGES" && v.state !== "changes");
+				if (fixRound) {
+					staleReview.add(i.number);
+					continue;
+				}
+				for (const v of views) {
+					if (v.state === "pending" || v.state === "changes") stageWork.push({ ticket: i.number, stage: v.stage.name, state: v.state });
+				}
+			}
+		}
 		const decision = evaluateStopGate({
 			fastCheckPassed: fc.passed,
 			fastCheckTail: fc.tail,
@@ -1175,7 +1528,8 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			holdBlockersTerminal,
 			// The gate pipeline (ticket #176): APPROVE'd reviews + train-record riders read
 			// from the state dir; the gate applies them to the review clause only.
-			gatePipeline: readGatePipeline(ctx.stateDir),
+			gatePipeline: readGatePipeline(ctx.stateDir).filter((n) => !staleReview.has(n)),
+			stageWork,
 		});
 		if (decision.action === "pass") {
 			if (decision.gaveUp) {
@@ -1236,7 +1590,8 @@ export async function formatEditedFile(cwd: string, filePath: string): Promise<v
 export { TOOL_NAMES } from "./toolnames.ts";
 
 const DispatchSchema = Type.Object({
-	role: Type.String({ description: "implementer | code-reviewer | verifier | analyst | scenario-writer | <project role>" }),
+	role: Type.Optional(Type.String({ description: "implementer | code-reviewer | verifier | analyst | scenario-writer | <project role>" })),
+	stage: Type.Optional(Type.String({ description: "A configured review stage to run for the ticket (the role comes from the stage; omit role)" })),
 	ticket: Type.Optional(Type.Number({ description: "Issue number (required for implementer, code-reviewer and scenario-writer)" })),
 	branch: Type.Optional(Type.String({ description: "Branch override (code-reviewer)" })),
 	worktree: Type.Optional(Type.String({ description: "Worktree for verifier (defaults to the repo root)" })),
@@ -1312,6 +1667,17 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 		parameters: branchesSchema,
 		execute: (_id, params: Params<typeof branchesSchema>, _s, _u, toolCtx) =>
 			runBounded(TOOL_NAMES.gate, toolCtx, async (ctx) => {
+				// Hard enforcement of required review stages (spec 2026-12-09 §3.2): a local
+				// refusal that precedes the script, every check and every remote call of the gate.
+				const pending = pendingStageLines(ctx, params.branches);
+				if (pending.length > 0) {
+					const tail = pending.join("\n");
+					return {
+						...text(`GATE REFUSED — stage-pending: a required review stage is not satisfied for the current content of these branches. Nothing was checked.\n${tail}\nRun devloop_dispatch {stage, ticket} for each pending stage (a "changes" stage first needs the implementer's fix round), then gate again.`),
+						details: { status: "error", tail, exitCode: 0, refusal: "stage-pending" } as GateOutcome,
+						isError: true,
+					};
+				}
 				const out = await runGateTrain({ scriptsDir: ctx.scriptsDir, repoRoot: ctx.cfg.root, branches: params.branches });
 				const label =
 					out.status === "green"
@@ -1373,7 +1739,25 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				const kids = kidsEntries
 					.map(([k, e]) => `| #${k} | ${e.role} | ${e.branch ?? "-"} | ${e.status}${e.textMode ? ` (${TEXT_MODE_MARK})` : ""} | ${new Date(e.startedAt).toISOString().slice(0, 16).replace("T", " ")} |`)
 					.join("\n");
-				const issues = listOpenIssues(ctx.repoSlug)
+				const openIssues = listOpenIssues(ctx.repoSlug);
+				// Review stages (spec 2026-12-09 §3.2 rule 3): per in-review ticket, each applicable
+				// stage and its state. The section exists only when a review stage is configured.
+				const stageRows: string[] = [];
+				if (stagesAt(ctx.cfg.stages, "review").length > 0) {
+					const records = readStageRecords(ctx.stateDir);
+					for (const i of openIssues) {
+						if (!i.labels.includes("dl/in-review") && !i.labels.includes("dl/approved")) continue;
+						const branch = state[String(i.number)]?.branch;
+						if (!branch) continue;
+						for (const v of reviewStageViews(ctx, branch, i.number, i.labels, state, records)) {
+							stageRows.push(`| #${i.number} | ${v.stage.name} | ${v.stage.required ? "yes" : "no"} | ${stageStateText(v)} |`);
+						}
+					}
+				}
+				const stagesBlock = stagesAt(ctx.cfg.stages, "review").length > 0
+					? ["## Stages (in-review tickets)", "| # | stage | required | state |", "|---|---|---|---|", ...(stageRows.length > 0 ? stageRows : ["| - | (none) | - | - |"]), ""]
+					: [];
+				const issues = openIssues
 					.map((i) => {
 						const labels = i.labels.filter((l) => l.startsWith("dl/"));
 						const labelNames = labels.join(", ") || "-";
@@ -1409,7 +1793,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});

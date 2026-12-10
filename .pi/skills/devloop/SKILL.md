@@ -193,6 +193,30 @@ the implementer. Never skip it; never merge on the implementer's self-review.
   - Must-fix findings are NEVER subject to the budget: they re-dispatch until APPROVE-clean
     regardless of depth (correctness is not negotiable).
 
+### 4.1 Review stages (after APPROVE, before `dl/approved`)
+
+A project may configure review stages (`.devloop.json` `stages`, `at: "review"`): extra judges —
+a design review of screenshots, an accessibility check — that run per ticket after the code
+review. `devloop_status` lists them under "Stages (in-review tickets)". For each configured
+stage, once the code review is APPROVE:
+
+- `devloop_dispatch {stage: "<name>", ticket: <n>}` — the role comes from the stage; pass no
+  `role`. The tool decides the rest: `skipped` (the branch changes nothing the stage looks at)
+  and `already approved` return at once; otherwise it runs the stage's `prepare` command and
+  the judge in the background, and the report lands like any other.
+- The stored report ends with the tool's own `## Stage result` and a `VERDICT:` line.
+  `CHANGES REQUIRED`: comment the findings on the issue and re-dispatch the implementer — the
+  brief states the stage findings as its mission, and the collect checks of §4 apply (head
+  moved, findings cited). After the fix round dispatch the code-reviewer again, THEN the
+  stages; a stage whose files did not change answers `already approved`.
+- Label `dl/approved` only when every REQUIRED stage reads `approve` or `skipped`. The gate
+  enforces it: `devloop_gate` refuses with `stage-pending` and names the branch and the stages.
+- A stage in `text mode — no vision model` judged without seeing images: say so when you
+  report the ticket.
+- Budget: after `max_rounds` CHANGES rounds a required stage sets `dl/blocked` itself, with the
+  findings in a comment — move on to other work. A non-required stage parks its findings as a
+  comment and the ticket proceeds.
+
 ## 5. Gate the train (batch, never per-branch)
 
 When the set of `dl/approved` branches stabilises (nothing new expected this pass):

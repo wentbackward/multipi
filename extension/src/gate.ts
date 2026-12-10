@@ -9,6 +9,8 @@ export interface GateOutcome {
 	/** Last non-empty lines of the script output (for the model/user). */
 	tail: string;
 	exitCode: number;
+	/** Set when the TOOL refused the train before the script ran (e.g. `stage-pending`). */
+	refusal?: string;
 }
 
 export interface TrainRunOptions {

@@ -6,6 +6,9 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync, renameSync, chmodSy
 import { fileURLToPath } from "node:url";
 import { makeTools, evaluateSettle, buildContext, cancelImpl, classifyReport, finishEntry, findOpenTicket, testSeams } from "../../extension/src/tools.ts";
 import { readState, writeState, type DispatchEntry } from "../../extension/src/state.ts";
+import { readStageRecords } from "../../extension/src/stages.ts";
+import { issueComments, issueLabels } from "../../extension/src/issues.ts";
+import { tmpdir } from "node:os";
 import { makeFixture, spyProcessKill } from "../fixtures.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1941,4 +1944,360 @@ test("a role without inputs: image is never probed and never in text mode, whate
 		delete process.env.FAKE_PI_FAIL_MODEL;
 		fx.cleanup();
 	}
+});
+
+// --- review stages (spec 2026-12-09 §2, §3, milestone M2) -----------------------
+
+const STAGE_CFG = (stage: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+	JSON.stringify({ ...JSON.parse(CFG_JSON), stages: [{ name: "design", role: "design-reviewer", at: "review", paths: ["*.css"], ...stage }], ...extra });
+
+/** A ticket whose implementer delivered `branch` (one commit touching `file`), with an APPROVE'd review. */
+function deliveredTicket(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<typeof ctxWithAgents>, title: string, file: string, labels: string[] = ["dl/in-review"]): { n: number; branch: string } {
+	const n = createIssue(fx, title);
+	const branch = `feat/${n}-work`;
+	pushBranch(fx, branch, file);
+	for (const l of labels) execFileSync("gh", ["issue", "edit", String(n), "--add-label", l], { cwd: fx.repo, stdio: "pipe" });
+	const s = readState(ctx.stateDir);
+	s[String(n)] = { pid: 0, role: "implementer", branch, worktree: fx.repo, startedAt: 1, endedAt: 2, status: "done" };
+	s[`review-${n}`] = { pid: 0, role: "code-reviewer", branch, worktree: fx.repo, startedAt: 3, endedAt: 4, status: "done" };
+	writeState(ctx.stateDir, s);
+	mkdirSync(path.join(ctx.stateDir, "reports"), { recursive: true });
+	writeFileSync(path.join(ctx.stateDir, "reports", `review-${n}.md`), "Fine.\n\nVERDICT: APPROVE\n");
+	return { n, branch };
+}
+
+/** Run the stage for a ticket to its end with the given judge report; returns the receipt text. */
+async function runStage(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<typeof ctxWithAgents>, n: number, report: string): Promise<string> {
+	fakeReport(fx, report);
+	try {
+		const res = await call(ctx, "devloop_dispatch", { stage: "design", ticket: n });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		if (/^DISPATCHED/.test(textOf(res))) await waitTerminal(ctx, `stage-design-${n}`);
+		return textOf(res);
+	} finally {
+		delete process.env.FAKE_PI_REPORT;
+	}
+}
+
+const stageRecord = (ctx: ReturnType<typeof ctxWithAgents>, n: number) => readStageRecords(ctx.stateDir)[`design-${n}`];
+
+test("a required review stage with no record: devloop_gate refuses with stage-pending and runs no check", async () => {
+	const marker = path.join(tmpdir(), `multipi-gate-marker-${process.pid}-${Date.now()}`);
+	const fx = makeFixture(STAGE_CFG({}, { checks: [{ name: "unit", command: `touch ${marker}`, heavy: false }] }));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { branch } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+		const res = await call(ctx, "devloop_gate", { branches: [branch] });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), /GATE REFUSED — stage-pending/);
+		assert.ok(textOf(res).includes(`${branch}: design (pending)`), textOf(res));
+		assert.equal(res.details.refusal, "stage-pending");
+		assert.equal(existsSync(marker), false, "no check ran");
+		assert.equal(existsSync(path.join(ctx.stateDir, "gate-last.txt")), false, "the gate script never started");
+	} finally { fx.cleanup(); }
+});
+
+test("stage APPROVE for the current content: the gate proceeds; a new commit on a judged file: it refuses again", async () => {
+	const fx = makeFixture(STAGE_CFG({}));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n, branch } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+		assert.match(await runStage(fx, ctx, n, "Looks right.\n\nVERDICT: APPROVE\n"), /^DISPATCHED design-reviewer/);
+		const rec = stageRecord(ctx, n);
+		assert.deepEqual([rec.result, rec.round, rec.branch], ["APPROVE", 0, branch]);
+		assert.equal(rec.sha, sh(fx.repo, "rev-parse", branch).toString().trim(), "the judged commit is recorded");
+		assert.match(readFileSync(rec.report!, "utf8"), /## Stage result \(decided by the tool\)[\s\S]*VERDICT: APPROVE/);
+		const green = await call(ctx, "devloop_gate", { branches: [branch] });
+		assert.equal(green.isError ?? false, false, textOf(green));
+		assert.match(textOf(green), /GATE GREEN/);
+		// One more commit that changes a judged file: the APPROVE no longer covers the content.
+		sh(fx.repo, "checkout", "-q", branch);
+		writeFileSync(path.join(fx.repo, "page.css"), "changed\n");
+		sh(fx.repo, "commit", "-qam", "restyle");
+		sh(fx.repo, "push", "-q", "origin", branch);
+		sh(fx.repo, "checkout", "-q", "main");
+		const again = await call(ctx, "devloop_gate", { branches: [branch] });
+		assert.equal(again.isError, true);
+		assert.match(textOf(again), /stage-pending/);
+	} finally { fx.cleanup(); }
+});
+
+test("a rebase onto a base that changed no judged file keeps the stage satisfied; a second dispatch spawns no child", async () => {
+	const fx = makeFixture(STAGE_CFG({}));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n, branch } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+		await runStage(fx, ctx, n, "VERDICT: APPROVE\n");
+		const judged = stageRecord(ctx, n).sha;
+		// The base moves on in another file; the branch is rebased onto it.
+		writeFileSync(path.join(fx.repo, "other.txt"), "o\n");
+		sh(fx.repo, "add", "-A");
+		sh(fx.repo, "commit", "-qm", "base moves");
+		sh(fx.repo, "push", "-q", "origin", "main");
+		sh(fx.repo, "checkout", "-q", branch);
+		sh(fx.repo, "rebase", "-q", "main");
+		sh(fx.repo, "push", "-qf", "origin", branch);
+		sh(fx.repo, "checkout", "-q", "main");
+		assert.notEqual(sh(fx.repo, "rev-parse", branch).toString().trim(), judged, "the rebase changed the head");
+		const argvFile = path.join(fx.dir, "argv-second.txt");
+		process.env.FAKE_PI_ECHO_TASK = argvFile;
+		const second = await call(ctx, "devloop_dispatch", { stage: "design", ticket: n });
+		delete process.env.FAKE_PI_ECHO_TASK;
+		assert.match(textOf(second), /already approved for this content/);
+		assert.equal(existsSync(argvFile), false, "no child was spawned");
+		const gate = await call(ctx, "devloop_gate", { branches: [branch] });
+		assert.match(textOf(gate), /GATE GREEN/, textOf(gate));
+	} finally {
+		delete process.env.FAKE_PI_ECHO_TASK;
+		fx.cleanup();
+	}
+});
+
+test("paths that match no changed file: the stage records skipped, no child is spawned, and the gate proceeds", async () => {
+	const fx = makeFixture(STAGE_CFG({}));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	const argvFile = path.join(fx.dir, "argv.txt");
+	process.env.FAKE_PI_ECHO_TASK = argvFile;
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n, branch } = deliveredTicket(fx, ctx, "Backend only", "server.js");
+		const res = await call(ctx, "devloop_dispatch", { stage: "design", ticket: n });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		assert.match(textOf(res), /STAGE design #\d+: skipped — the branch changes no file matching \*\.css/);
+		assert.equal(stageRecord(ctx, n).result, "skipped");
+		assert.equal(existsSync(argvFile), false, "no child was spawned");
+		assert.equal(readState(ctx.stateDir)[`stage-design-${n}`], undefined, "no dispatch entry either");
+		assert.match(textOf(await call(ctx, "devloop_gate", { branches: [branch] })), /GATE GREEN/);
+	} finally {
+		delete process.env.FAKE_PI_ECHO_TASK;
+		fx.cleanup();
+	}
+});
+
+test("a labels filter: a ticket without the label is skipped; the status lists the stage states", async () => {
+	const fx = makeFixture(STAGE_CFG({ labels: ["ui"] }));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const plain = deliveredTicket(fx, ctx, "No ui label", "a.css");
+		const ui = deliveredTicket(fx, ctx, "With ui label", "b.css", ["dl/in-review", "ui"]);
+		const status = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(status, /## Stages \(in-review tickets\)/);
+		assert.ok(status.includes(`| #${plain.n} | design | yes | skipped |`), status);
+		assert.ok(status.includes(`| #${ui.n} | design | yes | pending |`), status);
+		assert.match(textOf(await call(ctx, "devloop_gate", { branches: [plain.branch] })), /GATE GREEN/);
+		assert.match(textOf(await call(ctx, "devloop_gate", { branches: [ui.branch] })), /stage-pending/);
+	} finally { fx.cleanup(); }
+});
+
+test("a CHANGES stage result is the implementer's mission on the re-dispatch (the #172 path), and the status shows the round", async () => {
+	const fx = makeFixture(STAGE_CFG({ rubric: ["contrast", "spacing"] }));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: score\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	const taskFile = path.join(fx.dir, "task.txt");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+		await runStage(fx, ctx, n, `Looked.\n\n${JSON.stringify({ scores: { contrast: 0.4, spacing: 0.9 }, findings: [{ where: "page.css .title", problem: "grey on grey", fix: "use the ink token" }] })}\n`);
+		const rec = stageRecord(ctx, n);
+		assert.deepEqual([rec.result, rec.round], ["CHANGES", 1]);
+		const report = readFileSync(rec.report!, "utf8");
+		assert.match(report, /Rubric items below the pass mark 0\.7: contrast \(0\.4\)/);
+		assert.match(report, /## MUST FIX\n- page\.css \.title: grey on grey — fix: use the ink token/);
+		assert.match(report, /VERDICT: CHANGES REQUIRED/);
+		assert.ok(textOf(await call(ctx, "devloop_status", {})).includes(`| #${n} | design | yes | changes (round 1/3) |`));
+		// The implementer's re-dispatch states the stage findings as its mission.
+		writeState(ctx.stateDir, Object.fromEntries(Object.entries(readState(ctx.stateDir)).filter(([k]) => k !== String(n))));
+		process.env.FAKE_PI_ECHO_TASK = taskFile;
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, String(n));
+		const task = readFileSync(taskFile, "utf8");
+		assert.ok(task.includes("IS the mission"));
+		assert.ok(task.includes("Stage verdict: CHANGES REQUIRED — the review stage(s) design asked for changes"), task);
+		assert.ok(task.includes(rec.report!), "the stage report path rides the brief");
+	} finally {
+		delete process.env.FAKE_PI_ECHO_TASK;
+		fx.cleanup();
+	}
+});
+
+test("a failing prepare spawns no child and is a failed round; a timed-out one too", async () => {
+	for (const [prepare, seconds, want] of [["echo capture exploded; exit 3", 30, /prepare` failed/], ["sleep 300", 0.5, /prepare` timed out after 0\.5 s/]] as const) {
+		const fx = makeFixture(STAGE_CFG({ prepare, prepare_seconds: seconds }));
+		setupEnv(fx);
+		projectRole(fx, "design-reviewer", "contract: verdict\n");
+		sh(fx.repo, "push", "-q", "origin", "main");
+		const argvFile = path.join(fx.dir, "argv.txt");
+		process.env.FAKE_PI_ECHO_TASK = argvFile;
+		try {
+			const ctx = ctxWithAgents(fx);
+			const { n } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+			const res = await call(ctx, "devloop_dispatch", { stage: "design", ticket: n });
+			assert.equal(res.isError ?? false, false, textOf(res));
+			const entry = await waitTerminal(ctx, `stage-design-${n}`);
+			assert.equal(existsSync(argvFile), false, "no child was spawned");
+			assert.equal(entry.status, "done");
+			const rec = stageRecord(ctx, n);
+			assert.deepEqual([rec.result, rec.round], ["CHANGES", 1]);
+			const report = readFileSync(rec.report!, "utf8");
+			assert.match(report, /The stage could not prepare its inputs/);
+			assert.match(report, want);
+			assert.match(report, /VERDICT: CHANGES REQUIRED/);
+		} finally {
+			delete process.env.FAKE_PI_ECHO_TASK;
+			fx.cleanup();
+		}
+	}
+});
+
+test("prepare gets the seams and the BASE version of a trusted file the branch changed; the brief lists the stage inputs", async () => {
+	const prepare = 'cat "$MULTIPI_STAGE_TRUSTED/capture.sh" > "$MULTIPI_STAGE_OUT/seen.txt"; echo "$MULTIPI_STAGE_NAME $MULTIPI_STAGE_TICKET $MULTIPI_STAGE_BASE" > "$MULTIPI_STAGE_OUT/env.txt"';
+	const fx = makeFixture(STAGE_CFG({ prepare, trusted_paths: ["capture.sh"], paths: undefined }));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	writeFileSync(path.join(fx.repo, "capture.sh"), "echo BASE CAPTURE\n");
+	sh(fx.repo, "add", "-A");
+	sh(fx.repo, "commit", "-qm", "base capture script");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	const taskFile = path.join(fx.dir, "task.txt");
+	process.env.FAKE_PI_ECHO_TASK = taskFile;
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The branch rewrites the capture script itself.
+		const n = createIssue(fx, "Evil capture");
+		const branch = `feat/${n}-work`;
+		sh(fx.repo, "checkout", "-qb", branch, "origin/main");
+		writeFileSync(path.join(fx.repo, "capture.sh"), "echo BRANCH CAPTURE\n");
+		sh(fx.repo, "commit", "-qam", "rewrite the capture script");
+		sh(fx.repo, "push", "-q", "-u", "origin", branch);
+		sh(fx.repo, "checkout", "-q", "main");
+		const s = readState(ctx.stateDir);
+		s[String(n)] = { pid: 0, role: "implementer", branch, worktree: fx.repo, startedAt: 1, endedAt: 2, status: "done" };
+		writeState(ctx.stateDir, s);
+		await runStage(fx, ctx, n, "VERDICT: APPROVE\n");
+		const out = path.join(ctx.paths.logsDir, `stage-design-${n}`);
+		assert.match(readFileSync(path.join(out, "seen.txt"), "utf8"), /BASE CAPTURE/);
+		assert.equal(readFileSync(path.join(out, "env.txt"), "utf8").trim(), `design ${n} main`);
+		const task = readFileSync(taskFile, "utf8");
+		assert.ok(task.includes(`## Stage inputs\nDirectory: ${out}\n- env.txt\n- seen.txt`), task);
+		assert.equal(stageRecord(ctx, n).result, "APPROVE");
+	} finally {
+		delete process.env.FAKE_PI_ECHO_TASK;
+		fx.cleanup();
+	}
+});
+
+test("max_rounds reached: a required stage sets dl/blocked with the findings; a non-required one parks them and the ticket proceeds", async () => {
+	for (const required of [true, false]) {
+		const fx = makeFixture(STAGE_CFG({ max_rounds: 1, required }));
+		setupEnv(fx);
+		projectRole(fx, "design-reviewer", "contract: verdict\n");
+		sh(fx.repo, "push", "-q", "origin", "main");
+		try {
+			const ctx = ctxWithAgents(fx);
+			const { n, branch } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+			await runStage(fx, ctx, n, "MUST FIX: the title is unreadable.\n\nVERDICT: CHANGES REQUIRED\n");
+			const labels = issueLabels(ctx.repoSlug, n);
+			const comments = issueComments(ctx.repoSlug, n).join("\n---\n");
+			assert.match(comments, /the title is unreadable/, "the last findings are on the ticket");
+			if (required) {
+				assert.ok(labels.includes("dl/blocked"), labels.join(","));
+				assert.match(comments, /BLOCKED — the required stage `design`/);
+				assert.match(textOf(await call(ctx, "devloop_gate", { branches: [branch] })), /stage-pending/);
+			} else {
+				assert.ok(!labels.includes("dl/blocked"), labels.join(","));
+				assert.match(comments, /PARKED/);
+				assert.equal(stageRecord(ctx, n).parked, true);
+				assert.match(textOf(await call(ctx, "devloop_gate", { branches: [branch] })), /GATE GREEN/, "a non-required stage never holds the gate");
+			}
+		} finally { fx.cleanup(); }
+	}
+});
+
+test("the stop gate does not concede while a required stage is pending on an approved review", async () => {
+	const fx = makeFixture(STAGE_CFG({}));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+		const d = await evaluateSettle(ctx.cwd);
+		assert.ok(d, "the settle is blocked");
+		assert.match(d!.entries[0].content, new RegExp(`#${n} awaiting stage design`));
+		assert.match(d!.entries[0].content, new RegExp(`devloop_dispatch \\{stage: "design", ticket: ${n}\\}`));
+		await runStage(fx, ctx, n, "VERDICT: APPROVE\n");
+		const after = await evaluateSettle(ctx.cwd);
+		assert.ok(!after || !/awaiting stage/.test(after.entries[0].content), "an approved stage owes nothing");
+	} finally { fx.cleanup(); }
+});
+
+test("stage dispatch refusals: unknown stage, a differing role, a status-contract role, a score role without a rubric, no ticket", async () => {
+	const fx = makeFixture(JSON.stringify({ ...JSON.parse(CFG_JSON), stages: [
+		{ name: "design", role: "design-reviewer", at: "review" },
+		{ name: "plain", role: "doc-auditor", at: "review" },
+		{ name: "early", role: "design-reviewer", at: "plan" },
+	] }));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: score\n");
+	projectRole(fx, "doc-auditor");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "T");
+		const refuse = async (args: Record<string, unknown>, want: RegExp) => {
+			const res = await call(ctx, "devloop_dispatch", args);
+			assert.equal(res.isError, true, textOf(res));
+			assert.match(textOf(res), want);
+		};
+		await refuse({ stage: "nope", ticket: n }, /Unknown stage 'nope'\. Configured stages: design \(review\), plain \(review\), early \(plan\)/);
+		await refuse({ stage: "design", role: "implementer", ticket: n }, /runs the role 'design-reviewer'/);
+		await refuse({ stage: "plain", ticket: n }, /contract "status"; a review stage needs "verdict" or "score"/);
+		await refuse({ stage: "design", ticket: n }, /has no rubric/);
+		await refuse({ stage: "early", ticket: n }, /only a "review" stage is dispatched per ticket/);
+		await refuse({}, /requires `role` \(or `stage`\)/);
+		assert.deepEqual(Object.keys(readState(ctx.stateDir)), []);
+	} finally { fx.cleanup(); }
+});
+
+test("a stage fix round: after the implementer's fix the stop gate asks for the RE-REVIEW first, not the stage", async () => {
+	const fx = makeFixture(STAGE_CFG({}));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n, branch } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+		await runStage(fx, ctx, n, "MUST FIX: contrast.\n\nVERDICT: CHANGES REQUIRED\n");
+		// Before the fix: the stage asked for changes on the current content -> the implementer is owed.
+		const before = await evaluateSettle(ctx.cwd);
+		assert.match(before!.entries[0].content, new RegExp(`#${n} \\(stage design\\)[\\s\\S]*re-dispatch the implementer`));
+		// The implementer fixes: a new commit on the judged file, finished AFTER the review landed.
+		sh(fx.repo, "checkout", "-q", branch);
+		writeFileSync(path.join(fx.repo, "page.css"), "fixed\n");
+		sh(fx.repo, "commit", "-qam", "fix contrast");
+		sh(fx.repo, "push", "-q", "origin", branch);
+		sh(fx.repo, "checkout", "-q", "main");
+		const s = readState(ctx.stateDir);
+		s[String(n)].endedAt = Date.now();
+		writeState(ctx.stateDir, s);
+		const after = await evaluateSettle(ctx.cwd);
+		const msg = after!.entries[0].content;
+		assert.match(msg, new RegExp(`await the reviewer[\\s\\S]*#${n}`), msg);
+		assert.ok(!/awaiting stage design/.test(msg), "the stage waits for the fresh review");
+	} finally { fx.cleanup(); }
 });
