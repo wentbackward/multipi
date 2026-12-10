@@ -24,7 +24,7 @@ operational lessons. Implementation history: `docs/superpowers/plans/`.
 - **TypeScript**: erasable-only syntax (no enums/namespaces/parameter properties), strict,
   `tsc --noEmit` (Node 24 type stripping runs the tests; there is no build step).
 - **Dependency rule**: `config.ts` / `state.ts` / `brief.ts` / `stopgate.ts` / `formatter.ts` /
-  `gate.ts` / `merge.ts` / `issues.ts` / `policy.ts` / `approvals.ts` / `liveness.ts` / `polish.ts` / `score.ts` / `modelselect.ts` / `stages.ts` / `stageprep.ts` / `plan.ts` are pure-node
+  `gate.ts` / `merge.ts` / `issues.ts` / `policy.ts` / `approvals.ts` / `liveness.ts` / `polish.ts` / `score.ts` / `modelselect.ts` / `stages.ts` / `stageprep.ts` / `plan.ts` / `vars.ts` are pure-node
   (testable without pi). Only `tools.ts` and `index.ts` import pi types.
 - **Contracts**: script exit codes are pinned in the design spec §2 and in each script's header;
   parsers in the extension key off them. Change a contract only in both places, with a DECISIONS.md
@@ -194,6 +194,13 @@ is a seam; never introduce undocumented ones.
   become the stage inputs, and a fresh directory holding the stage's `trusted_paths` files AS
   THEY ARE ON THE BASE (unset when the stage lists none) — a branch can rewrite its own copy
   of a capture script, never this one.
+- `MULTIPI_VAR_<NAME>` — config variables (spec 2026-12-09-config-variables §3), set by the
+  dispatch tool for a stage's `prepare` command only, next to the `MULTIPI_STAGE_*` seams:
+  one export per variable that has a value for the ticket (the ticket's `multipi:vars` stamp,
+  else the current project values), the name in upper case (`MULTIPI_VAR_SANDBOX`,
+  `MULTIPI_VAR_SPEC`). The command text itself is never rewritten; an unset variable is not
+  exported. A value is one path segment (`[A-Za-z0-9][A-Za-z0-9._-]*`), so it cannot hold a
+  slash, a space or a shell character.
 - `MULTIPI_SCENARIO_FILE` — the scenario file a judge run judges (one headless
   `scenario-judge` per scenario; the script decides green/red, never the agent).
 - `MULTIPI_SCENARIO_ID` — the scenario's id (the verdict's `id` must match it).

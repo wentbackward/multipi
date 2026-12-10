@@ -6,6 +6,7 @@ import { Type, type TSchema } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { allStages, loadConfig, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type StageSpec } from "./config.ts";
+import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
 import { dropPlanRecord, lintPlan, nextPlanStep, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
 import { readState, updateState, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
@@ -480,12 +481,86 @@ interface StageView {
 	record?: StageRecord;
 }
 
+// ---- variables (spec 2026-12-09-config-variables) ---------------------------
+
+/** The current values of the project variables (no `spec`); warnings are not repeated here. */
+const projectValues = (ctx: ToolContext): VarValues => resolveVars(ctx.cfg).values;
+
 /**
+ * The values a ticket's steps use (§4.3, §4.4): the ticket's stamp when its body carries
+ * one, else the CURRENT project values (`spec` is unset for an unstamped ticket).
+ */
+function ticketValues(ctx: ToolContext, body: string | null | undefined): VarValues {
+	if (!varsInUse(ctx)) return {};
+	return (body ? parseStamp(body) : null) ?? projectValues(ctx);
+}
+
+/**
+ * Does this config use variables at all — a `vars` entry, or a placeholder in a key that
+ * expands them? When it does not, nothing below runs: no stamp, no lint rule, no fingerprint
+ * salt, no extra tracker call (config-variables spec, criterion 13).
+ */
+function varsInUse(ctx: ToolContext): boolean {
+	if (Object.keys(ctx.cfg.vars).length > 0) return true;
+	return [ctx.cfg.plan.designDirection ?? "", ...ctx.cfg.stages.flatMap((s) => [...(s.paths ?? []), ...(s.trustedPaths ?? [])])].some((t) => placeholders(t).length > 0);
+}
+
+/** The status line with the current project values ([] when the config defines no variable). */
+function variablesLine(ctx: ToolContext): string[] {
+	const names = Object.keys(ctx.cfg.vars).sort();
+	if (names.length === 0) return [];
+	const values = projectValues(ctx);
+	return [`Variables: ${names.map((n) => `${n}=${Object.hasOwn(values, n) ? values[n] : "(unset)"}`).join(" ")}`];
+}
+
+/** A stage with its variables filled in for one ticket. */
+interface ResolvedStage {
+	paths?: string[];
+	trustedPaths?: string[];
+	/** Goes into the fingerprint: the values the stage used ("" = none). */
+	salt: string;
+	/** The `MULTIPI_VAR_*` exports of `prepare`. */
+	env: Record<string, string>;
+	/** Placeholders with no value: the stage is misconfigured for this ticket. */
+	missing: string[];
+}
+
+const stageUsesVars = (stage: StageSpec): boolean => [...(stage.paths ?? []), ...(stage.trustedPaths ?? [])].some((p) => placeholders(p).length > 0);
+
+/**
+ * Fill a stage's `paths` and `trusted_paths` for one ticket (§3). `body` null = the ticket
+ * body is unknown: a stage that uses a placeholder is then unresolved (fail closed). A loop
+ * with no variable and no placeholder gets the stage back unchanged, with an empty salt.
+ */
+function resolveStage(ctx: ToolContext, stage: StageSpec, body: string | null): ResolvedStage {
+	const uses = stageUsesVars(stage);
+	if (!varsInUse(ctx) || (!uses && !stage.prepare)) return { paths: stage.paths, trustedPaths: stage.trustedPaths, salt: "", env: {}, missing: [] };
+	const globs = [...(stage.paths ?? []), ...(stage.trustedPaths ?? [])];
+	if (body === null && uses) return { salt: "", env: {}, missing: [...new Set(globs.flatMap(placeholders))] };
+	const values = ticketValues(ctx, body);
+	const paths = stage.paths ? expandAll(stage.paths, values) : undefined;
+	const trusted = stage.trustedPaths ? expandAll(stage.trustedPaths, values) : undefined;
+	// The values the stage USED: every value when `prepare` gets them as exports, else the
+	// ones its globs name.
+	const named = new Set(globs.flatMap(placeholders));
+	const used = stage.prepare ? values : Object.fromEntries(Object.entries(values).filter(([k]) => named.has(k)));
+	return {
+		paths: paths?.texts,
+		trustedPaths: trusted?.texts,
+		salt: formatPairs(used),
+		env: stage.prepare ? varEnv(values) : {},
+		missing: [...new Set([...(paths?.missing ?? []), ...(trusted?.missing ?? [])])],
+	};
+}
+
+/**
+ * `ticketBody` null = the ticket body is unknown: a stage whose globs hold a `{{name}}`
+ * placeholder reads `pending` (fail closed).
  * The state of every configured `review` stage for one branch. `ticketLabels` null = the
  * labels are unknown (the tracker was not asked or did not answer): a `labels` filter then
  * APPLIES (fail closed). A branch whose ref does not resolve reads `pending` (fail closed).
  */
-function reviewStageViews(ctx: ToolContext, branch: string, ticket: number | null, ticketLabels: readonly string[] | null, state: DispatchState, records: Record<string, StageRecord>): StageView[] {
+function reviewStageViews(ctx: ToolContext, branch: string, ticket: number | null, ticketLabels: readonly string[] | null, state: DispatchState, records: Record<string, StageRecord>, ticketBody: string | null = null): StageView[] {
 	const stages = stagesAt(ctx.cfg.stages, "review");
 	if (stages.length === 0) return [];
 	const ref = branchRef(ctx.cfg.root, ctx.cfg.remote, branch);
@@ -494,9 +569,12 @@ function reviewStageViews(ctx: ToolContext, branch: string, ticket: number | nul
 		const record = ticket !== null ? records[stageKey(stage.name, ticket)] : undefined;
 		const running = ticket !== null && state[stageEntryKey(stage.name, ticket)]?.status === "running";
 		let fp: Fingerprint | null = null;
-		if (ref) {
+		// A placeholder with no value (or an unknown ticket body): misconfigured — the stage
+		// stays unsatisfied (config-variables spec §3), never skipped.
+		const rs = resolveStage(ctx, stage, ticketBody);
+		if (ref && rs.missing.length === 0) {
 			try {
-				fp = stageFingerprint(ctx.cfg.root, base, ref, stage.paths);
+				fp = stageFingerprint(ctx.cfg.root, base, ref, rs.paths, rs.salt);
 			} catch {
 				fp = null;
 			}
@@ -524,7 +602,8 @@ export function pendingStageLines(ctx: ToolContext, branches: readonly string[])
 	const state = readState(ctx.stateDir);
 	const records = readStageRecords(ctx.stateDir);
 	let issues: Issue[] | null = null;
-	if (required.some((s) => s.labels)) {
+	const inUse = varsInUse(ctx);
+	if (required.some((s) => s.labels || (inUse && (stageUsesVars(s) || s.prepare)))) {
 		try {
 			issues = listOpenIssues(ctx.repoSlug);
 		} catch {
@@ -534,8 +613,9 @@ export function pendingStageLines(ctx: ToolContext, branches: readonly string[])
 	const lines: string[] = [];
 	for (const branch of branches) {
 		const ticket = ticketOfBranch(state, branch);
-		const labels = issues && ticket !== null ? (issues.find((i) => i.number === ticket)?.labels ?? null) : null;
-		const open = reviewStageViews(ctx, branch, ticket, labels, state, records).filter((v) => v.stage.required && !stageSatisfied(v.state));
+		const issue = issues && ticket !== null ? issues.find((i) => i.number === ticket) : undefined;
+		const labels = issue?.labels ?? null;
+		const open = reviewStageViews(ctx, branch, ticket, labels, state, records, issue?.body ?? null).filter((v) => v.stage.required && !stageSatisfied(v.state));
 		if (open.length > 0) lines.push(`${branch}: ${open.map((v) => `${v.stage.name} (${v.state})`).join(", ")}`);
 	}
 	return lines;
@@ -587,19 +667,23 @@ async function dispatchStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole
 	const ref = branchRef(ctx.cfg.root, ctx.cfg.remote, branch);
 	if (!ref) return err(`branch ${branch} does not exist (locally or on ${ctx.cfg.remote})`);
 	const base = baseRef(ctx.cfg.root, ctx.cfg.remote, ctx.cfg.baseBranch);
+	const issue = await findOpenTicket(ctx.repoSlug, ticket);
+	if (!issue) return err(`ticket #${ticket} not found among open issues (already merged/closed?)`);
+	const rs = resolveStage(ctx, stage, issue.body);
+	if (rs.missing.length > 0) {
+		return err(`stage '${stage.name}' is misconfigured for #${ticket}: cannot resolve ${rs.missing.map((m) => `{{${m}}}`).join(", ")} in its paths / trusted_paths (the variable has no value${parseStamp(issue.body) ? " in the ticket's multipi:vars line" : "; the ticket has no multipi:vars line, so the current project values apply"}). The stage stays unsatisfied.`);
+	}
 	let fp: Fingerprint;
 	try {
-		fp = stageFingerprint(ctx.cfg.root, base, ref, stage.paths);
+		fp = stageFingerprint(ctx.cfg.root, base, ref, rs.paths, rs.salt);
 	} catch (e) {
 		return err(`stage '${stage.name}': cannot compare ${branch} with ${base}: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`);
 	}
-	const issue = await findOpenTicket(ctx.repoSlug, ticket);
-	if (!issue) return err(`ticket #${ticket} not found among open issues (already merged/closed?)`);
 	const prev = readStageRecords(ctx.stateDir)[stageKey(stage.name, ticket)];
 	const applies = labelsApply(stage, issue.labels);
 	if (!applies || fp.fingerprint === "") {
 		putStageRecord(ctx.stateDir, { stage: stage.name, ticket, branch, result: "skipped", round: prev?.round ?? 0, sha: fp.sha, fingerprint: "", at: Date.now() });
-		const why = !applies ? `the ticket carries none of the labels ${stage.labels!.join(", ")}` : stage.paths ? `the branch changes no file matching ${stage.paths.join(", ")}` : "the branch changes no file";
+		const why = !applies ? `the ticket carries none of the labels ${stage.labels!.join(", ")}` : rs.paths ? `the branch changes no file matching ${rs.paths.join(", ")}` : "the branch changes no file";
 		return text(`STAGE ${stage.name} #${ticket}: skipped — ${why}. No child was spawned; the stage is satisfied.`);
 	}
 	if (prev?.result === "APPROVE" && prev.fingerprint === fp.fingerprint) {
@@ -634,13 +718,14 @@ async function dispatchStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole
 				MULTIPI_STAGE_TICKET: String(ticket),
 				MULTIPI_STAGE_BASE: ctx.cfg.baseBranch,
 				MULTIPI_STAGE_OUT: outDir,
+				...rs.env,
 			};
 			delete env.MULTIPI_STAGE_TRUSTED;
 			let prep;
 			try {
-				if (stage.trustedPaths) {
+				if (rs.trustedPaths) {
 					const trusted = `${stem}.trusted`;
-					materializeTrusted(ctx.cfg.root, base, stage.trustedPaths, trusted);
+					materializeTrusted(ctx.cfg.root, base, rs.trustedPaths, trusted);
 					env.MULTIPI_STAGE_TRUSTED = trusted;
 				}
 				prep = await runPrepare({
@@ -680,7 +765,7 @@ async function dispatchStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole
 				stageOut: outDir,
 				stageFiles: listFiles(outDir),
 				textMode: role.textMode,
-				designDirection: designDirectionOnBase(ctx),
+				designDirection: designDirectionOnBase(ctx, ticketValues(ctx, issue.body)),
 			}),
 			worktree: cwd,
 			signal,
@@ -727,9 +812,12 @@ function planStagesOf(ctx: ToolContext): PlanStages {
 }
 
 /** The repo path of the design direction file when it EXISTS ON THE BASE (spec §4.4), else undefined. */
-function designDirectionOnBase(ctx: ToolContext): string | undefined {
-	const p = ctx.cfg.plan.designDirection;
-	if (!p) return undefined;
+function designDirectionOnBase(ctx: ToolContext, values: VarValues): string | undefined {
+	const raw = ctx.cfg.plan.designDirection;
+	if (!raw) return undefined;
+	const e = expand(raw, values);
+	if (e.missing.length > 0) return undefined; // misconfigured for this ticket: no path is named
+	const p = e.text;
 	try {
 		execFileSync("git", ["-C", ctx.cfg.root, "cat-file", "-e", `${baseRef(ctx.cfg.root, ctx.cfg.remote, ctx.cfg.baseBranch)}:${p}`], { stdio: "ignore" });
 		return p;
@@ -745,6 +833,27 @@ const readText = (p: string): string | null => {
 		return null;
 	}
 };
+
+/**
+ * `{{spec}}` for a `focus` dispatch (config-variables spec §2.2): the value stamped on the
+ * first open ticket the focus refers to (`#n`) that carries one; else unset. Best effort —
+ * a tracker that does not answer leaves it unset. No tracker call unless the config uses
+ * `{{spec}}` somewhere.
+ */
+function focusSpecVar(ctx: ToolContext, focus: string | undefined): string | undefined {
+	const refs = [...(focus ?? "").matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
+	if (refs.length === 0) return undefined;
+	try {
+		const open = listOpenIssues(ctx.repoSlug);
+		for (const n of refs) {
+			const v = parseStamp(open.find((i) => i.number === n)?.body ?? "")?.[SPEC_VAR];
+			if (v) return v;
+		}
+	} catch {
+		/* unset */
+	}
+	return undefined;
+}
 
 /** The sha that identifies what a plan was made from: the spec file's content, or the focus text. */
 function planSourceSha(ctx: ToolContext, spec: string | undefined, focus: string | undefined): string {
@@ -850,7 +959,7 @@ function appendToReport(ctx: ToolContext, key: string, block: string): void {
  * the plan record. A red lint is the result `plan-invalid`; the next step rides the report.
  * A BLOCKED or crashed analyst changes no record.
  */
-function analystCompletion(planPath: string, spec: string | undefined, focus: string | undefined): CompletionFn {
+function analystCompletion(planPath: string, spec: string | undefined, focus: string | undefined, values: VarValues = {}): CompletionFn {
 	return async (ctx, key) => {
 		if (readState(ctx.stateDir)[key]?.status !== "done") return;
 		const text = readText(planPath);
@@ -858,7 +967,12 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 		const specText = spec ? readText(path.resolve(ctx.cfg.root, spec)) : null;
 		const lint = text === null
 			? [`the analyst left no plan file at ${planPath}`]
-			: lintPlan(plan, { specHeadings: specText !== null ? specHeadings(specText) : undefined, design: !!ctx.cfg.plan.designDirection });
+			: lintPlan(plan, {
+				specHeadings: specText !== null ? specHeadings(specText) : undefined,
+				design: !!ctx.cfg.plan.designDirection,
+				stamp: formatStamp(values) ?? undefined,
+				unresolved: ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values).missing : [],
+			});
 		const sourceSha = planSourceSha(ctx, spec, focus);
 		updatePlanRecord(ctx.stateDir, (prev) => {
 			const same = prev && prev.key === key && prev.sourceSha === sourceSha;
@@ -873,6 +987,7 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 				lint,
 				tickets: same ? prev.tickets : {},
 				plans: same ? prev.plans : {},
+				...(Object.keys(values).length > 0 ? { vars: values } : {}),
 				at: Date.now(),
 			};
 		});
@@ -1144,6 +1259,12 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		const round = sameSource
 			? { round: prevPlan.round + 1, maxRounds: ctx.cfg.plan.maxRounds, lint: prevPlan.lint, reports: outstandingPlanFindings(prevPlan, planOf(prevPlan)) }
 			: undefined;
+		// Variables (config-variables spec §4.1): resolved ONCE, now, and put in the brief as
+		// the stamp line every ticket of the plan carries.
+		const resolved = varsInUse(ctx) ? resolveVars(ctx.cfg, { spec: params.spec ? specVar(params.spec) : focusSpecVar(ctx, params.focus) }) : { values: {}, warnings: [] };
+		for (const w of resolved.warnings) console.warn(`devloop: ${w}`);
+		const values = resolved.values;
+		const design = ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values) : undefined;
 		const analystEntry: DispatchEntry = {
 			pid: 0,
 			role: role.name,
@@ -1153,12 +1274,12 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		};
 		persistEntry(ctx, key, analystEntry);
 		const ac = spawnAndTrack(ctx, key, role, {
-			task: assembleAnalystBrief({ spec: params.spec, focus: params.focus, repoRoot: ctx.cfg.root, planPath, repoSlug: ctx.repoSlug, designDirection: ctx.cfg.plan.designDirection, round }),
+			task: assembleAnalystBrief({ spec: params.spec, focus: params.focus, repoRoot: ctx.cfg.root, planPath, repoSlug: ctx.repoSlug, designDirection: design && design.missing.length === 0 ? design.text : undefined, round, stamp: formatStamp(values) ?? undefined }),
 			worktree: ctx.cfg.root,
 			signal,
 			onUpdate,
 		});
-		attachCompletion(ctx, ac.promise, key, analystEntry, analystCompletion(planPath, params.spec, params.focus));
+		attachCompletion(ctx, ac.promise, key, analystEntry, analystCompletion(planPath, params.spec, params.focus, values));
 		return dispatchReceipt(ctx, role.name, key, undefined, analystEntry, { plan: planPath });
 	}
 
@@ -1372,7 +1493,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		resumed: !!prev,
 		reviewNote,
 		outstandingReview,
-		designDirection: designDirectionOnBase(ctx),
+		designDirection: designDirectionOnBase(ctx, ticketValues(ctx, issue.body)),
 	});
 	persistEntry(ctx, key, entry);
 	const ac = spawnAndTrack(ctx, key, role, { task: brief, worktree, signal, onUpdate });
@@ -1788,7 +1909,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 				const rev = state[`review-${i.number}`];
 				if (!impl?.branch || impl.status === "running" || rev?.status === "running") continue;
 				if (!storedReviewApproved(ctx, i.number)) continue;
-				const views = reviewStageViews(ctx, impl.branch, i.number, i.labels, state, records).filter((v) => v.stage.required);
+				const views = reviewStageViews(ctx, impl.branch, i.number, i.labels, state, records, i.body).filter((v) => v.stage.required);
 				const fixRound = (impl.endedAt ?? 0) > (rev?.endedAt ?? 0) && views.some((v) => v.record?.result === "CHANGES" && v.state !== "changes");
 				if (fixRound) {
 					staleReview.add(i.number);
@@ -2054,7 +2175,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 						if (!i.labels.includes("dl/in-review") && !i.labels.includes("dl/approved")) continue;
 						const branch = state[String(i.number)]?.branch;
 						if (!branch) continue;
-						for (const v of reviewStageViews(ctx, branch, i.number, i.labels, state, records)) {
+						for (const v of reviewStageViews(ctx, branch, i.number, i.labels, state, records, i.body)) {
 							stageRows.push(`| #${i.number} | ${v.stage.name} | ${v.stage.required ? "yes" : "no"} | ${stageStateText(v)} |`);
 						}
 					}
@@ -2098,7 +2219,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});

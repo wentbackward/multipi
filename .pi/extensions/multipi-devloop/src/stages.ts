@@ -104,7 +104,7 @@ export interface Fingerprint {
  * keeps it; a new commit that changes one of them changes it. No file left ⇒ "".
  * Throws when a ref does not resolve (the caller fails closed).
  */
-export function stageFingerprint(root: string, base: string, head: string, paths?: readonly string[]): Fingerprint {
+export function stageFingerprint(root: string, base: string, head: string, paths?: readonly string[], salt = ""): Fingerprint {
 	const sha = git(root, ["rev-parse", "--verify", `${head}^{commit}`]).trim();
 	const mergeBase = git(root, ["merge-base", base, sha]).trim();
 	let files = git(root, ["diff", "--name-only", "--no-renames", "-z", mergeBase, sha]).split("\0").filter(Boolean);
@@ -117,6 +117,9 @@ export function stageFingerprint(root: string, base: string, head: string, paths
 		if (m) blobs.set(m[2], m[1]);
 	}
 	const lines = files.map((f) => `${f} ${blobs.get(f) ?? "-"}`);
+	// `salt`: the resolved variable values the stage used (config-variables spec §4.5) — a
+	// changed value makes the stage run again. Empty = the hash of a loop without variables.
+	if (salt) lines.push(`# vars ${salt}`);
 	return { fingerprint: createHash("sha256").update(lines.join("\n")).digest("hex"), sha, files };
 }
 

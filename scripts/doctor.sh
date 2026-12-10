@@ -325,6 +325,7 @@ import os from "node:os";
 import path from "node:path";
 const { loadConfig, allStages } = await import(process.env.ROLES_SRC + "/config.ts");
 const { discoverRoles, isPinnedRole } = await import(process.env.ROLES_SRC + "/roles.ts");
+const { resolveVars, placeholders, varFileProblem, isVarName, SPEC_VAR } = await import(process.env.ROLES_SRC + "/vars.ts");
 const cfg = loadConfig(process.cwd());
 if (cfg) {
   const bundled = [path.join(process.env.ROLES_SRC, "..", "agents"), path.join(process.env.ROLES_SRC, "..", "..", "agents")].find((d) => existsSync(d)) ?? "";
@@ -361,6 +362,42 @@ if (cfg) {
     if (role.contract === "score" && !st.rubric) { console.log("problem\t" + label + ": the role has contract score and the stage has no rubric"); continue; }
     console.log("ok\t" + label);
     if (st.prepare && !st.trustedPaths) console.log("note\t" + "stage " + st.name + ": prepare is set without trusted_paths — a script it runs comes from the branch under review");
+  }
+  // Variables (spec 2026-12-09-config-variables): the raw block shows what the parser
+  // dropped; the values are the CURRENT ones (a ticket keeps the values of its stamp).
+  let rawCfg = {};
+  try { rawCfg = JSON.parse(readFileSync(process.env.MULTIPI_CONFIG || path.join(cfg.root, ".devloop.json"), "utf8")); } catch { /* reported above */ }
+  const rawVars = rawCfg.vars && typeof rawCfg.vars === "object" && !Array.isArray(rawCfg.vars) ? rawCfg.vars : {};
+  const now = resolveVars(cfg).values;
+  for (const [name, def] of Object.entries(rawVars)) {
+    if (!isVarName(name)) { console.log("problem\tvars: the name " + JSON.stringify(name) + " is invalid (use [a-z][a-z0-9_]*)"); continue; }
+    if (name === SPEC_VAR) { console.log("problem\tvars." + name + ": the name is reserved for the built-in variable"); continue; }
+    if (!Object.hasOwn(cfg.vars, name)) { console.log("problem\tvars." + name + ": neither a string nor {file: <repo path>}"); continue; }
+    const d = cfg.vars[name];
+    const problem = typeof d === "string" ? null : varFileProblem(cfg.root, d.file);
+    if (problem) console.log("problem\tvars." + name + ": " + problem + " (" + d.file + ")");
+    else if (!Object.hasOwn(now, name)) console.log("problem\tvars." + name + ": the value is not one path segment ([A-Za-z0-9][A-Za-z0-9._-]*), so the variable is unset");
+    else console.log("ok\tvars." + name + " = " + now[name] + (typeof d === "string" ? "" : " (first line of " + d.file + ")"));
+  }
+  const known = new Set([...Object.keys(cfg.vars), SPEC_VAR]);
+  const expanding = [["plan.design_direction", [cfg.plan.designDirection || ""]]];
+  for (const st of cfg.stages) expanding.push(["stages[" + st.name + "].paths", st.paths || []], ["stages[" + st.name + "].trusted_paths", st.trustedPaths || []]);
+  for (const [key, texts] of expanding) {
+    for (const name of new Set(texts.flatMap(placeholders))) {
+      if (!known.has(name)) console.log("problem\t" + key + " names {{" + name + "}}, which is no known variable (known: " + [...known].sort().join(", ") + ")");
+    }
+  }
+  // A placeholder anywhere else is literal text: say so once per key.
+  const literal = [];
+  const walk = (v, key) => {
+    if (typeof v === "string") { if (placeholders(v).length > 0) literal.push(key); }
+    else if (Array.isArray(v)) v.forEach((x, i) => walk(x, key + "[" + i + "]"));
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, key ? key + "." + k : k);
+  };
+  walk(rawCfg, "");
+  for (const key of literal) {
+    if (key === "plan.design_direction" || /^stages\[\d+\]\.(paths|trusted_paths)\[\d+\]$/.test(key) || key.startsWith("vars.")) continue;
+    console.log("note\t" + key + " holds a {{name}} placeholder, but this key does not expand variables: the text is literal" + (/\.prepare$/.test(key) ? " (a prepare command reads the MULTIPI_VAR_<NAME> exports)" : ""));
   }
   const wantImage = roles.filter((r) => r.inputs === "image");
   if (wantImage.length > 0) {

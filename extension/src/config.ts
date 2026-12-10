@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { parseVarsBlock, type VarDef } from "./vars.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -133,6 +134,9 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"plan.review",
 	"plan.max_rounds",
 	"plan.design_direction",
+	"vars",
+	"vars.<name>",
+	"vars.<name>.file",
 ] as const;
 
 /** Permission-policy posture (permission-policy spec §3): what an UNMATCHED call does. */
@@ -210,6 +214,8 @@ export interface DevloopConfig {
 	stages: StageSpec[];
 	/** The plan loop's knobs (`plan.*`); always present. */
 	plan: PlanConfig;
+	/** Project variables for the path keys that expand `{{name}}` (spec 2026-12-09-config-variables). */
+	vars: Record<string, VarDef>;
 }
 
 export interface Paths {
@@ -498,6 +504,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		roles: parseRolesBlock(raw.roles),
 		stages: parseStagesBlock(raw.stages, (w) => console.warn(`devloop config: ${w}`)),
 		plan: parsePlanBlock(raw.plan),
+		vars: parseVarsBlock(raw.vars, (w) => console.warn(`devloop config: ${w}`)),
 	};
 }
 
