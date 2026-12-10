@@ -149,7 +149,7 @@ cmd_show() {
   echo "additionalDirectories (computed from .devloop.json):"
   echo "    $DL_ROOT                  self: the repo tree"
   echo "    $(dl_worktree_dir)         worktrees"
-  echo "    $(dl_notes_dir)            notes"
+  echo "    $(dl_notes_dir || true)            notes"
   echo "    $(dl_gate_dir)             gate worktree"
   local total cls n i
   total=$(( $(json_len rulesByClass.deny <<<"$EVAL_JSON") + $(json_len rulesByClass.ask <<<"$EVAL_JSON") + $(json_len rulesByClass.allow <<<"$EVAL_JSON") ))

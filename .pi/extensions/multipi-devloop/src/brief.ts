@@ -412,7 +412,9 @@ ${r.lint.length > 0 ? `\nLint errors (the machine):\n${r.lint.map((e) => `- ${e}
 Keep the text of every OTHER ticket byte-for-byte: an unchanged ticket keeps its acceptance,
 a changed one is reviewed again. Change a ticket only where a finding or a lint error needs it.
 `
-		: "";
+		: `
+The plan file does not exist yet. Do not read other plan files in the notes folder; plan from ${i.spec ? "the spec" : "the assignment"} only.
+`;
 	return `Work at ${i.repoRoot}.
 
 ## Assignment

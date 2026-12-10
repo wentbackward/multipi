@@ -84,6 +84,7 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"scenarios.sealed",
 	"child_silence_minutes",
 	"notes_dir",
+	"reports_dir",
 	"logs_dir",
 	"heavy",
 	"heavy.slots",
@@ -196,7 +197,10 @@ export interface DevloopConfig {
 	scenarios?: ScenariosConfig | false;
 	/** Watchdog: kill a child that emits no output for this many minutes (default 30). */
 	childSilenceMinutes: number;
+	/** May hold `{{name}}` placeholders of project variables (spec 2026-12-10-state-dir-variables). */
 	notesDir?: string;
+	/** Child reports folder (default <stateDir>/reports); may hold placeholders like `notesDir`. */
+	reportsDir?: string;
 	logsDir?: string;
 	heavy: HeavyConfig;
 	stopGate: StopGateConfig;
@@ -220,7 +224,10 @@ export interface DevloopConfig {
 
 export interface Paths {
 	stateDir: string;
+	/** `notesDir` and `reportsDir` are TEMPLATES here: a `{{name}}` placeholder is still in the
+	 * text. The session value comes from sessionpaths.ts (`sessionPaths`), never from this. */
 	notesDir: string;
+	reportsDir: string;
 	logsDir: string;
 	gateDir: string;
 	worktreeDir: string;
@@ -484,6 +491,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		scenarios,
 		childSilenceMinutes: num(raw.child_silence_minutes, 30),
 		notesDir: str(raw.notes_dir) || undefined,
+		reportsDir: str(raw.reports_dir) || undefined,
 		logsDir: str(raw.logs_dir) || undefined,
 		heavy: {
 			slots: num(h.slots, 2),
@@ -545,6 +553,7 @@ export function resolvePaths(cfg: DevloopConfig, env: NodeJS.ProcessEnv = proces
 	return {
 		stateDir: state,
 		notesDir: path.resolve(resolveOpt(cfg.notesDir) || path.join(state, "notes")),
+		reportsDir: path.resolve(resolveOpt(cfg.reportsDir) || path.join(state, "reports")),
 		logsDir: path.resolve(resolveOpt(cfg.logsDir) || path.join(state, "logs")),
 		gateDir: path.resolve(resolveOpt(cfg.gateWorktree) || path.join(wt, "gate")),
 		worktreeDir: wt,

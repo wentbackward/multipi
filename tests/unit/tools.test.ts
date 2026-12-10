@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, existsSync, readFileSync, renameSync, chmodSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { makeTools, evaluateSettle, buildContext, cancelImpl, classifyReport, finishEntry, findOpenTicket, testSeams } from "../../extension/src/tools.ts";
 import { readState, writeState, type DispatchEntry } from "../../extension/src/state.ts";
 import { readStageRecords } from "../../extension/src/stages.ts";
 import { readPlanRecord } from "../../extension/src/plan.ts";
+import { loadConfig } from "../../extension/src/config.ts";
+import { resolveSessionPaths } from "../../extension/src/sessionpaths.ts";
+import { loadState as loadLiveness, writeState as writeLiveness } from "../../extension/src/liveness.ts";
+import { readGatePipeline } from "../../extension/src/stopgate.ts";
 import { issueComments, issueLabels } from "../../extension/src/issues.ts";
 import { tmpdir } from "node:os";
 import { makeFixture, spyProcessKill } from "../fixtures.ts";
@@ -2716,5 +2720,171 @@ test("variables: a stage glob with {{sandbox}} matches only files of the STAMPED
 		assert.equal(readFileSync(path.join(ctx.paths.logsDir, `stage-design-${mine.n}`, "vars.txt"), "utf8"), "alpha prd {{sandbox}}");
 		assert.equal(stageRecord(ctx, mine.n).result, "APPROVE");
 		assert.match(textOf(await call(ctx, "devloop_gate", { branches: [mine.branch] })), /GATE GREEN/);
+	} finally { fx.cleanup(); }
+});
+
+// ---- the session folders (spec 2026-12-10-state-dir-variables) ----------------
+
+const SESSION_DIRS = (fx: ReturnType<typeof makeFixture>) => ({
+	notes_dir: `${fx.dir}/out/notes/{{sandbox}}`,
+	reports_dir: `${fx.dir}/out/reports/{{sandbox}}`,
+});
+
+/** A fixture whose notes and reports folders name `{{sandbox}}` (ACTIVE_MODEL = alpha). */
+function sessionFixture(extra: Record<string, unknown> = {}, files: Record<string, string> = {}) {
+	const fx = varsFixture(extra, files);
+	writeFileSync(fx.config, JSON.stringify({ ...JSON.parse(readFileSync(fx.config, "utf8")), ...SESSION_DIRS(fx), ...extra }));
+	sh(fx.repo, "commit", "-qam", "session folders");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	return fx;
+}
+
+/** What the extension's session_start does: resolve the folders once and record them. */
+function startSession(fx: ReturnType<typeof makeFixture>): void {
+	const r = resolveSessionPaths(loadConfig(fx.repo)!);
+	assert.ok(r.paths, r.errors.join("; "));
+	writeLiveness(path.join(process.env.MULTIPI_HOME!, "proj"), { schema: 1, sessionId: "s1", pid: process.pid, state: "active", tool: null, lastEventAt: Date.now(), lastTickAt: Date.now(), lastWakeSeq: -1, paths: r.paths });
+}
+
+/** `scripts/paths.sh <sub>` in the fixture repo: stdout (trimmed), stderr and the rc. */
+function pathsSh(fx: ReturnType<typeof makeFixture>, sub: string): { out: string; err: string; rc: number } {
+	const r = spawnSync("bash", [path.join(ROOT, "scripts", "paths.sh"), sub], { cwd: fx.repo, env: { ...process.env }, encoding: "utf8" });
+	return { out: r.stdout.trim(), err: r.stderr, rc: r.status ?? -1 };
+}
+
+test("session folders: plan files, PR notes, HANDOFF.md and child reports go under the session value; the stop gate reads the verdicts there; paths.sh prints the same paths with and without a session", async () => {
+	const fx = sessionFixture();
+	try {
+		// without a session: resolved from the current values, the same in both resolvers
+		let ctx = ctxWithAgents(fx);
+		assert.equal(ctx.session.recorded, false);
+		assert.equal(ctx.paths.notesDir, path.join(fx.dir, "out", "notes", "alpha"));
+		assert.equal(ctx.paths.reportsDir, path.join(fx.dir, "out", "reports", "alpha"));
+		assert.equal(pathsSh(fx, "notes-dir").out, ctx.paths.notesDir);
+		assert.equal(pathsSh(fx, "reports-dir").out, ctx.paths.reportsDir);
+		// with a session: the record
+		startSession(fx);
+		ctx = ctxWithAgents(fx);
+		assert.equal(ctx.session.recorded, true);
+		assert.deepEqual(ctx.session.vars, { sandbox: "alpha" });
+		assert.equal(pathsSh(fx, "notes-dir").out, ctx.paths.notesDir);
+		assert.equal(pathsSh(fx, "reports-dir").out, ctx.paths.reportsDir);
+		assert.equal(pathsSh(fx, "notes").rc, 2, "notes needs a branch");
+		assert.equal(spawnSync("bash", [path.join(ROOT, "scripts", "paths.sh"), "notes", "feat/1-x"], { cwd: fx.repo, encoding: "utf8" }).stdout.trim(), path.join(ctx.paths.notesDir, "pr-feat_1-x.md"));
+		// the analyst: plan file and report
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		assert.match(textOf(res), new RegExp(`plan file: ${ctx.paths.notesDir}/tickets-prd-md\\.md`));
+		assert.match(textOf(res), new RegExp(`report: ${ctx.paths.reportsDir}/analyst-prd-md\\.md`));
+		await waitTerminal(ctx, "analyst-prd-md");
+		const reportFile = path.join(fx.dir, "out", "reports", "alpha", "analyst-prd-md.md");
+		for (let i = 0; i < 400 && !existsSync(reportFile); i++) await new Promise((r) => setTimeout(r, 25));
+		assert.ok(existsSync(reportFile), "the child report is under reports/alpha");
+		assert.ok(!existsSync(path.join(ctx.stateDir, "reports")), "nothing is written to the default reports folder");
+		// the handoff
+		await call(ctx, "devloop_pause", {});
+		assert.ok(existsSync(path.join(fx.dir, "out", "notes", "alpha", "HANDOFF.md")), "HANDOFF.md is under notes/alpha");
+		// the stop gate's review ledger reads the session's reports folder
+		writeFileSync(path.join(ctx.paths.reportsDir, "review-7.md"), "Fine.\n\nVERDICT: APPROVE\n");
+		assert.deepEqual(readGatePipeline(ctx.stateDir, ctx.paths.reportsDir), [7]);
+		assert.match(textOf(await call(ctx, "devloop_status", {})), new RegExp(`^Session folders \\(recorded at session start\\): notes ${ctx.paths.notesDir} · reports ${ctx.paths.reportsDir} · sandbox=alpha$`, "m"));
+	} finally { fx.cleanup(); }
+});
+
+test("session folders: a value that changes during the session stops new dispatches and status names the variable and both values; the folders stay those of the session", async () => {
+	const fx = sessionFixture();
+	try {
+		startSession(fx);
+		writeFileSync(path.join(fx.repo, "ACTIVE_MODEL"), "beta\n");
+		const ctx = ctxWithAgents(fx);
+		assert.equal(ctx.paths.notesDir, path.join(fx.dir, "out", "notes", "alpha"), "the recorded folder, not the new value");
+		assert.equal(pathsSh(fx, "reports-dir").out, path.join(fx.dir, "out", "reports", "alpha"));
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), /variable `sandbox` changed during the session \(was `alpha`, now `beta`\): end the session and start a new one/);
+		assert.equal(readState(ctx.stateDir)["analyst-prd-md"], undefined, "no child was dispatched");
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /^STOPPED: variable `sandbox` changed during the session \(was `alpha`, now `beta`\): end the session and start a new one$/m);
+		assert.ok(!existsSync(path.join(fx.dir, "out", "notes", "beta")), "nothing is written under the new value");
+		// a new session takes the new value
+		const st = path.join(process.env.MULTIPI_HOME!, "proj");
+		writeLiveness(st, { ...loadLiveness(st)!, state: "ended" });
+		assert.equal(ctxWithAgents(fx).paths.notesDir, path.join(fx.dir, "out", "notes", "beta"));
+	} finally { fx.cleanup(); }
+});
+
+test("session folders: a ticket stamped for another value is refused with the ticket, the variable and both values; a ticket with no stamp is not", async () => {
+	const fx = sessionFixture();
+	try {
+		startSession(fx);
+		const ctx = ctxWithAgents(fx);
+		const other = createIssue(fx, "Other scope", "Do it.\n<!-- multipi:vars sandbox=beta spec=prd -->\n");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: other });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), new RegExp(`ticket #${other} belongs to another scope: its multipi:vars line gives sandbox=beta, and this session's notes and reports folders use sandbox=alpha`));
+		assert.equal(readState(ctx.stateDir)[String(other)], undefined);
+		const plain = createIssue(fx, "No stamp", "Do it.\n");
+		fakeReport(fx, "Done.\n\nSTATUS: DONE\n");
+		try {
+			const ok = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: plain });
+			assert.equal(ok.isError ?? false, false, textOf(ok));
+			await waitTerminal(ctx, String(plain));
+		} finally { delete process.env.FAKE_PI_REPORT; }
+	} finally { fx.cleanup(); }
+});
+
+test("session folders fail closed: an unset variable, an unknown variable and {{spec}} stop the start with an error that names the key and the variable", async () => {
+	const fx = sessionFixture({}, { "ACTIVE_MODEL": "not a segment/x\n" });
+	try {
+		assert.throws(() => buildContext(fx.repo), /the session cannot start — notes_dir: the variable \{\{sandbox\}\} has no value .*reports_dir: the variable \{\{sandbox\}\} has no value/);
+		const res = await call({ cwd: fx.repo } as ReturnType<typeof ctxWithAgents>, "devloop_status", {});
+		assert.match(textOf(res), /devloop unavailable here: the session cannot start — notes_dir: the variable \{\{sandbox\}\} has no value/);
+		const sh1 = pathsSh(fx, "notes-dir");
+		assert.equal(sh1.rc, 2);
+		assert.equal(sh1.out, "", "never an empty segment, never the literal text");
+		assert.match(sh1.err, /notes_dir: the variable \{\{sandbox\}\} has no value/);
+		const cfg = JSON.parse(readFileSync(fx.config, "utf8"));
+		writeFileSync(fx.config, JSON.stringify({ ...cfg, notes_dir: `${fx.dir}/n/{{spec}}`, reports_dir: `${fx.dir}/r/{{nope}}` }));
+		writeFileSync(path.join(fx.repo, "ACTIVE_MODEL"), "alpha\n");
+		assert.throws(() => buildContext(fx.repo), /notes_dir: \{\{spec\}\} is not available in this key.*reports_dir: \{\{nope\}\} names no variable of the `vars` block/);
+		assert.equal(resolveSessionPaths(loadConfig(fx.repo)!).paths, undefined, "session_start records no paths");
+	} finally { fx.cleanup(); }
+});
+
+test("a new plan never starts on an old plan file: round 1 moves it into the archive and the brief says so; round 2 keeps the plan file in place", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(ctx.paths.notesDir, { recursive: true });
+		writeFileSync(planPath, "# The plan of an earlier model\n");
+		const echo = path.join(fx.dir, "brief.txt");
+		try {
+			// round 1
+			process.env.FAKE_PI_ECHO_TASK = echo;
+			let res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+			assert.equal(res.isError ?? false, false, textOf(res));
+			const m = /old plan file: moved to (\S+)/.exec(textOf(res));
+			assert.ok(m, `the receipt names the archived path:\n${textOf(res)}`);
+			assert.match(m[1], new RegExp(`^${ctx.stateDir}/archive/\\d{8}T\\d{6}Z/notes/tickets-prd-md\\.md$`));
+			assert.equal(readFileSync(m[1], "utf8"), "# The plan of an earlier model\n");
+			assert.ok(!existsSync(planPath), "the analyst starts without the old plan file");
+			await waitTerminal(ctx, "analyst-prd-md");
+			assert.match(readFileSync(echo, "utf8"), /The plan file does not exist yet\. Do not read other plan files in the notes folder; plan from the spec only\./);
+			delete process.env.FAKE_PI_ECHO_TASK;
+			// the analyst writes a plan that fails the lint (no coverage): the plan stays drafted
+			await runAnalyst(fx, ctx, `# Plan\n\n${planTicket("Store notes")}\n## Out of scope\n- sync\n`);
+			assert.equal(readPlanRecord(ctx.stateDir)!.state, "drafted");
+			// round 2
+			process.env.FAKE_PI_ECHO_TASK = echo;
+			res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+			assert.equal(res.isError ?? false, false, textOf(res));
+			assert.ok(!/old plan file/.test(textOf(res)), "round 2 archives nothing");
+			assert.ok(existsSync(planPath), "round 2 keeps the plan file in place");
+			await waitTerminal(ctx, "analyst-prd-md");
+			assert.match(readFileSync(echo, "utf8"), /Plan round 2\/3/);
+			assert.ok(!/The plan file does not exist yet/.test(readFileSync(echo, "utf8")));
+		} finally {
+			delete process.env.FAKE_PI_ECHO_TASK;
+		}
 	} finally { fx.cleanup(); }
 });

@@ -6874,5 +6874,78 @@ console.log(Object.keys(pi.handlers).join(",") || "-", await ask({ path: process
   pass "guard rule: a store role (scenario-writer) loads no guard" ||
   fail "guard rule: the scenario-writer was guarded (got: $(prg_probe scenario-writer))"
 
+# --- the session folders (spec 2026-12-10-state-dir-variables) --------------------
+# notes_dir and reports_dir expand project variables. The shell side of the ONE resolver
+# (paths.sh, dl_notes_dir, dl_reports_dir) prints the live session's record, else the
+# pure-node resolver's answer; an unresolved placeholder fails closed (rc 2, nothing
+# printed). The watcher measures progress in the session's reports folder and prints
+# the one line of a changed value; the doctor shows the folders and fails on {{spec}}.
+sdhome="$work/sd/home"; sdrepo="$work/sd/project"; sdstate="$sdhome/project"
+mkdir -p "$sdrepo" "$sdstate"
+git -C "$sdrepo" init -q -b main
+printf 'alpha\n' >"$sdrepo/ACTIVE_MODEL"
+sd_cfg() { # sd_cfg NOTES REPORTS — write the fixture config
+  printf '{"base_branch":"main","checks":[{"name":"unit","command":"true","heavy":false}],"vars":{"sandbox":{"file":"ACTIVE_MODEL"}},"notes_dir":"%s","reports_dir":"%s"}\n' "$1" "$2" >"$sdrepo/.devloop.json"
+}
+sd_paths() { (cd "$sdrepo" && env MULTIPI_HOME="$sdhome" bash "$plugin/scripts/paths.sh" "$@" 2>"$work/sd/err"); }
+sd_cfg "$work/sd/out/notes/{{sandbox}}" "$work/sd/out/reports/{{sandbox}}"
+expect "paths.sh notes-dir fills the variable (no session)" "$work/sd/out/notes/alpha" "$(sd_paths notes-dir)"
+expect "paths.sh reports-dir fills the variable (no session)" "$work/sd/out/reports/alpha" "$(sd_paths reports-dir)"
+expect "paths.sh notes <branch> is under the session's notes folder" "$work/sd/out/notes/alpha/pr-feat_1-x.md" "$(sd_paths notes feat/1-x)"
+# A live session recorded alpha; the variable then moves to beta: the record wins.
+sleep 300 & SDPID=$!
+sd_sidecar() { # sd_sidecar STATE PID [CHANGED_JSON]
+  printf '{"schema":1,"sessionId":"s","pid":%s,"state":"%s","tool":{"name":"bash","startedAt":%s,"seq":1},"lastEventAt":%s,"lastTickAt":%s,"lastWakeSeq":-1,"paths":{"notes":"%s","reports":"%s","vars":{"sandbox":"alpha"}%s}}\n' \
+    "$2" "$1" "$LV_NOW" "$LV_NOW" "$LV_NOW" "$work/sd/out/notes/alpha" "$work/sd/out/reports/alpha" "${3:-}" >"$sdstate/orchestrator-state.json"
+}
+sd_sidecar active "$SDPID"
+printf 'beta\n' >"$sdrepo/ACTIVE_MODEL"
+expect "paths.sh prints the RECORDED notes folder during a session" "$work/sd/out/notes/alpha" "$(sd_paths notes-dir)"
+expect "paths.sh prints the RECORDED reports folder during a session" "$work/sd/out/reports/alpha" "$(sd_paths reports-dir)"
+# The watcher: progress is measured in the session's reports folder, and a changed value
+# is reported in one line (ledgered once).
+mkdir -p "$work/sd/out/reports/alpha"
+printf '# r\n' >"$work/sd/out/reports/alpha/1.md"
+# An mtime later than every other artifact (the folder itself is as new as this run).
+touch -d "@4000000000" "$work/sd/out/reports/alpha/1.md"
+sd_sidecar active "$SDPID" ',"changed":{"name":"sandbox","was":"alpha","now":"beta"}'
+sd_watch() { (cd "$sdrepo" && env MULTIPI_HOME="$sdhome" MULTIPI_WATCH_NOW_MS="$LV_NOW" bash "$plugin/scripts/multipi-watch.sh" 2>&1); }
+out=$(sd_watch); sd_watch >/dev/null
+echo "$out" | grep -qF 'watch: variable `sandbox` changed during the session (was `alpha`, now `beta`): end the session and start a new one' &&
+  pass "the watcher reports the changed variable in one line" || fail "no changed-variable line from the watcher: $out"
+expect "the watcher ledgers the changed variable once" "1" "$(grep -c 'VARS-CHANGED session=' "$sdstate/watch.log" 2>/dev/null)"
+grep -q "\"artifactMs\": *4000000000000" "$sdstate/watch-stall.json" 2>/dev/null &&
+  pass "the watcher sees the progress in the session's reports folder" ||
+  fail "the watcher did not read the session's reports folder: $(cat "$sdstate/watch-stall.json" 2>/dev/null)"
+# The session ended (or its pid died): the record is not used; the current value applies.
+sd_sidecar ended "$SDPID"
+expect "an ended session's record is not used" "$work/sd/out/notes/beta" "$(sd_paths notes-dir)"
+kill "$SDPID" 2>/dev/null; wait "$SDPID" 2>/dev/null
+sd_sidecar active "$SDPID"
+expect "a dead session's record is not used" "$work/sd/out/reports/beta" "$(sd_paths reports-dir)"
+rm -f "$sdstate/orchestrator-state.json"
+out=$(cd "$sdrepo" && MULTIPI_HOME="$sdhome" bash "$plugin/scripts/doctor.sh" 2>&1)
+echo "$out" | grep -qF "session folders (current values: sandbox=beta): notes $work/sd/out/notes/beta, reports $work/sd/out/reports/beta" &&
+  pass "doctor shows the resolved session folders" || fail "doctor shows no session folders line"
+# Fail closed: a value that is not one path segment, then {{spec}} and an unknown name.
+printf 'not a segment/x\n' >"$sdrepo/ACTIVE_MODEL"
+out=$(sd_paths notes-dir); rc=$?
+expect "an unset variable in notes_dir is rc 2" "2" "$rc"
+expect "an unset variable prints no path" "" "$out"
+grep -qF 'notes_dir: the variable {{sandbox}} has no value' "$work/sd/err" &&
+  pass "the error names the key and the variable" || fail "paths.sh error: $(cat "$work/sd/err")"
+printf 'alpha\n' >"$sdrepo/ACTIVE_MODEL"
+sd_cfg "$work/sd/n/{{spec}}" "$work/sd/r/{{nope}}"
+out=$(cd "$sdrepo" && MULTIPI_HOME="$sdhome" bash "$plugin/scripts/doctor.sh" 2>&1)
+echo "$out" | grep -qF 'PROBLEM notes_dir: {{spec}} is not available in this key' &&
+  pass "doctor fails on {{spec}} in notes_dir" || fail "no PROBLEM for {{spec}} in notes_dir"
+echo "$out" | grep -qF 'PROBLEM reports_dir: {{nope}} names no variable of the `vars` block' &&
+  pass "doctor fails on an unknown placeholder in reports_dir" || fail "no PROBLEM for the unknown placeholder in reports_dir"
+sd_paths reports-dir >/dev/null; expect "{{spec}} / unknown placeholder: paths.sh is rc 2" "2" "$?"
+# No placeholder: the plain shell path, and the new default <state>/reports.
+printf '{"base_branch":"main","checks":[{"name":"unit","command":"true","heavy":false}]}\n' >"$sdrepo/.devloop.json"
+expect "reports-dir defaults to <state>/reports" "$sdstate/reports" "$(sd_paths reports-dir)"
+expect "notes-dir default is unchanged" "$sdstate/notes" "$(sd_paths notes-dir)"
+
 echo "smoke: $passed passed, $failed failed (work dir $work)"
 [ "$failed" -eq 0 ]

@@ -1019,3 +1019,48 @@ test("watchdog auto-start is TUI-only: a tui session_start spawns, an rpc sessio
 		fx.cleanup();
 	}
 });
+
+test("session folders (spec 2026-12-10): session_start records the resolved notes and reports folders in the sidecar; an unresolved variable records none", async () => {
+	const fx = makeFixture(BASE_CONFIG);
+	const home = path.join(fx.dir, "home");
+	const stDir = path.join(home, "proj");
+	const saved = { home: process.env.MULTIPI_HOME, child: process.env.MULTIPI_CHILD, role: process.env.MULTIPI_CHILD_ROLE };
+	process.env.MULTIPI_HOME = home;
+	delete process.env.MULTIPI_CHILD;
+	delete process.env.MULTIPI_CHILD_ROLE;
+	const errors: string[] = [];
+	const savedError = console.error;
+	console.error = (...a: unknown[]) => { errors.push(a.join(" ")); };
+	try {
+		writeFileSync(fx.config, JSON.stringify({ ...JSON.parse(BASE_CONFIG), vars: { sandbox: { file: "ACTIVE_MODEL" } }, notes_dir: `${fx.dir}/out/notes/{{sandbox}}`, reports_dir: `${fx.dir}/out/reports/{{sandbox}}` }));
+		writeFileSync(path.join(fx.repo, "ACTIVE_MODEL"), "alpha\n");
+		await withCwd(fx.repo, async () => {
+			const { hooks } = fakePiLoadOrchestrator();
+			const ctx = { cwd: fx.repo, hasUI: false, mode: "rpc", sessionManager: { getSessionId: () => "sess-a" } } as never;
+			const fire = (name: string, event: unknown) => Promise.all(hooks.filter((h) => h.name === name).map((h) => h.fn(event, ctx)));
+			await fire("session_start", { reason: "startup" });
+			assert.deepEqual(loadState(stDir)!.paths, { notes: path.join(fx.dir, "out", "notes", "alpha"), reports: path.join(fx.dir, "out", "reports", "alpha"), vars: { sandbox: "alpha" } });
+			// the value changes: the record keeps the session value (tool events rewrite the sidecar)
+			writeFileSync(path.join(fx.repo, "ACTIVE_MODEL"), "beta\n");
+			await fire("tool_execution_start", { toolName: "bash" });
+			assert.equal(loadState(stDir)!.paths!.notes, path.join(fx.dir, "out", "notes", "alpha"));
+			await fire("session_shutdown", {});
+			// a NEW session takes the new value
+			await fire("session_start", { reason: "startup" });
+			assert.deepEqual(loadState(stDir)!.paths!.vars, { sandbox: "beta" });
+			await fire("session_shutdown", {});
+			// an unset variable: no record, and the error names the key and the variable
+			writeFileSync(path.join(fx.repo, "ACTIVE_MODEL"), "not a segment/x\n");
+			await fire("session_start", { reason: "startup" });
+			assert.equal(loadState(stDir)!.paths, undefined);
+			assert.ok(errors.some((e) => /the session cannot start — notes_dir: the variable \{\{sandbox\}\} has no value/.test(e)), errors.join("\n"));
+			await fire("session_shutdown", {});
+		});
+	} finally {
+		console.error = savedError;
+		if (saved.home === undefined) delete process.env.MULTIPI_HOME; else process.env.MULTIPI_HOME = saved.home;
+		if (saved.child !== undefined) process.env.MULTIPI_CHILD = saved.child;
+		if (saved.role !== undefined) process.env.MULTIPI_CHILD_ROLE = saved.role;
+		fx.cleanup();
+	}
+});

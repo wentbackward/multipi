@@ -16,7 +16,7 @@ if gh pr view "$branch" >/dev/null 2>&1; then
   echo "PR for $branch exists"
   exit 0
 fi
-note=$(dl_note_file "$branch")
+note=$(dl_note_file "$branch") || dl_die "cannot resolve notes_dir"
 [ -f "$note" ] || { echo "missing notes file $note"; exit 5; }
 title=$(head -n 1 "$note" | sed -E 's/^[[:space:]]*#+[[:space:]]*//')
 [ -n "$title" ] || { echo "the first line of $note (the PR title) is empty"; exit 5; }

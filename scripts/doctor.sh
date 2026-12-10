@@ -47,7 +47,8 @@ else
   if git -C "$DL_ROOT" remote get-url "$DL_REMOTE" >/dev/null 2>&1; then ok "remote $DL_REMOTE"; else missing "git remote $DL_REMOTE"; fi
   echo "        base branch   $DL_BASE"
   echo "        gate worktree $(dl_gate_dir)"
-  echo "        notes         $(dl_notes_dir)"
+  echo "        notes         $(dl_notes_dir 2>/dev/null || echo "(not resolved — see the notes_dir problem below)")"
+  echo "        reports       $(dl_reports_dir 2>/dev/null || echo "(not resolved — see the reports_dir problem below)")"
   echo "        logs          $(dl_logs_dir)"
   echo "        heavy slots   $(cfg heavy.slots 2), memory cap $(cfg heavy.memory_max none)"
   # Factory mode and store health (dark-factory spec §2): the report is computed by
@@ -387,6 +388,21 @@ if (cfg) {
       if (!known.has(name)) console.log("problem\t" + key + " names {{" + name + "}}, which is no known variable (known: " + [...known].sort().join(", ") + ")");
     }
   }
+  // The session folders (spec 2026-12-10-state-dir-variables): notes_dir and reports_dir
+  // expand project variables only; an unknown name, {{spec}} or a variable with no value
+  // stops the session start, so each one is a problem here.
+  {
+    const { resolveSessionPaths, recordedSessionPaths } = await import(process.env.ROLES_SRC + "/sessionpaths.ts");
+    const { resolveState } = await import(process.env.ROLES_SRC + "/config.ts");
+    const sp = resolveSessionPaths(cfg);
+    for (const e of sp.errors) console.log("problem\t" + e);
+    if (sp.paths) {
+      const pairs = Object.keys(sp.paths.vars).sort().map((k) => k + "=" + sp.paths.vars[k]).join(" ");
+      console.log("ok\tsession folders (current values" + (pairs ? ": " + pairs : "") + "): notes " + sp.paths.notes + ", reports " + sp.paths.reports);
+      const rec = recordedSessionPaths(resolveState(process.cwd()));
+      if (rec && (rec.notes !== sp.paths.notes || rec.reports !== sp.paths.reports)) console.log("note\ta live session recorded other folders (notes " + rec.notes + ", reports " + rec.reports + "): it keeps them until it ends");
+    }
+  }
   // A placeholder anywhere else is literal text: say so once per key.
   const literal = [];
   const walk = (v, key) => {
@@ -396,7 +412,7 @@ if (cfg) {
   };
   walk(rawCfg, "");
   for (const key of literal) {
-    if (key === "plan.design_direction" || /^stages\[\d+\]\.(paths|trusted_paths)\[\d+\]$/.test(key) || key.startsWith("vars.")) continue;
+    if (key === "notes_dir" || key === "reports_dir" || key === "plan.design_direction" || /^stages\[\d+\]\.(paths|trusted_paths)\[\d+\]$/.test(key) || key.startsWith("vars.")) continue;
     console.log("note\t" + key + " holds a {{name}} placeholder, but this key does not expand variables: the text is literal" + (/\.prepare$/.test(key) ? " (a prepare command reads the MULTIPI_VAR_<NAME> exports)" : ""));
   }
   const wantImage = roles.filter((r) => r.inputs === "image");

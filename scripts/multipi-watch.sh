@@ -106,7 +106,7 @@
 #   resolution, RETARGET thereafter (the audit trail of which session is current).
 #   Every check appends one line to <state>/watch.log: "<now-ms> <HEALTHY|WAKE|WEDGE|
 #   STALL|STALL-SKIP|STALL-NO-TARGET|SUPPRESSED:<reason>|IDLE:<reason>|NOTARGET|BUMP-FAILED|
-#   BLOCKED…|BL-PROBE|BL-THROTTLED|REPORT|REPORT-SKIP|REPORT-NO-TARGET|TARGET|RETARGET|INBOX|INBOX-EXPIRED|WAKE-DEAD]. BUMP-FAILED: a WAKE was due and
+#   BLOCKED…|BL-PROBE|BL-THROTTLED|REPORT|REPORT-SKIP|REPORT-NO-TARGET|TARGET|RETARGET|INBOX|INBOX-EXPIRED|WAKE-DEAD|VARS-CHANGED]. BUMP-FAILED: a WAKE was due and
 #   queued but its lastWakeSeq bump failed (e.g. no python3) — the 3600 s wall axis caps
 #   the damage, the log surfaces the lost seq axis.
 #
@@ -442,6 +442,19 @@ core_check() {
     *) wlog "$now" "IDLE:state-${state}"; echo "watch: state '${state}' — nothing to wake"; return 5 ;;
   esac
   pid=$(lv_num "$sc" pid)
+  # A variable of the session folders changed during the session (spec
+  # 2026-12-10-state-dir-variables §3.3): the extension marks it in the sidecar and stops
+  # the dispatch of new children; the watcher reports ONE line (informational — the rc
+  # table is untouched), ledgered once per session and value as VARS-CHANGED.
+  local vc_name vc_was vc_now vc_tok
+  vc_name=$(lv_field "$sc" paths.changed.name)
+  if [ -n "$vc_name" ]; then
+    vc_was=$(lv_field "$sc" paths.changed.was)
+    vc_now=$(lv_field "$sc" paths.changed.now)
+    echo "watch: variable \`${vc_name}\` changed during the session (was \`${vc_was}\`, now \`${vc_now}\`): end the session and start a new one"
+    vc_tok="VARS-CHANGED session=$pid ${vc_name} was=${vc_was} now=${vc_now}"
+    grep -qF -- "$vc_tok" "$log" 2>/dev/null || wlog "$now" "$vc_tok"
+  fi
   tick=$(lv_num "$sc" lastTickAt)
   ev=$(lv_num "$sc" lastEventAt)
   hb=$tick; [ "$ev" -gt "$hb" ] && hb=$ev
@@ -621,7 +634,10 @@ PY
 # additions/removals move the dir's). The deliberately loop-side proxy (ticket #157):
 # daemon-observable without session internals.
 watch_artifact_ms() {
-  local d="$DL_STATE/reports" best=0 f m
+  local d best=0 f m
+  # The SESSION's reports folder (spec 2026-12-10-state-dir-variables §4.1); a folder that
+  # does not resolve reads as the default (the daemon never dies on it).
+  d=$(dl_reports_dir 2>/dev/null) || d="$DL_STATE/reports"
   for f in "$DL_STATE/dispatch.json" "$DL_STATE/gate-last.txt" "$DL_STATE/train-green.txt" "$d"; do
     [ -e "$f" ] || continue
     m=$(stat -c %Y "$f" 2>/dev/null || true)

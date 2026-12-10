@@ -174,11 +174,64 @@ dl_scrub_policy_shims() {
   return 0
 }
 
-dl_notes_dir() {
-  local configured
-  configured=$(cfg notes_dir "")
-  if [ -n "$configured" ]; then dl_canonical "$(dl_resolve "$configured")"; else dl_canonical "$DL_STATE/notes"; fi
+# dl_pid_alive PID: the process exists (the same rule as lv_pid_alive in liveness.sh).
+dl_pid_alive() {
+  case "$1" in '' | *[!0-9]* | 0*) return 1 ;; esac
+  [ -d "/proc/$1" ] && return 0
+  kill -0 "$1" 2>/dev/null
 }
+
+# dl_ext_src: the extension source dir that holds vars-cli.ts (the installed copy first,
+# then the source tree). rc 1 when there is none.
+dl_ext_src() {
+  local cand lib_dir
+  lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  for cand in "${DL_ROOT:+$DL_ROOT/.pi/extensions/multipi-devloop/src}" "$lib_dir/../../extension/src"; do
+    if [ -n "$cand" ] && [ -f "$cand/vars-cli.ts" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# dl_session_dir notes|reports: the notes or reports folder of the session (spec
+# 2026-12-10-state-dir-variables §4) — the shell side of the ONE resolver:
+#   1. the LIVE session's record in orchestrator-state.json (`paths`; state not "ended",
+#      pid alive) — printed as recorded;
+#   2. no record, and the key holds a {{name}} placeholder: the pure-node resolver
+#      (`node <extension src>/vars-cli.ts paths`), the same code the extension runs;
+#   3. no record, no placeholder: the plain path (the default is <state>/<notes|reports>).
+# rc 1 with a message on stderr when a placeholder cannot be resolved (fail closed: never
+# an empty segment, never the literal text). The callers must check the rc.
+dl_session_dir() {
+  local which=$1 sidecar recorded configured src out
+  sidecar="$DL_STATE/orchestrator-state.json"
+  if [ -f "$sidecar" ]; then
+    recorded=$(json_get "paths.$which" <"$sidecar")
+    if [ "${recorded#/}" != "$recorded" ] && [ "$(json_get state <"$sidecar")" != ended ] &&
+      dl_pid_alive "$(json_get pid <"$sidecar")"; then
+      printf '%s\n' "$recorded"
+      return 0
+    fi
+  fi
+  configured=$(cfg "${which}_dir" "")
+  case "$configured" in
+    *"{{"*)
+      src=$(dl_ext_src) || { dl_warn "${which}_dir holds a {{name}} placeholder, and the extension source (vars-cli.ts) was not found"; return 1; }
+      command -v node >/dev/null 2>&1 || { dl_warn "${which}_dir holds a {{name}} placeholder, and node is not installed"; return 1; }
+      out=$(cd "${DL_ROOT:-.}" && node "$src/vars-cli.ts" paths "$which") || return 1
+      [ -n "$out" ] || return 1
+      printf '%s\n' "$out"
+      ;;
+    "") dl_canonical "$DL_STATE/$which" ;;
+    *) dl_canonical "$(dl_resolve "$configured")" ;;
+  esac
+}
+
+dl_notes_dir() { dl_session_dir notes; }
+
+dl_reports_dir() { dl_session_dir reports; }
 
 dl_logs_dir() {
   local configured
@@ -231,8 +284,11 @@ dl_gate_dir() {
 }
 
 # dl_note_file BRANCH: the PR notes file of a branch (slashes become underscores).
+# rc 1 (nothing printed) when the notes folder does not resolve.
 dl_note_file() {
-  printf '%s/pr-%s.md\n' "$(dl_notes_dir)" "${1//\//_}"
+  local d
+  d=$(dl_notes_dir) || return 1
+  printf '%s/pr-%s.md\n' "$d" "${1//\//_}"
 }
 
 # dl_blocked_question TEXT -> the blocking-question line of an implementer's BLOCKED

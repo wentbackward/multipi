@@ -42,7 +42,7 @@ record() {
 }
 
 for branch in "$@"; do
-  note=$(dl_note_file "$branch")
+  note=$(dl_note_file "$branch") || dl_die "cannot resolve notes_dir"
   if [ ! -f "$note" ] && ! (cd "$DL_ROOT" && gh pr view "$branch" >/dev/null 2>&1); then
     echo "MERGE missing notes file $note (and no PR exists for $branch)"
     exit 5
@@ -150,4 +150,4 @@ awk '{print $1}' "$train_file" | while IFS= read -r branch; do
   fi
 done
 rm -f "$train_file"
-echo "notes kept in $(dl_notes_dir)"
+echo "notes kept in $(dl_notes_dir || true)"

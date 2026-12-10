@@ -237,7 +237,8 @@ export function parseGateLastBranches(line: string): number[] {
 
 /**
  * The GATE PIPELINE (ticket #176): ticket numbers whose work is in the gate's hands —
- *  - the review-report ledger: `<state>/reports/review-<n>.md` whose LAST parsable verdict
+ *  - the review-report ledger: `<reports dir>/review-<n>.md` (the SESSION's reports folder,
+ *    spec 2026-12-10-state-dir-variables §4.1; default `<state>/reports`) whose LAST parsable verdict
  *    is APPROVE (the shared parser, brief.ts — an unparsable or CHANGES report does not qualify);
  *  - the train records: the `branches=` field of `<state>/gate-last.txt` (red OR green — the
  *    field is written at every terminal path) and the branch column of `<state>/train-green.txt`.
@@ -245,7 +246,7 @@ export function parseGateLastBranches(line: string): number[] {
  * broken file may not suppress a nudge). The caller hands the set to evaluateStopGate as the
  * `gatePipeline` input; the gate applies it to the review clause only.
  */
-export function readGatePipeline(stateDir: string): number[] {
+export function readGatePipeline(stateDir: string, reportsDir: string = path.join(stateDir, "reports")): number[] {
 	const tickets = new Set<number>();
 	const add = (xs: number[]) => {
 		for (const n of xs) tickets.add(n);
@@ -253,7 +254,7 @@ export function readGatePipeline(stateDir: string): number[] {
 	// The review-report ledger: one file per review, keyed by the ticket.
 	let reports: string[];
 	try {
-		reports = readdirSync(path.join(stateDir, "reports"));
+		reports = readdirSync(reportsDir);
 	} catch {
 		reports = [];
 	}
@@ -262,7 +263,7 @@ export function readGatePipeline(stateDir: string): number[] {
 		if (!m) continue;
 		let body: string;
 		try {
-			body = readFileSync(path.join(stateDir, "reports", f), "utf8");
+			body = readFileSync(path.join(reportsDir, f), "utf8");
 		} catch {
 			continue;
 		}

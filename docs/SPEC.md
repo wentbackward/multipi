@@ -66,7 +66,7 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
 
 - Issue tracker: tickets, labels (the phase), comments (the audit trail).
 - `$MULTIPI_HOME/<repo>/` (default `~/.multipi/<repo>`, seam `MULTIPI_HOME`): `dispatch.json`
-  (dispatch-state entries), `reports/<key>.md` (child report files), `stages.json` (the review-stage records, §8), `plan.json` (the plan record, §8 "The plan loop"), `roles-base/` (the project role files as committed on the base
+  (dispatch-state entries), `reports/<key>.md` (child report files — the default place; `reports_dir` can move the folder, as `notes_dir` moves the notes, §6 "Session folders"), `stages.json` (the review-stage records, §8), `plan.json` (the plan record, §8 "The plan loop"), `roles-base/` (the project role files as committed on the base
   branch — a cache, rewritten at every role discovery), `watch-stall.json`
   (the watchdog's zero-progress streak counter: last observed artifact mtime + tick count —
   ticket #157; lost or corrupt ⇒ the baseline restarts), `loop-holds.json` (the DECLARED
@@ -231,7 +231,8 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `scenarios.min_satisfaction` | number | `0.9` | per-scenario average floor |
 | `scenarios.sealed` | number | `0.2` | sealed fraction (deterministic checksum rule hides some ids from the writer) |
 | `child_silence_minutes` | number | `30` | child stream-silence watchdog (wall time is not the metric) |
-| `notes_dir` | path | `<state_dir>/notes` | PR notes / handoff / plan files |
+| `notes_dir` | path | `<state_dir>/notes` | PR notes / handoff / plan files; expands project variables (§6 "Session folders") |
+| `reports_dir` | path | `<state_dir>/reports` | child report files (`<key>.md`); resolves like `notes_dir` (absolute, `~/`, or relative to the repo root); expands project variables (§6 "Session folders") |
 | `logs_dir` | path | `<state_dir>/logs` | gate and check logs |
 | `heavy` | object | — | heavy-job queue settings |
 | `heavy.slots` | number | `2` | machine-wide concurrent heavy jobs; also the implementer capacity |
@@ -300,8 +301,10 @@ matching `[a-z][a-z0-9_]*`; a single-brace glob (`*.{html,css}`) and `${name}` a
 - **Keys that expand** (a closed list): `plan.design_direction`, `stages[].paths`,
   `stages[].trusted_paths`. `stages[].prepare` is NOT rewritten: each value is exported to
   the command as `MULTIPI_VAR_<NAME>` (§13). Every other key is literal. No gate key expands
-  variables (`checks`, `gate_setup`, `scenarios.*`, `policy.*`, `heavy.*`, `merge.*`, the
-  directory keys): a ticket's values can select paths, never change the checks or the policy.
+  variables (`checks`, `gate_setup`, `scenarios.*`, `policy.*`, `heavy.*`, `merge.*`,
+  `worktree_dir`, `logs_dir`, `gate_worktree`): a ticket's values can select paths, never
+  change the checks or the policy. `notes_dir` and `reports_dir` expand project variables
+  with a SESSION value, never a ticket's ("Session folders" below).
 - **Unresolved placeholder** = misconfigured, never an empty string: for
   `plan.design_direction` the plan lint fails with "cannot resolve `{{name}}`" and no brief
   names a design path; for `paths` / `trusted_paths` the stage dispatch is an error result
@@ -321,6 +324,45 @@ matching `[a-z][a-z0-9_]*`; a single-brace glob (`*.{html,css}`) and `${name}` a
   uses no variable: no stamp, no lint rule, no change to any fingerprint.
 - `devloop_status` shows `Variables: <name>=<value> …` (the current project values); the
   doctor lists them and checks the names, the files and the placeholders.
+
+**Session folders** (spec 2026-12-10-state-dir-variables). `notes_dir` and `reports_dir`
+expand project variables, so each product (or each model run) has its own notes and reports:
+`"notes_dir": "~/.multipi/oneshot/notes/{{sandbox}}"`. The state files (`dispatch.json`,
+`stages.json`, `plan.json`, `orchestrator-state.json`, `wake-inbox/`, `archive/`) stay at the
+root of the state folder: ONE loop runs in a repository at a time.
+
+- **Session value.** At session start the extension resolves the two folders from the
+  current project values and records them in `orchestrator-state.json`:
+  `"paths": { "notes": "<abs>", "reports": "<abs>", "vars": { "sandbox": "a" } }` (`vars` =
+  the values the two keys name). Every reader and writer of the session uses the record and
+  does not resolve again. The record of a session that ended, or whose pid is dead, is not
+  used. `{{spec}}` is NOT available in these keys (one session plans several specs).
+- **Fail closed.** A placeholder that names no variable of `vars`, a `{{spec}}`, or a
+  variable with no value: the session does not start — no record is written, every
+  `devloop_*` tool refuses, and the error names the key and the variable. Never an empty
+  segment, never the literal text.
+- **A changed value during a session.** `devloop_dispatch` refuses while a recorded value
+  differs from the current project value: "variable `<name>` changed during the session (was
+  `<old>`, now `<new>`): end the session and start a new one". The liveness tick marks the
+  change in the record (`paths.changed`), `devloop_status` shows the line, and the watcher
+  prints it (ledger token `VARS-CHANGED`, rc table untouched). Children that already run
+  finish into the recorded folders.
+- **A ticket from another scope.** `devloop_dispatch` refuses a ticket whose `multipi:vars`
+  stamp gives one of these variables a value that is not the session value; the error names
+  the ticket, the variable and both values. A ticket with no stamp is not refused.
+- **One resolver.** TypeScript: `ctx.paths.notesDir` / `ctx.paths.reportsDir` (from
+  `sessionPaths`, `sessionpaths.ts`). Shell: `scripts/paths.sh notes-dir` / `reports-dir`
+  and `dl_notes_dir` / `dl_reports_dir` — the live session's record, else (a placeholder in
+  the key) the pure-node entry `node <extension src>/vars-cli.ts paths [notes|reports]`, else
+  the plain path. They print the same paths as the extension, with a session and without.
+- **A new plan never starts on an old plan file** (every project, with or without
+  variables). Round 1 of a plan: a file at the plan path is moved to
+  `<state>/archive/<UTC time>/notes/<file name>` before the analyst runs, the receipt names
+  the archived path, and the brief says "The plan file does not exist yet. Do not read other
+  plan files in the notes folder; plan from the spec only." Rounds 2+ keep the file in place.
+- `devloop_status` shows `Session folders (…): notes <path> · reports <path> · <values>`;
+  the doctor shows the resolved folders and fails on an unknown placeholder, a `{{spec}}`
+  and a variable with no value in either key.
 
 ## 7. Child protocol
 
@@ -773,6 +815,11 @@ The smoke launcher's own seams are test-only, not operator contracts: `MULTIPI_T
 trusted-programs forgery probe — answered with rc 126), `MULTIPI_PLUGIN_DIR` (the module-path
 override for the smoke's node one-shots) and `MULTIPI_SLOT` (heavy.sh's per-slot export, read
 back by the smoke).
+
+**Path helper.** `scripts/paths.sh notes <branch> | notes-dir | reports-dir | logs | gate |
+state | config | root` prints the absolute paths of the repository, so prompts and notes use
+them. `notes-dir` and `reports-dir` print the SESSION's folders (§6 "Session folders"); rc 2
+when a folder does not resolve.
 
 ## 14. Checks, gate and freshness
 

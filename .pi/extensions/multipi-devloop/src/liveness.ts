@@ -20,6 +20,21 @@ export interface LivenessTool {
 }
 export type LivenessPhase = "active" | "idle" | "ended";
 
+/**
+ * The session's notes and reports folders (spec 2026-12-10-state-dir-variables §3): resolved
+ * ONCE at session start and recorded here; every reader and writer uses the record.
+ */
+export interface SessionPathsRecord {
+	/** Absolute notes folder of the session. */
+	notes: string;
+	/** Absolute reports folder of the session. */
+	reports: string;
+	/** The variable values the two folders used ({} when they hold no placeholder). */
+	vars: Record<string, string>;
+	/** Set by the tick while a recorded value differs from the current project value. */
+	changed?: { name: string; was: string; now: string };
+}
+
 /** The sidecar document (spec §1 shape; schema 1). */
 export interface LivenessState {
 	schema: 1;
@@ -31,6 +46,8 @@ export interface LivenessState {
 	lastTickAt: number;
 	/** Last tool.seq for which the watchdog already sent a wake (−1 = none / wedge wake). */
 	lastWakeSeq: number;
+	/** The session folders; absent when the session could not resolve them (it did not start). */
+	paths?: SessionPathsRecord;
 }
 
 export function sidecarPath(stateDir: string): string {

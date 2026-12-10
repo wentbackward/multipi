@@ -9,7 +9,8 @@ import * as childreg from "./src/childreg.ts";
 import { registerChildProcessGuards } from "./src/child.ts";
 import { isGuardedRole, GUARD_REFUSAL, initGuard, callTouchesStore } from "./src/guard.ts";
 import { createPolicyEnforcer } from "./src/policyhook.ts";
-import { loadConfig, mainRoot, resolveState } from "./src/config.ts";
+import { loadConfig, mainRoot, resolveState, type DevloopConfig } from "./src/config.ts";
+import { changedVar, resolveSessionPaths } from "./src/sessionpaths.ts";
 import * as liveness from "./src/liveness.ts";
 import { drainWakeInbox } from "./src/wakeinbox.ts";
 import { makeTools, evaluateSettle, formatEditedFile } from "./src/tools.ts";
@@ -364,6 +365,7 @@ export const testSeams = {
 
 function registerLiveness(pi: ExtensionAPI): void {
 	let dir: string | undefined;
+	let sessionCfg: DevloopConfig | undefined; // the config the session folders were resolved from
 	let state: liveness.LivenessState | undefined;
 	let activeSessionId: string | undefined; // the session this process currently represents (registry entry)
 	let seq = 0;
@@ -465,8 +467,14 @@ function registerLiveness(pi: ExtensionAPI): void {
 		try {
 			const cwd = ctx.cwd;
 			// The loop not installed here (no .devloop.json) ⇒ no sidecar, nothing armed.
-			dir = loadConfig(cwd) ? resolveState(cwd) : undefined;
-			if (!dir) return;
+			sessionCfg = loadConfig(cwd) ?? undefined;
+			dir = sessionCfg ? resolveState(cwd) : undefined;
+			if (!dir || !sessionCfg) return;
+			// The session folders (spec 2026-12-10-state-dir-variables §3): resolved ONCE, now,
+			// and recorded in the sidecar. Unresolved ⇒ no record: every devloop tool then
+			// refuses with the same error (the session does not start — fail closed).
+			const folders = resolveSessionPaths(sessionCfg);
+			if (!folders.paths) console.error(`devloop: the session cannot start — ${folders.errors.join("; ")}. Fix .devloop.json or the variable, then start a new session.`);
 			const prev = liveness.loadState(dir);
 			// Continue the sequence across a restart (lastWakeSeq is the watchdog's persistent watermark).
 			seq = Math.max(prev?.tool?.seq ?? 0, prev?.lastWakeSeq ?? 0);
@@ -480,6 +488,7 @@ function registerLiveness(pi: ExtensionAPI): void {
 				lastEventAt: now,
 				lastTickAt: now,
 				lastWakeSeq: prev?.lastWakeSeq ?? -1,
+				...(folders.paths ? { paths: folders.paths } : {}),
 			};
 			lastEventWrite = now;
 			persist();
@@ -495,6 +504,17 @@ function registerLiveness(pi: ExtensionAPI): void {
 				timer = setInterval(() => {
 					if (state) {
 						state.lastTickAt = Date.now();
+						// §3.3: a recorded value that differs from the current project value is
+						// marked in the sidecar (the watcher reads it); dispatch refuses by itself.
+						if (state.paths && sessionCfg && Object.keys(state.paths.vars).length > 0) {
+							try {
+								const change = changedVar(state.paths, sessionCfg);
+								if (change) state.paths.changed = change;
+								else delete state.paths.changed;
+							} catch {
+								// A failed comparison never breaks the tick.
+							}
+						}
 						persist();
 					}
 					drainWakes();

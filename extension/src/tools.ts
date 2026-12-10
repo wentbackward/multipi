@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { allStages, loadConfig, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type StageSpec } from "./config.ts";
+import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
 import { dropPlanRecord, lintPlan, nextPlanStep, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
@@ -67,7 +68,11 @@ export interface ToolContext {
 	cwd: string;
 	cfg: DevloopConfig;
 	stateDir: string;
+	/** `notesDir` and `reportsDir` are the SESSION's folders (spec 2026-12-10-state-dir-variables
+	 * §3): the live session's record, else resolved now from the current project values. */
 	paths: Paths;
+	/** The variable values the session folders used, and whether they come from the record. */
+	session: { vars: VarValues; recorded: boolean };
 	scriptsDir: string;
 	bundledAgentsDir: string;
 	projectAgentsDir: string;
@@ -96,18 +101,22 @@ export function buildContext(cwd: string): ToolContext {
 	testSeams.contextBuilds += 1;
 	const cfg = loadConfig(cwd);
 	if (!cfg) throw new Error(`no .devloop.json found at or above ${cwd}`);
-	const p = resolvePaths(cfg);
+	const stateDir = resolveState(cwd);
+	// Fail closed: an unresolved `notes_dir` / `reports_dir` throws here, so no tool runs.
+	const sp = sessionPaths(cfg, stateDir);
+	const p: Paths = { ...resolvePaths(cfg), notesDir: sp.paths.notes, reportsDir: sp.paths.reports };
 	const repoScripts = path.join(cfg.root, "scripts");
 	const scriptsDir = existsSync(path.join(repoScripts, "gate-train.sh")) ? repoScripts : PACKAGED_SCRIPTS;
 	return {
 		cwd,
 		cfg,
-		stateDir: resolveState(cwd),
+		stateDir,
 		paths: p,
+		session: { vars: sp.paths.vars, recorded: sp.recorded },
 		scriptsDir,
 		bundledAgentsDir: process.env.MULTIPI_AGENTS_DIR ?? PACKAGED_AGENTS,
 		projectAgentsDir: path.join(cfg.root, ".pi", "agents"),
-		baseRoles: { root: cfg.root, branch: cfg.baseBranch, cacheDir: path.join(resolveState(cwd), "roles-base") },
+		baseRoles: { root: cfg.root, branch: cfg.baseBranch, cacheDir: path.join(stateDir, "roles-base") },
 		repoSlug: repoSlugFromRemote(cfg.root, cfg.remote),
 	};
 }
@@ -193,6 +202,26 @@ export function noteFilePath(ctx: ToolContext, branch: string): string {
 	return path.join(ctx.paths.notesDir, `pr-${branch.replaceAll("/", "_")}.md`);
 }
 
+/**
+ * Move an old plan file out of the notes folder (spec 2026-12-10-state-dir-variables §5):
+ * `<state>/archive/<UTC time>/notes/<file name>`. Returns the archived path. Throws when the
+ * file cannot be moved (the caller then refuses the dispatch).
+ */
+export function archivePlanFile(stateDir: string, planPath: string, now: Date = new Date()): string {
+	const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+	const dir = path.join(stateDir, "archive", stamp, "notes");
+	mkdirSync(dir, { recursive: true });
+	const dest = path.join(dir, path.basename(planPath));
+	try {
+		renameSync(planPath, dest);
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
+		copyFileSync(planPath, dest); // the notes folder is on another filesystem
+		unlinkSync(planPath);
+	}
+	return dest;
+}
+
 /** Abort controllers for children this session spawned (session-lifetime registry). */
 const controllers = new Map<string, AbortController>();
 
@@ -208,7 +237,7 @@ const EXPECTED_MINUTES: Record<string, number> = {
 
 /** The child's full report file (the receipt names it; written on completion). */
 export function reportFilePath(ctx: ToolContext, key: string): string {
-	return path.join(ctx.stateDir, "reports", `${key}.md`);
+	return path.join(ctx.paths.reportsDir, `${key}.md`);
 }
 
 /** Persist the child's full report beside the dispatch state, after any side-effect
@@ -230,7 +259,7 @@ function writeReportFile(ctx: ToolContext, key: string, res: ChildResult): void 
 /** Fire-and-poll receipt (ticket #133): the dispatch contract the orchestrator acts on.
  * The child key, ticket, role, branch, worktree, notes/plan path, the report file path and
  * a duration hint — the session is free again, the child keeps running. */
-function dispatchReceipt(ctx: ToolContext, role: string, key: string, ticket: number | undefined, entry: DispatchEntry, extra: { notes?: string; plan?: string }): AgentToolResult<DispatchDetails | undefined> {
+function dispatchReceipt(ctx: ToolContext, role: string, key: string, ticket: number | undefined, entry: DispatchEntry, extra: { notes?: string; plan?: string; archivedPlan?: string }): AgentToolResult<DispatchDetails | undefined> {
 	const id = ticket !== undefined ? ` #${ticket}` : "";
 	const branchPart = entry.branch ? ` (${entry.branch})` : "";
 	const minutes = EXPECTED_MINUTES[role] ?? 15;
@@ -243,6 +272,7 @@ function dispatchReceipt(ctx: ToolContext, role: string, key: string, ticket: nu
 	if (entry.textMode) lines.push(`  mode: ${TEXT_MODE_MARK} (the role wants images; it judges from text only)`);
 	if (extra.notes) lines.push(`  notes: ${extra.notes}`);
 	if (extra.plan) lines.push(`  plan file: ${extra.plan}`);
+	if (extra.archivedPlan) lines.push(`  old plan file: moved to ${extra.archivedPlan} (a new plan starts from nothing)`);
 	lines.push(`  report: ${reportFilePath(ctx, key)} (written when the child finishes)`);
 	lines.push(`  expected: ~${minutes} min — the child runs in the BACKGROUND; this session stays free. Poll devloop_status to collect the report (at most once per turn); the watchdog wakes the session when a report lands.`);
 	const details: DispatchDetails = {
@@ -511,6 +541,19 @@ function variablesLine(ctx: ToolContext): string[] {
 	if (names.length === 0) return [];
 	const values = projectValues(ctx);
 	return [`Variables: ${names.map((n) => `${n}=${Object.hasOwn(values, n) ? values[n] : "(unset)"}`).join(" ")}`];
+}
+
+/**
+ * The status lines of the session folders (spec 2026-12-10-state-dir-variables §6): the
+ * notes and reports paths, the values they used, and the one line of a changed value.
+ */
+function sessionFoldersLines(ctx: ToolContext): string[] {
+	const pairs = formatPairs(ctx.session.vars);
+	const change = changedVar(ctx.session, ctx.cfg);
+	return [
+		`Session folders (${ctx.session.recorded ? "recorded at session start" : "no session record: resolved now"}): notes ${ctx.paths.notesDir} · reports ${ctx.paths.reportsDir}${pairs ? ` · ${pairs}` : ""}`,
+		...(change ? [`STOPPED: ${changedLine(change)}`] : []),
+	];
 }
 
 /** A stage with its variables filled in for one ticket. */
@@ -1078,7 +1121,7 @@ async function dispatchPlanStage(ctx: ToolContext, stage: StageSpec, role: Spawn
 	return text([
 		`DISPATCHED stage ${stage.name} (${role.name}) -> ${jobs.length} ticket review(s), at most ${ctx.cfg.heavy.slots} at a time`,
 		...jobs.map((j) => `  ${prefix}-t${j.idx + 1}: "${j.t.title}"`),
-		`  reports: ${path.join(ctx.stateDir, "reports")}/${prefix}-t<n>.md (written as each child finishes)`,
+		`  reports: ${ctx.paths.reportsDir}/${prefix}-t<n>.md (written as each child finishes)`,
 		"  The children run in the BACKGROUND; this session stays free. Poll devloop_status to collect the reports; its Plan section names the next step.",
 	].join("\n"));
 }
@@ -1197,6 +1240,18 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 	}
 	const roleName = stage?.role ?? params.role;
 	if (!roleName) return { ...text("devloop_dispatch requires `role` (or `stage`)"), isError: true };
+	// The session folders (spec 2026-12-10-state-dir-variables §3.3, §3.4). Both checks run
+	// only when `notes_dir` / `reports_dir` name a variable: a loop without one is unchanged.
+	if (Object.keys(ctx.session.vars).length > 0) {
+		const change = changedVar(ctx.session, ctx.cfg);
+		if (change) return { ...text(`no child is dispatched: ${changedLine(change)}. Children that already run finish into the recorded folders.`), isError: true };
+		if (params.ticket !== undefined) {
+			const other = scopeMismatch(ctx.session, parseStamp((await findOpenTicket(ctx.repoSlug, params.ticket))?.body ?? ""));
+			if (other) {
+				return { ...text(`ticket #${params.ticket} belongs to another scope: its multipi:vars line gives ${other.name}=${other.ticket}, and this session's notes and reports folders use ${other.name}=${other.session}. No child is dispatched; start a session for ${other.name}=${other.ticket} to work on it.`), isError: true };
+			}
+		}
+	}
 	const found = findRole(ctx.bundledAgentsDir, roleName, ctx.projectAgentsDir, ctx.baseRoles);
 	if (!found) {
 		return { ...text(`Unknown role '${roleName}'. Available roles: ${findRoleNames(ctx).join(", ") || "(none)"}`), isError: true };
@@ -1264,6 +1319,16 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		const resolved = varsInUse(ctx) ? resolveVars(ctx.cfg, { spec: params.spec ? specVar(params.spec) : focusSpecVar(ctx, params.focus) }) : { values: {}, warnings: [] };
 		for (const w of resolved.warnings) console.warn(`devloop: ${w}`);
 		const values = resolved.values;
+		// A NEW plan never starts on an old plan file (spec 2026-12-10-state-dir-variables §5):
+		// round 1 moves a file at the plan path into the archive; rounds 2+ keep it in place.
+		let archivedPlan: string | undefined;
+		if (!round && existsSync(planPath)) {
+			try {
+				archivedPlan = archivePlanFile(ctx.stateDir, planPath);
+			} catch (e) {
+				return { ...text(`cannot move the old plan file ${planPath} into the archive (${(e as Error).message}); a new plan must not start on it — move or delete the file, then dispatch again`), isError: true };
+			}
+		}
 		const design = ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values) : undefined;
 		const analystEntry: DispatchEntry = {
 			pid: 0,
@@ -1280,7 +1345,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 			onUpdate,
 		});
 		attachCompletion(ctx, ac.promise, key, analystEntry, analystCompletion(planPath, params.spec, params.focus, values));
-		return dispatchReceipt(ctx, role.name, key, undefined, analystEntry, { plan: planPath });
+		return dispatchReceipt(ctx, role.name, key, undefined, analystEntry, { plan: planPath, archivedPlan });
 	}
 
 	// ---- scenario-writer: holdout scenarios for a ticket (repo root, no worktree, no capacity slot)
@@ -1953,7 +2018,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			holdBlockersTerminal,
 			// The gate pipeline (ticket #176): APPROVE'd reviews + train-record riders read
 			// from the state dir; the gate applies them to the review clause only.
-			gatePipeline: readGatePipeline(ctx.stateDir).filter((n) => !staleReview.has(n)),
+			gatePipeline: readGatePipeline(ctx.stateDir, ctx.paths.reportsDir).filter((n) => !staleReview.has(n)),
 			stageWork,
 			planWork,
 		});
@@ -2219,7 +2284,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});

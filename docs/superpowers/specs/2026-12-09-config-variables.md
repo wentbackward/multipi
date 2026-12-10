@@ -25,8 +25,9 @@ Non-goals for the reason).
 - **No command execution.** A variable is a fixed text or the first line of a file. It is
   never the output of a shell command.
 - **No variables in gate keys.** `checks`, `gate_setup`, `scenarios.*`, `policy.*`,
-  `heavy.*`, `merge.*` and the directory keys (`worktree_dir`, `notes_dir`, `logs_dir`,
-  `gate_worktree`) take no variables. One gate train holds tickets of several scopes, and
+  `heavy.*`, `merge.*` and the directory keys (`worktree_dir`, `logs_dir`,
+  `gate_worktree`) take no variables. (`notes_dir` left this list on 2026-12-10: see
+  `2026-12-10-state-dir-variables.md`.) One gate train holds tickets of several scopes, and
   the safety keys must not depend on a value that a ticket carries.
 
 ## 1. Syntax
@@ -78,6 +79,8 @@ variable and not the value.
 | `plan.design_direction` | in the path |
 | `stages[].paths` | in each glob |
 | `stages[].trusted_paths` | in each glob |
+| `notes_dir` | in the path; the SESSION value, project variables only, no `{{spec}}` (spec `2026-12-10-state-dir-variables.md`) |
+| `reports_dir` | in the path; the SESSION value, project variables only, no `{{spec}}` (spec `2026-12-10-state-dir-variables.md`) |
 | `stages[].prepare` | NOT in the command text. Each variable is exported to the command as `MULTIPI_VAR_<NAME>` (upper case), next to the `MULTIPI_STAGE_*` seams. The command reads `"$MULTIPI_VAR_SANDBOX"` itself |
 
 The list is closed. A later spec that adds a path key decides whether it joins this table.

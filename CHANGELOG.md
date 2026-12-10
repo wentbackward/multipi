@@ -122,3 +122,25 @@ behind a variable changes.
 
 A config with no `vars` block and no placeholder behaves as before. `scripts/doctor.sh`
 lists the variables and reports a missing file, an invalid name and an unknown placeholder.
+
+### Notes and reports folders for each product (spec 2026-12-10-state-dir-variables)
+
+`notes_dir` and the new key `reports_dir` can hold a `{{name}}` placeholder of a project
+variable, so each product (or model run) in one repository has its own notes and reports:
+
+```json
+"notes_dir": "~/.multipi/oneshot/notes/{{sandbox}}",
+"reports_dir": "~/.multipi/oneshot/reports/{{sandbox}}"
+```
+
+The value is fixed for each orchestrator session (recorded in `orchestrator-state.json`).
+If the variable changes during a session, the loop dispatches no new child: end the session
+and start a new one. A ticket stamped for another value is refused. A variable with no value
+stops the session start. `{{spec}}` is not available in these keys. Still one loop for each
+repository: the state files do not move.
+
+New for every project: a new plan never starts on an old plan file. The analyst dispatch of
+round 1 moves an existing plan file to `<state>/archive/<UTC time>/notes/`.
+
+`scripts/paths.sh reports-dir` is new. A config with no placeholder in `notes_dir` and no
+`reports_dir` behaves as before.
