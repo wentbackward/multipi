@@ -2574,3 +2574,147 @@ test("design direction: the analyst brief asks for it, the lint enforces it, and
 		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
 	} finally { fx.cleanup(); }
 });
+
+// ---------------------------------------------------------------------------
+// Variables in the config (spec 2026-12-09-config-variables).
+// ---------------------------------------------------------------------------
+
+const VARS = { sandbox: { file: "ACTIVE_MODEL" } };
+const STAMP_A = "<!-- multipi:vars sandbox=alpha spec=prd -->";
+
+/** A fixture whose repo holds `ACTIVE_MODEL` (first line = the sandbox) on the base. */
+function varsFixture(extra: Record<string, unknown>, files: Record<string, string> = {}) {
+	const fx = makeFixture(JSON.stringify({ ...JSON.parse(CFG_JSON), vars: VARS, ...extra }));
+	setupEnv(fx);
+	for (const [rel, content] of Object.entries({ "ACTIVE_MODEL": "alpha\n", "docs/prd.md": PLAN_SPEC, ...files })) {
+		mkdirSync(path.dirname(path.join(fx.repo, rel)), { recursive: true });
+		writeFileSync(path.join(fx.repo, rel), content);
+	}
+	sh(fx.repo, "add", "-A");
+	sh(fx.repo, "commit", "-qm", "fixture");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	return fx;
+}
+
+/** A delivered ticket with a body, whose branch adds `files`, with an APPROVE'd review. */
+function deliveredWithBody(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<typeof ctxWithAgents>, body: string, files: string[]): { n: number; branch: string } {
+	const n = createIssue(fx, "Style it", body);
+	const branch = `feat/${n}-work`;
+	sh(fx.repo, "checkout", "-qb", branch, "origin/main");
+	for (const f of files) {
+		mkdirSync(path.dirname(path.join(fx.repo, f)), { recursive: true });
+		writeFileSync(path.join(fx.repo, f), `${f}\n`);
+	}
+	sh(fx.repo, "add", "-A");
+	sh(fx.repo, "commit", "-qm", branch);
+	sh(fx.repo, "push", "-q", "-u", "origin", branch);
+	sh(fx.repo, "checkout", "-q", "main");
+	execFileSync("gh", ["issue", "edit", String(n), "--add-label", "dl/in-review"], { cwd: fx.repo, stdio: "pipe" });
+	const s = readState(ctx.stateDir);
+	s[String(n)] = { pid: 0, role: "implementer", branch, worktree: fx.repo, startedAt: 1, endedAt: 2, status: "done" };
+	s[`review-${n}`] = { pid: 0, role: "code-reviewer", branch, worktree: fx.repo, startedAt: 3, endedAt: 4, status: "done" };
+	writeState(ctx.stateDir, s);
+	mkdirSync(path.join(ctx.stateDir, "reports"), { recursive: true });
+	writeFileSync(path.join(ctx.stateDir, "reports", `review-${n}.md`), "Fine.\n\nVERDICT: APPROVE\n");
+	return { n, branch };
+}
+
+test("variables: the analyst brief holds the exact stamp line and the RESOLVED design path; a ticket without the stamp fails the lint", async () => {
+	const fx = varsFixture({ plan: { design_direction: "models/{{sandbox}}/docs/design/{{spec}}.md" } });
+	try {
+		const ctx = ctxWithAgents(fx);
+		process.env.FAKE_PI_ECHO_TASK = "1";
+		try {
+			const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+			assert.equal(res.isError ?? false, false, textOf(res));
+			const e = await waitTerminal(ctx, "analyst-prd-md");
+			assert.ok((e.report ?? "").split("\n").includes(STAMP_A), `the brief holds the exact stamp line:\n${e.report}`);
+			assert.match(e.report ?? "", /models\/alpha\/docs\/design\/prd\.md/);
+			assert.ok(!/\{\{sandbox\}\}/.test(e.report ?? ""), "no raw placeholder reaches the brief");
+		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
+		// one ticket lacks the stamp
+		const tail = "## Out of scope\n- sync\n\n## Coverage\n- Storage → Store notes\n- Listing → List notes\n\n## Design direction\nCalm.\n";
+		const plan = (second: string) => `# Plan\n\n${planTicket("Store notes", "none", STAMP_A)}\n${planTicket("List notes", "Store notes", second)}\n${tail}`;
+		let report = await runAnalyst(fx, ctx, plan(""));
+		assert.match(report, /ticket "List notes": the line `<!-- multipi:vars sandbox=alpha spec=prd -->` is missing/);
+		assert.ok(!/ticket "Store notes": the line/.test(report));
+		report = await runAnalyst(fx, ctx, plan(STAMP_A));
+		assert.match(report, /lint GREEN/);
+		assert.deepEqual(readPlanRecord(ctx.stateDir)!.vars, { sandbox: "alpha", spec: "prd" });
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /^Variables: sandbox=alpha$/m);
+	} finally { fx.cleanup(); }
+});
+
+test("variables: an unset variable in plan.design_direction fails the plan lint and names the variable", async () => {
+	const fx = varsFixture({ plan: { design_direction: "models/{{sandbox}}/docs/design/{{spec}}.md" } }, { "ACTIVE_MODEL": "not a segment/x\n" });
+	try {
+		const ctx = ctxWithAgents(fx);
+		const report = await runAnalyst(fx, ctx, PLAN_GOOD);
+		assert.match(report, /plan\.design_direction: cannot resolve `\{\{sandbox\}\}`/);
+		assert.ok(!report.includes("not a segment"), "the value is never printed");
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /^Variables: sandbox=\(unset\)$/m);
+	} finally { fx.cleanup(); }
+});
+
+test("variables: a stamped ticket keeps its values when the file behind the variable changes; an unstamped ticket uses the current values", async () => {
+	const fx = varsFixture({ plan: { review: false, design_direction: "models/{{sandbox}}/design.md" } }, { "models/alpha/design.md": "Calm.\n", "models/beta/design.md": "Loud.\n" });
+	try {
+		const ctx = ctxWithAgents(fx);
+		const stamped = createIssue(fx, "Stamped", `Do it.\n${STAMP_A}\n`);
+		const plain = createIssue(fx, "Plain", "Do it.\n");
+		// the operator starts the next sandbox
+		writeFileSync(path.join(fx.repo, "ACTIVE_MODEL"), "beta\n");
+		process.env.FAKE_PI_ECHO_TASK = "1";
+		try {
+			for (const [n, want, not] of [[stamped, "models/alpha/design.md", "models/beta/design.md"], [plain, "models/beta/design.md", "models/alpha/design.md"]] as const) {
+				const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+				assert.equal(res.isError ?? false, false, textOf(res));
+				const e = await waitTerminal(ctx, String(n));
+				assert.ok((e.report ?? "").includes(want), `#${n} names ${want}`);
+				assert.ok(!(e.report ?? "").includes(not), `#${n} does not name ${not}`);
+			}
+		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
+	} finally { fx.cleanup(); }
+});
+
+test("variables: an unstamped ticket has no {{spec}} — the design path is not named, and a stage that needs it is misconfigured", async () => {
+	const fx = varsFixture({
+		plan: { review: false, design_direction: "docs/design/{{spec}}.md" },
+		stages: [{ name: "design", role: "design-reviewer", at: "review", paths: ["models/{{sandbox}}/{{spec}}/*.css"] }],
+	}, { "docs/design/prd.md": "Calm.\n" });
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n, branch } = deliveredWithBody(fx, ctx, "Do it.\n", ["models/alpha/prd/a.css"]);
+		const res = await call(ctx, "devloop_dispatch", { stage: "design", ticket: n });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), /stage 'design' is misconfigured for #\d+: cannot resolve \{\{spec\}\}/);
+		assert.match(textOf(res), /the ticket has no multipi:vars line/);
+		// the required stage stays unsatisfied: the gate refuses
+		assert.match(textOf(await call(ctx, "devloop_gate", { branches: [branch] })), /GATE REFUSED — stage-pending/);
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /\| design \| yes \| pending \|/);
+	} finally { fx.cleanup(); }
+});
+
+test("variables: a stage glob with {{sandbox}} matches only files of the STAMPED sandbox; prepare gets MULTIPI_VAR_* and its text is not rewritten", async () => {
+	const fx = varsFixture({ stages: [{
+		name: "design", role: "design-reviewer", at: "review", paths: ["models/{{sandbox}}/**/*.css"],
+		prepare: 'printf "%s %s %s" "$MULTIPI_VAR_SANDBOX" "$MULTIPI_VAR_SPEC" "{{sandbox}}" > "$MULTIPI_STAGE_OUT/vars.txt"',
+	}] });
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const body = `Do it.\n${STAMP_A}\n`;
+		// the current sandbox moves on; the stamped tickets keep alpha
+		writeFileSync(path.join(fx.repo, "ACTIVE_MODEL"), "beta\n");
+		const other = deliveredWithBody(fx, ctx, body, ["models/beta/ui/a.css"]);
+		assert.match(textOf(await call(ctx, "devloop_dispatch", { stage: "design", ticket: other.n })), /skipped — the branch changes no file matching models\/alpha\/\*\*\/\*\.css/);
+		const mine = deliveredWithBody(fx, ctx, body, ["models/alpha/ui/a.css"]);
+		assert.match(await runStage(fx, ctx, mine.n, "VERDICT: APPROVE\n"), /^DISPATCHED/);
+		assert.equal(readFileSync(path.join(ctx.paths.logsDir, `stage-design-${mine.n}`, "vars.txt"), "utf8"), "alpha prd {{sandbox}}");
+		assert.equal(stageRecord(ctx, mine.n).result, "APPROVE");
+		assert.match(textOf(await call(ctx, "devloop_gate", { branches: [mine.branch] })), /GATE GREEN/);
+	} finally { fx.cleanup(); }
+});

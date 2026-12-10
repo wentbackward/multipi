@@ -1560,6 +1560,27 @@ echo "$out" | grep -qF "stage ticket-review (ticket, role plan-reviewer, require
 echo "$out" | grep -q "doctor: 3 problem(s)" &&
   pass "the three stage problems feed the ready count" || fail "stage problems were not counted (got: $(echo "$out" | tail -1))"
 
+# --- doctor.sh: variables (spec 2026-12-09-config-variables) -----------------------
+# A good variable is listed with its value; a missing file, a reserved name, an unknown
+# placeholder in an expanding key are counted PROBLEMs; a placeholder in `prepare` is a note.
+printf 'alpha\n' > "$work/vars-active"; cp "$work/vars-active" ./DOCTOR_VARS_ACTIVE
+node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.vars={sandbox:{file:"DOCTOR_VARS_ACTIVE"},tier:"small",gone:{file:"no-such-file"},spec:"x"};c.plan={design_direction:"models/{{sandbox}}/{{nope}}.md"};c.stages=[{name:"audit",role:"code-reviewer",at:"review",paths:["models/{{sandbox}}/**"],prepare:"echo {{sandbox}}"}];fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/vars-cfg.json"
+out=$(MULTIPI_CONFIG="$work/vars-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+rm -f ./DOCTOR_VARS_ACTIVE
+expect "invalid variables make the doctor fail" "1" "$rc"
+echo "$out" | grep -qF "vars.sandbox = alpha (first line of DOCTOR_VARS_ACTIVE)" &&
+  pass "doctor lists a file variable with its current value" || fail "no ok line for vars.sandbox"
+echo "$out" | grep -qF "vars.tier = small" &&
+  pass "doctor lists a fixed variable" || fail "no ok line for vars.tier"
+echo "$out" | grep -qF "PROBLEM vars.gone: the file is missing or unreadable" &&
+  pass "doctor fails on a missing variable file" || fail "no PROBLEM for the missing variable file"
+echo "$out" | grep -qF "PROBLEM vars.spec: the name is reserved" &&
+  pass "doctor fails on the reserved variable name" || fail "no PROBLEM for the reserved name"
+echo "$out" | grep -qF "PROBLEM plan.design_direction names {{nope}}, which is no known variable" &&
+  pass "doctor fails on an unknown placeholder" || fail "no PROBLEM for the unknown placeholder"
+echo "$out" | grep -q "stages\[0\].prepare holds a {{name}} placeholder, but this key does not expand variables" &&
+  pass "doctor warns on a placeholder in a key that does not expand" || fail "no note for the placeholder in prepare"
+
 # --- doctor.sh: provider tool-name grammar probe (ticket #107) --------------------
 # The static, OFFLINE operational half of the #99 pin: the registered control-plane
 # tool names are validated against the strictest common provider grammar. The healthy

@@ -347,6 +347,8 @@ export function buildScenarioComment(ticket: number, lines: ScenarioLine[]): str
 
 // ---- analyst --------------------------------------------------------------
 export interface AnalystBriefInput {
+	/** The exact `multipi:vars` line every ticket must carry (config-variables spec §4.2). */
+	stamp?: string;
 	/** Absolute path of the spec to decompose (spec mode). */
 	spec?: string;
 	/** Operator feedback to turn into tickets (steering mode). */
@@ -434,7 +436,7 @@ Acceptance criteria:
 Depends on: <earlier ticket title in this plan, or "none">
 Size: S|M   (S = one focused implementer pass)
 Visual: yes|no   (yes = the ticket changes what a user sees)
-
+${i.stamp ? `${i.stamp}\n` : ""}
 After the tickets:
 
 ## Out of scope
@@ -444,7 +446,7 @@ A machine lints this plan before anyone reads it: a ticket with no criterion, no
 Visual line, a duplicate title, a \`Depends on\` that names no EARLIER ticket title (verbatim),
 a missing section${i.spec ? ", a spec heading the coverage omits, a ticket no coverage line names" : ""} — each
 sends the plan back to you. Then a reviewer scores every ticket alone, then the whole plan.
-
+${i.stamp ? `\nEVERY ticket ends with this exact line, unchanged (the loop reads it; the lint fails a ticket without it):\n${i.stamp}\n` : ""}
 Rules:
 - Falsifiable acceptance criteria only — "improve"/"clean up"/"robust" are not criteria.
 - Vertical slices, not horizontal layers.

@@ -68,7 +68,9 @@ fresh. After a restart, `devloop_status` shows where the plan loop stands.
 When the plan has a `## Design direction` section, its first ticket is the design
 foundation. Raise it first like any ticket; every visual ticket depends on it.
 
-Once the plan is APPROVED, for each planned ticket IN PLAN ORDER:
+Once the plan is APPROVED, for each planned ticket IN PLAN ORDER (when the plan's tickets
+end with a `<!-- multipi:vars … -->` line, copy the `multipi:vars` line from the brief into
+every ticket body, unchanged — the loop reads the ticket's variables from it):
 
 1. `gh issue create` with the planned title and a body carrying the plan's `Why`, the acceptance
    criteria as `- [ ]` checkboxes, `Depends on #<numbers>` (resolve titles to the numbers as you

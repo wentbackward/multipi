@@ -174,3 +174,18 @@ test("parseStagesBlock: defaults, and an invalid or duplicate entry is dropped w
 	assert.deepEqual(parseStagesBlock({}), []);
 	assert.deepEqual(stagesAt(got, "review").map((s) => s.name), ["design"]);
 });
+
+test("stageFingerprint: the variable values a stage used are part of the fingerprint (config-variables spec §4.5)", () => {
+	const fx = makeFixture(BASE_CONFIG);
+	try {
+		git(fx, "checkout", "-qb", "feat/1-x");
+		commit(fx, { "a.css": "a\n" });
+		const plain = stageFingerprint(fx.repo, "main", "feat/1-x", ["*.css"]).fingerprint;
+		assert.equal(stageFingerprint(fx.repo, "main", "feat/1-x", ["*.css"], "").fingerprint, plain, "no value: the fingerprint of a loop without variables");
+		const a = stageFingerprint(fx.repo, "main", "feat/1-x", ["*.css"], "sandbox=alpha").fingerprint;
+		const b = stageFingerprint(fx.repo, "main", "feat/1-x", ["*.css"], "sandbox=beta").fingerprint;
+		assert.notEqual(a, plain);
+		assert.notEqual(a, b, "a changed stamp value changes the fingerprint");
+		assert.equal(stageFingerprint(fx.repo, "main", "feat/1-x", ["*.md"], "sandbox=alpha").fingerprint, "", "no matching file is still skipped");
+	} finally { fx.cleanup(); }
+});

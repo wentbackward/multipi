@@ -110,6 +110,11 @@ export interface LintOptions {
 	specHeadings?: string[];
 	/** `plan.design_direction` is set: the design rules of spec §4.4 apply. */
 	design?: boolean;
+	/** The exact `multipi:vars` line every ticket must carry (config-variables spec §4.2);
+	 * undefined = no variable has a value, no rule. */
+	stamp?: string;
+	/** Variables that `plan.design_direction` names and that have no value: a config error. */
+	unresolved?: string[];
 }
 
 /** True when `title` names the design foundation ticket. */
@@ -138,6 +143,14 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 			if (!seen.includes(norm(d))) errors.push(`${where}: \`Depends on\` names "${d}", which is no earlier ticket of this plan`);
 		}
 		seen.push(norm(t.title));
+	}
+	if (o.stamp) {
+		for (const t of plan.tickets) {
+			if (!t.text.split("\n").some((l) => l.trim() === o.stamp)) errors.push(`ticket "${t.title}": the line \`${o.stamp}\` is missing (copy it verbatim from the brief)`);
+		}
+	}
+	for (const name of o.unresolved ?? []) {
+		errors.push(`plan.design_direction: cannot resolve \`{{${name}}}\` — the variable has no value (a config error: fix .devloop.json or the variable's file; the analyst cannot fix this)`);
 	}
 	if (!plan.hasOutOfScope) errors.push("the plan has no `## Out of scope` section");
 	if (o.specHeadings) {
@@ -220,6 +233,8 @@ export interface PlanRecord {
 	tickets: Record<string, Record<string, ReviewMark>>;
 	/** Per plan stage: the review of the whole plan. */
 	plans: Record<string, ReviewMark>;
+	/** The variable values resolved when the analyst was dispatched (the plan's stamp). */
+	vars?: Record<string, string>;
 	at: number;
 }
 

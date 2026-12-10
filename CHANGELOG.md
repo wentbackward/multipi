@@ -104,3 +104,21 @@ can be changed later).
    `analyst.md` are installed. `scripts/doctor.sh` reports a missing `plan-reviewer`.
 2. To keep the old behaviour (no review of the plan), set `"plan": {"review": false}`.
 3. For a product with a user interface, set `"plan": {"design_direction": "docs/design-direction.md"}`.
+
+### Variables in the config: one repository, several products (spec 2026-12-09-config-variables)
+
+A path in `.devloop.json` can now hold a placeholder `{{name}}`. New config block `vars`:
+a value is a fixed text or the first line of a repo file. The built-in `{{spec}}` is the name
+of the spec file (`2048.PRD.md` → `2048`). Placeholders work in `plan.design_direction`,
+`stages[].paths` and `stages[].trusted_paths`. A stage's `prepare` command gets the values as
+`MULTIPI_VAR_<NAME>`. The values are resolved when the analyst is dispatched and stamped on
+every ticket (`<!-- multipi:vars … -->`), so an open ticket keeps its values when the file
+behind a variable changes.
+
+```json
+"vars": { "sandbox": { "file": "ACTIVE_MODEL" } },
+"plan": { "design_direction": "models/{{sandbox}}/docs/design/{{spec}}.md" }
+```
+
+A config with no `vars` block and no placeholder behaves as before. `scripts/doctor.sh`
+lists the variables and reports a missing file, an invalid name and an unknown placeholder.

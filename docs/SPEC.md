@@ -281,7 +281,46 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `plan` | object | `{}` | the plan loop (§8 "The plan loop") |
 | `plan.review` | bool | `true` | run the built-in `ticket-review` and `plan-review` stages (role `plan-reviewer`); `false` leaves the plan lint only |
 | `plan.max_rounds` | number | `3` | analyst rounds of one plan before the loop stops and asks the user (a value below 1 reads as the default) |
-| `plan.design_direction` | string | unset | repo path of the design direction file; set = the design rules of the plan lint apply, and the briefs name the file once it is on the base branch |
+| `plan.design_direction` | string | unset | repo path of the design direction file; set = the design rules of the plan lint apply, and the briefs name the file once it is on the base branch; expands variables ("Variables" below) |
+| `vars` | object | `{}` | project variables for the path keys that expand `{{name}}` ("Variables" below); read from the MAIN repo root; an entry with an invalid or reserved name, or a wrong shape, is dropped with a console warning |
+| `vars.<name>` | string \| object | — | a fixed value, or `{ "file": … }`; `name` matches `[a-z][a-z0-9_]*`; `spec` is reserved |
+| `vars.<name>.file` | string | — | a repo path (relative to the MAIN repo root, inside it): the value is the file's first line, trimmed |
+
+**Variables.** One repository can hold several products, each in its own folder. A
+placeholder `{{name}}` in a path key selects the folder. Syntax: `{{name}}` with `name`
+matching `[a-z][a-z0-9_]*`; a single-brace glob (`*.{html,css}`) and `${name}` are literal.
+
+- **Values.** The project variables come from `vars`. The built-in `{{spec}}` is the name of
+  the spec file given to the analyst: the base name up to its first dot, in lower case
+  (`2048.PRD.md` → `2048`); for a `focus` dispatch it is the value stamped on the first open
+  ticket the focus names (`#n`), else unset. Every value must match
+  `[A-Za-z0-9][A-Za-z0-9._-]*` (one path segment). A value that does not match, a missing
+  file, and a file outside the repo leave the variable UNSET, with a console warning that
+  names the variable and never the value. A variable is never the output of a command.
+- **Keys that expand** (a closed list): `plan.design_direction`, `stages[].paths`,
+  `stages[].trusted_paths`. `stages[].prepare` is NOT rewritten: each value is exported to
+  the command as `MULTIPI_VAR_<NAME>` (§13). Every other key is literal. No gate key expands
+  variables (`checks`, `gate_setup`, `scenarios.*`, `policy.*`, `heavy.*`, `merge.*`, the
+  directory keys): a ticket's values can select paths, never change the checks or the policy.
+- **Unresolved placeholder** = misconfigured, never an empty string: for
+  `plan.design_direction` the plan lint fails with "cannot resolve `{{name}}`" and no brief
+  names a design path; for `paths` / `trusted_paths` the stage dispatch is an error result
+  that names the stage and the variable, and the stage stays unsatisfied (the gate refuses
+  with `stage-pending`); for `prepare` the variable is not exported.
+- **Resolve once, stamp on the ticket.** On an analyst dispatch the tool resolves every
+  variable and puts one line in the brief, which every ticket of the plan must carry
+  verbatim: `<!-- multipi:vars sandbox=inkling-2-mini-r2 spec=2048 -->` (names in
+  alphabetical order, `name=value`, single spaces). The plan lint fails a ticket without the
+  exact line. Every later step for a ticket (the design path in the implementer and stage
+  briefs, stage `paths` and `trusted_paths`, the `MULTIPI_VAR_*` exports) reads the values
+  from the ticket's stamp, parsed with the same value grammar. A ticket with no stamp uses
+  the CURRENT project values, and `{{spec}}` is unset for it. The stage fingerprint (§8)
+  includes the values the stage used (the ones its globs name; all of them when the stage
+  has a `prepare`), so a changed stamp makes the stage run again.
+- **Off by default.** A config with no `vars` entry and no placeholder in an expanding key
+  uses no variable: no stamp, no lint rule, no change to any fingerprint.
+- `devloop_status` shows `Variables: <name>=<value> …` (the current project values); the
+  doctor lists them and checks the names, the files and the placeholders.
 
 ## 7. Child protocol
 
@@ -319,6 +358,11 @@ an orchestrator `exit` hook SIGKILLs still-live child trees.
 **Watchdog.** A child emitting no OUTPUT for `child_silence_minutes` is killed as a whole
 process group, recorded crashed with `WATCHDOG: …` and exitCode 124, and re-dispatched by the
 ordinary crashed-entry recovery.
+
+**Variables in the briefs** (§6 "Variables"). The analyst brief carries the `multipi:vars`
+stamp line (the values resolved at that dispatch) and the resolved design direction path.
+The implementer brief and a stage brief name the design direction path resolved from the
+ticket's stamp.
 
 **Report.** Every dispatched child's final message ends with exactly one terminal line — the
 LAST non-empty line, checked against the role's contract (mid-body marker quotes never decide):
@@ -706,6 +750,7 @@ operator = set for the operator's own sessions/checks):
 | `MULTIPI_STAGE_NAME` / `MULTIPI_STAGE_TICKET` / `MULTIPI_STAGE_BASE` | stage `prepare` | the stage name, the ticket number, the base branch (§8 "Review stages") |
 | `MULTIPI_STAGE_OUT` | stage `prepare` | a fresh directory `<logs_dir>/stage-<name>-<ticket>/`; its files are the stage inputs the child's brief lists |
 | `MULTIPI_STAGE_TRUSTED` | stage `prepare` | a fresh directory holding the stage's `trusted_paths` files as they are on the base; unset when the stage lists none |
+| `MULTIPI_VAR_<NAME>` | stage `prepare` | one per variable that has a value for the ticket (§6 "Variables"): the name in upper case (the variable `sandbox` gives the suffix `SANDBOX`, the built-in `spec` gives `SPEC`); an unset variable is not exported |
 | `MULTIPI_SCENARIO_FILE` / `MULTIPI_SCENARIO_ID` / `MULTIPI_SCENARIO_TARGET` | child (judge) | the scenario a judge run judges; the target's first printed line |
 | `MULTIPI_LIST_LAG_RETRY_MS` | all | the one open-ticket list-lag retry delay (default 1500 ms) |
 | `MULTIPI_TOOL_TIMEOUT_MS` | all | devloop_* tool-call bound override (0 disables) |
