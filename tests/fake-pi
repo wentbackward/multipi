@@ -4,6 +4,7 @@
 # FAKE_PI_ECHO_TASK=F: append a final assistant message "TASK WAS: <task>", and ALSO write
 #                     the task verbatim to F (the brief the child got, inspectable as a file;
 #                     FAKE_PI_REPORT, if set, still emits after this and wins as finalText).
+# FAKE_PI_FAIL_MODEL=M: exit 3 when the argv carries `--model M` (model probe tests).
 # FAKE_PI_REPORT=F: append one more, FINAL assistant message holding F's content — the child's
 #                  report (finalText) is driven by it (contract tests for DONE/BLOCKED outcomes).
 set -u
@@ -22,6 +23,11 @@ if [ "$mode" = slow ]; then
   trap 'exit 143' TERM
   sleep "$sleep_s" &
   wait $! || exit 143
+fi
+# FAKE_PI_FAIL_MODEL=M: a run whose argv carries `--model M` fails (the unreachable-model
+# probe scenario); every other model answers as usual.
+if [ -n "${FAKE_PI_FAIL_MODEL:-}" ]; then
+  case "$task " in *" --model ${FAKE_PI_FAIL_MODEL} "*) mode=fail ;; esac
 fi
 if [ "$mode" = fail ]; then
   echo "fake-pi: model blew up" >&2

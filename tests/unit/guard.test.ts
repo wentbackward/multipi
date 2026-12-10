@@ -3,7 +3,7 @@ import test from "node:test";
 import path from "node:path";
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { GUARDED_ROLES, GUARD_REFUSAL, callTouchesStore, initGuard } from "../../extension/src/guard.ts";
+import { STORE_ROLES, isGuardedRole, GUARD_REFUSAL, callTouchesStore, initGuard } from "../../extension/src/guard.ts";
 import { makeFixture } from "../fixtures.ts";
 
 // Hermetic env: $HOME expansion resolves against this, never the test runner's real home.
@@ -15,8 +15,13 @@ const WORK = "/h/work";
 const hits = (toolName: string, args: Record<string, unknown>, cwd = WORK): boolean =>
 	callTouchesStore(STORE, cwd, toolName, args, ENV);
 
-test("GUARDED_ROLES pins implementer, code-reviewer and verifier (spec §3)", () => {
-	assert.deepEqual([...GUARDED_ROLES], ["implementer", "code-reviewer", "verifier"]);
+test("the guard is a RULE: every role but the three store roles is guarded (spec 2026-12-09 §1.5)", () => {
+	assert.deepEqual([...STORE_ROLES], ["analyst", "scenario-writer", "scenario-judge"]);
+	for (const r of ["implementer", "code-reviewer", "verifier"]) assert.equal(isGuardedRole(r), true, r);
+	for (const r of STORE_ROLES) assert.equal(isGuardedRole(r), false, r);
+	// A project role the loop has never heard of is guarded — there is no opt-out.
+	assert.equal(isGuardedRole("design-reviewer"), true);
+	assert.equal(isGuardedRole("anything-else"), true);
 });
 
 test("the refusal names the guard and says nothing else", () => {

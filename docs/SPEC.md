@@ -54,7 +54,7 @@ Three layers, each independently testable, plus the operator console:
 | Skills | `skills/` (installed to `.pi/skills/`) | `devloop` — the orchestrator workflow (ticketing, scheduling, review, gate, merge, verify, stop conditions); `devloop-setup` — bootstrap a project. |
 | Extension | `extension/` (installed to `.pi/extensions/multipi-devloop/`) | TypeScript, erasable-only syntax, `tsc --noEmit`, no build step (Node 24 type stripping). Registers the six control-plane tools and the hooks (§3, §4). Only `tools.ts` and `index.ts` import pi types; every `src/` module they delegate to is pure node (testable without pi). |
 | Scripts | `scripts/` (bash 4+, `set -u`, shellcheck-clean) | The deterministic hands: heavy queue, gate/merge trains, cleanup, scenario stage, doctor, install, operator console, policy shims. Exit codes are pinned contracts (§12). |
-| Roles | `agents/` (installed to `.pi/agents/`) | System-prompt files per role (frontmatter: `name`, `description`, `tools`, optional `model`); project layer shadows the bundled copy. |
+| Roles | `agents/` (installed to `.pi/agents/`) | System-prompt files per role (frontmatter: `name`, `description`, `tools`, optional `model`, and for project roles `contract` / `cwd` / `inputs`, §8); the project layer shadows the bundled copy and may add roles. |
 | Console | `scripts/multipi` (dispatcher) + `scripts/multipi-*.sh` | Operator surfaces: status, board, interrupt, watch daemon, doctor (§11). |
 
 Install layout: `scripts/install.sh <repo>` copies scripts/, the extension (self-contained, with
@@ -66,7 +66,8 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
 
 - Issue tracker: tickets, labels (the phase), comments (the audit trail).
 - `$MULTIPI_HOME/<repo>/` (default `~/.multipi/<repo>`, seam `MULTIPI_HOME`): `dispatch.json`
-  (dispatch-state entries), `reports/<key>.md` (child report files), `watch-stall.json`
+  (dispatch-state entries), `reports/<key>.md` (child report files), `roles-base/` (the project role files as committed on the base
+  branch — a cache, rewritten at every role discovery), `watch-stall.json`
   (the watchdog's zero-progress streak counter: last observed artifact mtime + tick count —
   ticket #157; lost or corrupt ⇒ the baseline restarts), `loop-holds.json` (the DECLARED
   orchestrator holds: `[{tickets, reason, heldAt, blocker}]` — the stop-gate withholds held
@@ -93,7 +94,7 @@ registration, the bounded-run labels, the provider grammar probe and the pins be
 
 | Tool | Parameters | Behaviour |
 |---|---|---|
-| `devloop_dispatch` | `{role: "implementer"|"code-reviewer"|"verifier"|"analyst"|"scenario-writer", ticket?, branch?, worktree?, task?, spec?, focus?}` | Spawns the role as an isolated headless child with its role prompt; **fire-and-poll**: returns a receipt immediately (key, branch, worktree, notes/report paths, duration hint) and the child runs in the background — the report lands on the next `devloop_status` late-report ledger (presented exactly once) and the watchdog wakes the session when a report lands. Capacity: at most `heavy.slots` in-flight implementers (state file; a further dispatch is refused with the in-flight list). Branch, worktree, port range, notes path and brief are computed deterministically from the ticket. Local refusals (busy ticket, capacity, startability with the scenario store on) precede any remote call. The `orchestrator.tool_timeout_minutes` bound remains as the preflight safety net only. |
+| `devloop_dispatch` | `{role: "implementer"|"code-reviewer"|"verifier"|"analyst"|"scenario-writer"|"<project role>", ticket?, branch?, worktree?, task?, spec?, focus?}` | Spawns the role as an isolated headless child with its role prompt. `role` is a plain string validated in the handler (never a per-session enum — the provider grammar): any discovered role (§8) is accepted, an unknown name is an error result that lists the known names, and `scenario-judge` is refused (the stage spawns it). A project role takes the generic path: at least one of `ticket` / `task` / `spec` / `focus`, the generic brief, key `<role>-<ticket>` (no ticket: `<role>-<timestamp>`), no implementer slot; **fire-and-poll**: returns a receipt immediately (key, branch, worktree, notes/report paths, duration hint) and the child runs in the background — the report lands on the next `devloop_status` late-report ledger (presented exactly once) and the watchdog wakes the session when a report lands. Capacity: at most `heavy.slots` in-flight implementers (state file; a further dispatch is refused with the in-flight list). Branch, worktree, port range, notes path and brief are computed deterministically from the ticket. Local refusals (busy ticket, capacity, startability with the scenario store on) precede any remote call. The `orchestrator.tool_timeout_minutes` bound remains as the preflight safety net only. |
 | `devloop_cancel` | `{ticket}` | Kills one running child (SIGTERM to its process group, SIGKILL after the grace); the worktree and branch survive, a re-dispatch resumes. A pid<=0 entry (the spawn placeholder that never landed) is never signalled — `process.kill(0, …)` would target the caller's own process group; the cancel simply marks it interrupted (the same reclaim `pruneDead`'s grace applies later) and the result says so (#171; `devloop_pause` guards its kill sites identically). |
 | `devloop_pause` | — | Operator checkpoint: terminates every running child (bounded 15 s kill-wait, laggards reported), writes `HANDOFF.md` to the notes dir (per-child positions + open-board snapshot), comments each interrupted ticket. Resume = fresh session reading the handoff. |
 | `devloop_gate` | `{branches: string[]}` (merge order) | Wraps `scripts/gate-train.sh`: stacks the branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`), then the scenario stage (store on). Result: green / red (failing tail) / conflict (branch named) / error. |
@@ -141,10 +142,11 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   guarded role loads the guard-only extension (next bullet). Children are executors; only the
   orchestrator drives (an isolated child that loaded the loop sat in the stop-gate continue loop
   for 30+ minutes — learned the hard way, `docs/LEARNINGS.md`).
-- **Role guard** (dark factory): a child of a guarded role (`implementer`, `code-reviewer`,
-  `verifier`) loads a guard-ONLY extension — one block-capable `tool_call` hook that refuses any
+- **Role guard** (dark factory): a child of a guarded role loads a guard-ONLY extension — one block-capable `tool_call` hook that refuses any
   tool call naming a path inside the scenario store, nothing else — keyed on
-  `MULTIPI_CHILD_ROLE`. `analyst`, `scenario-writer` and `scenario-judge` are not guarded. The
+  `MULTIPI_CHILD_ROLE`. The guard is a RULE (`isGuardedRole`, `roles.ts`): every role but the
+  three store roles `analyst`, `scenario-writer` and `scenario-judge` is guarded — the bundled
+  `implementer`, `code-reviewer`, `verifier` and EVERY project role, with no opt-out. The
   store path is resolved from the committed config at load (no env seam carries it);
   missing/unparseable config fails CLOSED. Honest limits: the guard reads the command line, not
   what runs — a script the child writes, a runtime-assembled path, and a recursive ancestor
@@ -252,15 +254,30 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `cleanup` | object | — | worktree-collection settings (shell-side) |
 | `cleanup.stale_days` | number | `14` | read by `scripts/cleanup-worktrees.sh` (shared `cfg` reader) — the STALE bucket's idle window |
 | `deploy` | string | (unset) | deploy command (used only when a ticket ships a job and the user is away) |
+| `roles` | object | `{}` | per-role overrides, keyed by role name (bundled or project); a malformed block is `{}`, a non-object entry is dropped |
+| `roles.<name>.model` | string | (unset) | the role's `--model`; wins over the role file's `model:`, which wins over the parent session's model (§7) |
+| `roles.<name>.thinking` | string | (unset) | passed to the child as `--thinking` |
 
 ## 7. Child protocol
 
 **Spawn.** `pi -p --no-session --mode json [--model m] [--tools …] --append-system-prompt
 <role.md>` with the role brief as the prompt, cwd = the child's worktree (repo root for the
 dispatched analyst / scenario-writer / verifier — the verifier only leaves it for an explicit
-`worktree`; the stage-spawned judge runs in the gate worktree). Model: a role may pin its own
-via frontmatter; otherwise the child inherits the PARENT SESSION's model (the settings default
-is only the final fallback).
+`worktree`; the stage-spawned judge runs in the gate worktree; a project role at the repo root,
+or in the ticket's worktree with `cwd: worktree`). Model precedence: config `roles.<name>.model`
+> the role file's `model:` > the PARENT SESSION's model (the settings default is only the final
+fallback); `roles.<name>.thinking` adds `--thinking`.
+
+**Image input: select, probe, fall back.** For a role with `inputs: image` (§8) the dispatch
+selects the model (`modelselect.ts`): (1) the resolved model, when pi's model registry
+(`ctx.modelRegistry`, which reads pi's `models.json`) says it accepts image input; (2) else the
+first registry model that accepts images, in registry order (at most 5 others are tried);
+(3) else the resolved model in TEXT MODE. A candidate of (1) or (2) must answer a probe — one
+short headless `pi` run on that model, bounded at 30 s, cached per model for the session — or
+it is skipped. Text mode is the graceful fallback: the brief tells the child it cannot see
+images and must judge from source and text inputs only, and the receipt, the dispatch entry
+(`textMode`) and `devloop_status` mark the run `text mode — no vision model`, so a weaker
+review is never silent.
 The child runs `detached` in its own process group; `MULTIPI_CHILD=1` is stamped, and any
 inherited `MULTIPI_CHILD_ROLE` is deleted unconditionally, before the stamp — the stamp is
 then applied to every spawned child that carries a role (an explicit `MULTIPI_CHILD_ROLE` is
@@ -282,7 +299,12 @@ ordinary crashed-entry recovery.
 LAST non-empty line, checked against the role's contract (mid-body marker quotes never decide):
 implementer / scenario-writer / analyst / verifier end `STATUS: DONE` or
 `STATUS: BLOCKED — <reason>`; code-reviewer ends `VERDICT: APPROVE` or
-`VERDICT: CHANGES [REQUIRED]`. No terminal marker → `crashed` (a crashed child opens no PR).
+`VERDICT: CHANGES [REQUIRED]`. A project role ends per its `contract` key (§8): `status` and
+`verdict` as above; `score` ends with ONE JSON line —
+`{"scores":{"<item>":<0..1>,…},"findings":[{"where","problem","fix"},…]}` — a valid line is a
+finished run, and the TOOL decides APPROVE / CHANGES from a rubric and a threshold
+(`score.ts`: every rubric item at or above the threshold, default 0.7; a missing item counts
+as 0; an invalid line is a failed run). No terminal marker → `crashed` (a crashed child opens no PR).
 Preceded by the role's report body and a `## Questions` section (may say "none").
 
 **scenario-judge** (spawned by the stage script, never dispatched) is different: it ends with
@@ -308,7 +330,28 @@ open-ticket lookup (default 1500 ms).
 | `scenario-writer` | `read, write, edit, ls, bash` | repo root, no slot; reads the ticket + spec, NEVER the code | writes the ticket's holdout scenarios to the store; report lists the scenario titles and posts them as a review comment |
 | `scenario-judge` | `read, grep, find, ls, bash` (spawned by the stage script, never dispatched) | per-scenario headless run in the gate worktree | judges ONE scenario (`MULTIPI_SCENARIO_FILE/ID/TARGET`); the script decides green/red, never the agent |
 
-Guarded roles (the role guard, §4): `implementer`, `code-reviewer`, `verifier`.
+Guarded roles (the role guard, §4): every role but `analyst`, `scenario-writer` and
+`scenario-judge` — a project role is always guarded.
+
+**Project roles.** A project adds a role with one committed file, `.pi/agents/<name>.md`; a
+same-named file overrides a bundled role's prompt, tools and model. The project layer is read
+from the MAIN repo root AT THE BASE BRANCH (`git show <base>:.pi/agents/…`, materialised under
+`<state>/roles-base/`), never from a ticket worktree or an uncommitted working tree: a gated
+branch cannot redefine the role that reviews it (the `checks` rule, §6). Only when the base ref
+does not resolve is the working-tree directory read. Optional frontmatter keys, with
+fail-closed defaults (an unknown value reads as the default):
+
+| key | values | default | meaning |
+|---|---|---|---|
+| `contract` | `status` \| `verdict` \| `score` | `status` | the terminal line (§7) |
+| `cwd` | `root` \| `worktree` | `root` | where the child runs; `worktree` needs a `ticket` whose worktree exists |
+| `inputs` | `image` | (unset) | the role wants to see images; the dispatch selects the model (§7) |
+
+The six bundled roles keep their pinned contract and disposition; the keys never change them.
+A role with no dedicated brief gets the generic one (`assembleRoleBrief`): the ticket (number,
+title, body), branch, base, working directory, the `task` / `spec` / `focus` text and the
+terminal-line contract stated verbatim. `scripts/doctor.sh` lists the roles and fails on a
+`roles.<name>` config override that names no role.
 
 **The review loop** is mechanical and bounded: CHANGES REQUIRED → comment the must-fix list
 verbatim → re-dispatch the same implementer → re-review. A re-dispatch onto a ticket whose stored

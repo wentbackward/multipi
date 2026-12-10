@@ -3,7 +3,7 @@ import test from "node:test";
 import {
 	branchSlug, worktreePath, portRange,
 	assembleImplementerBrief, assembleReviewerBrief, assembleAnalystBrief, assembleVerifierBrief,
-	parseReviewVerdict,
+	parseReviewVerdict, assembleRoleBrief, contractText,
 	assembleScenarioWriterBrief, parseScenarioLines, scenarioLinesForTicket, buildScenarioComment,
 } from "../../extension/src/brief.ts";
 
@@ -322,4 +322,44 @@ test("verifier brief never names the scenario store or its path", () => {
 	const brief = assembleVerifierBrief({ task: "Audit the merged output of ticket 9", worktree: `${STATE}/worktrees/proj/issue-9` });
 	assert.ok(brief.includes(`${STATE}/worktrees/proj/issue-9`), "worktree still named");
 	assertNoStore(brief, "verifier");
+});
+
+// --- generic role brief (spec 2026-12-09 §1.4) ----------------------------------
+
+test("role brief carries the ticket, grounds, task, and the status contract verbatim", () => {
+	const b = assembleRoleBrief({
+		role: "doc-auditor", contract: "status", cwd: REPO, baseBranch: "main",
+		ticket: { number: 7, title: "Audit the docs", body: "- [ ] every page builds" },
+		branch: "feat/7-audit", task: "Check the README.", spec: "docs/spec.md", focus: "the install section",
+	});
+	assert.match(b, /You are the doc-auditor role/);
+	assert.ok(b.includes(`Work at ${REPO}.`));
+	assert.ok(b.includes("## Ticket #7: Audit the docs\n- [ ] every page builds"));
+	assert.ok(b.includes("- Branch: feat/7-audit") && b.includes("- Base branch: main") && b.includes("- Spec: docs/spec.md"));
+	assert.ok(b.includes("## Assignment\nCheck the README.") && b.includes("## Focus\nthe install section"));
+	assert.ok(b.trimEnd().endsWith("STATUS: DONE\nSTATUS: BLOCKED — <one-line reason>"));
+	assert.ok(!b.includes("## Text mode") && !b.includes("## Stage inputs") && !b.includes("## Rubric"));
+});
+
+test("role brief states the verdict and the score contracts verbatim", () => {
+	assert.ok(contractText("verdict").endsWith("VERDICT: APPROVE\nVERDICT: CHANGES REQUIRED"));
+	const b = assembleRoleBrief({ role: "design-reviewer", contract: "score", cwd: REPO, baseBranch: "main", rubric: ["contrast", "spacing"] });
+	assert.ok(b.includes("## Rubric\n- contrast\n- spacing"));
+	assert.ok(b.includes('{"scores":{"contrast":<0..1>,"spacing":<0..1>},"findings":['), b);
+	assert.match(b, /the tool decides the result/);
+});
+
+test("role brief lists the stage inputs; text mode says so and drops the needs-image items from the rubric", () => {
+	const b = assembleRoleBrief({
+		role: "design-reviewer", contract: "score", cwd: REPO, baseBranch: "main",
+		rubric: ["contrast", "polish"], needsImage: ["polish"], textMode: true,
+		stageOut: "/logs/stage-design-7", stageFiles: ["home.png", "checks.txt"],
+	});
+	assert.ok(b.includes("## Stage inputs\nDirectory: /logs/stage-design-7\n- home.png\n- checks.txt"));
+	assert.ok(b.includes("## Text mode\nYou cannot see images."));
+	assert.ok(b.includes("NOT scored in this run: polish."));
+	assert.ok(b.includes("## Rubric\n- contrast\n\n"), "the skipped item is not in the rubric");
+	assert.ok(b.includes('{"scores":{"contrast":<0..1>}'));
+	const seeing = assembleRoleBrief({ role: "design-reviewer", contract: "score", cwd: REPO, baseBranch: "main", rubric: ["contrast", "polish"], needsImage: ["polish"] });
+	assert.ok(seeing.includes("- polish") && !seeing.includes("## Text mode"));
 });

@@ -305,6 +305,74 @@ if [ -n "$DL_ROOT" ] && command -v gh >/dev/null 2>&1 && gh auth status >/dev/nu
   lc_scan_state closed
 fi
 
+# Roles (spec 2026-12-09 §1): the role set the dispatch tool accepts — the bundled roles
+# plus the project's `.pi/agents` AS COMMITTED ON THE BASE BRANCH — and the `roles` config
+# block. Computed by importing the extension's own modules (one notion of discovery and of
+# the config, shared with the tool). A `roles.<name>` override that names no role is a
+# PROBLEM (a typo silently pins nothing); an `inputs: image` role with no image-capable
+# model in pi's models.json is a note — it will run in text mode. Built-in provider models
+# are not listed in models.json, so that note is advisory.
+if [ -n "$DL_ROOT" ] && [ -f "$DL_CONFIG" ] && command -v node >/dev/null 2>&1; then
+  roles_src=""
+  for cand in "$DL_ROOT/.pi/extensions/multipi-devloop/src" "$scripts_dir/../extension/src"; do
+    if [ -f "$cand/roles.ts" ] && [ -f "$cand/config.ts" ]; then roles_src=$cand; break; fi
+  done
+  if [ -n "$roles_src" ]; then
+    roles_out=$(
+      cd "$DL_ROOT" && ROLES_SRC=$roles_src node --input-type=module -e '
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+const { loadConfig } = await import(process.env.ROLES_SRC + "/config.ts");
+const { discoverRoles, isPinnedRole } = await import(process.env.ROLES_SRC + "/roles.ts");
+const cfg = loadConfig(process.cwd());
+if (cfg) {
+  const bundled = [path.join(process.env.ROLES_SRC, "..", "agents"), path.join(process.env.ROLES_SRC, "..", "..", "agents")].find((d) => existsSync(d)) ?? "";
+  const cache = mkdtempSync(path.join(os.tmpdir(), "multipi-doctor-roles-"));
+  let roles = [];
+  try {
+    roles = discoverRoles(bundled, path.join(cfg.root, ".pi", "agents"), { root: cfg.root, branch: cfg.baseBranch, cacheDir: cache });
+  } finally {
+    rmSync(cache, { recursive: true, force: true });
+  }
+  const names = roles.map((r) => r.name);
+  const project = roles.filter((r) => !isPinnedRole(r.name));
+  console.log("ok\troles: " + names.length + " (" + (project.length ? "project: " + project.map((r) => r.name + " [" + r.contract + ", " + r.cwd + (r.inputs ? ", inputs " + r.inputs : "") + "]").join(", ") : "no project roles") + ")");
+  for (const [name, o] of Object.entries(cfg.roles)) {
+    if (!names.includes(name)) console.log("problem\troles." + name + " in the config names no role (known: " + names.join(", ") + ")");
+    else console.log("ok\troles." + name + ": " + [o.model ? "model " + o.model : "", o.thinking ? "thinking " + o.thinking : ""].filter(Boolean).join(", "));
+  }
+  const wantImage = roles.filter((r) => r.inputs === "image");
+  if (wantImage.length > 0) {
+    const file = path.join(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"), "models.json");
+    let image = 0;
+    const walk = (v) => {
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v === "object") {
+        if (Array.isArray(v.input) && v.input.includes("image")) image += 1;
+        Object.values(v).forEach(walk);
+      }
+    };
+    try { walk(JSON.parse(readFileSync(file, "utf8"))); } catch { /* no models.json: zero listed */ }
+    if (image === 0) console.log("note\t" + wantImage.map((r) => r.name).join(", ") + " wants images, and models.json lists no model with image input: it will run in text mode unless a built-in provider model can see");
+    else console.log("ok\timage input: " + image + " model(s) in models.json for " + wantImage.map((r) => r.name).join(", "));
+  }
+}' 2>/dev/null
+    ) || roles_out=""
+    if [ -z "$roles_out" ]; then
+      optional "role report unavailable (the extension modules did not load)"
+    else
+      while IFS=$'\t' read -r kind msg; do
+        case $kind in
+          ok) ok "$msg" ;;
+          problem) problem "$msg" ;;
+          note) optional "$msg" ;;
+        esac
+      done <<<"$roles_out"
+    fi
+  fi
+fi
+
 # Extension runtime: the installed extension imports typebox and the pi package at load time;
 # a repo missing either dies inside pi with an inscrutable load error, so doctor catches it here.
 # Resolution is probed with Node's own resolver FROM THE EXTENSION DIRECTORY — the same lookup

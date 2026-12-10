@@ -302,6 +302,22 @@ test("ACTIVE GUARD: store known — in-store calls blocked, everything else allo
 	} finally { fx.cleanup(); rmSync(store, { recursive: true }); }
 });
 
+test("GUARD RULE (spec 2026-12-09 §1.5): a PROJECT role child is guarded; the three store roles are not", async () => {
+	const store = storePath();
+	const fx = makeFixture(JSON.stringify({ factory: "dark", scenarios: { dir: store } }));
+	try {
+		const { tools, hooks } = loadChild("design-reviewer", fx.repo);
+		assert.deepEqual(hookNames(hooks), ["tool_call"], "a role the loop has never heard of loads the guard");
+		assert.equal(tools.length, 0);
+		const res = (await callGuardHook(hooks, fx.repo, "read", { path: `${store}/s/one.md` })) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(res?.block, true);
+		assert.equal(res?.reason, GUARD_REFUSAL);
+		for (const role of ["analyst", "scenario-writer", "scenario-judge"]) {
+			assert.equal(loadChild(role, fx.repo).hooks.length, 0, `${role} reads the store: no guard`);
+		}
+	} finally { fx.cleanup(); rmSync(store, { recursive: true }); }
+});
+
 // --- Layer-2 policy shims: the session_start PATH prepend (ticket #41, spec §4-L2) ----------
 
 test("orchestrator session_start prepends the installed policy shims to PATH (idempotent; absent dir ⇒ no-op)", () => {

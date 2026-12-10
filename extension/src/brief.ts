@@ -394,3 +394,85 @@ STATUS: DONE
 STATUS: BLOCKED — <one-line reason>
 `;
 }
+
+// ---- generic role (project roles; spec 2026-12-09 §1.4) --------------------
+
+/** The terminal-line contract of a role, stated verbatim in its brief. */
+export function contractText(contract: "status" | "verdict" | "score", rubric: readonly string[] = []): string {
+	if (contract === "verdict") {
+		return `End with EXACTLY one of these as the LAST line:
+VERDICT: APPROVE
+VERDICT: CHANGES REQUIRED`;
+	}
+	if (contract === "score") {
+		const items = rubric.length > 0 ? rubric.map((r) => `"${r}":<0..1>`).join(",") : `"<item>":<0..1>`;
+		return `End with EXACTLY ONE JSON line as the LAST line (one line, no code fence):
+{"scores":{${items}},"findings":[{"where":"<file or screen and element>","problem":"<what is wrong>","fix":"<what to change>"}]}
+Each score is a number from 0 to 1. You report the scores; the tool decides the result. An
+item you leave out counts as 0. Every finding names the place, the problem and the fix in
+words — the reader may not be able to see an image.`;
+	}
+	return `End with EXACTLY one of these as the LAST line:
+STATUS: DONE
+STATUS: BLOCKED — <one-line reason>`;
+}
+
+export interface RoleBriefInput {
+	role: string;
+	contract: "status" | "verdict" | "score";
+	/** The child's working directory (the repo root or the ticket's worktree). */
+	cwd: string;
+	baseBranch: string;
+	ticket?: { number: number; title: string; body: string };
+	branch?: string;
+	task?: string;
+	spec?: string;
+	focus?: string;
+	/** The stage's rubric (a `score` role scores exactly these items). */
+	rubric?: readonly string[];
+	/** Rubric items that only an image can prove — not scored in text mode. */
+	needsImage?: readonly string[];
+	/** The stage input directory and the files in it (spec §2.2). */
+	stageOut?: string;
+	stageFiles?: readonly string[];
+	/** The role wants images but runs on a model that cannot see (spec §1.7). */
+	textMode?: boolean;
+}
+
+/**
+ * The brief of a role with no dedicated assembler: the ticket, branch, base, working dir,
+ * the task / spec / focus text, the stage inputs, and the role's terminal-line contract
+ * stated verbatim. The role file's body stays the system prompt.
+ */
+export function assembleRoleBrief(i: RoleBriefInput): string {
+	const out: string[] = [`You are the ${i.role} role of an autonomous dev loop. Work at ${i.cwd}.`, ""];
+	if (i.ticket) {
+		out.push(`## Ticket #${i.ticket.number}: ${i.ticket.title}`, i.ticket.body.trim() || "(no body)", "");
+	}
+	const grounds: string[] = [];
+	if (i.branch) grounds.push(`- Branch: ${i.branch}`);
+	grounds.push(`- Base branch: ${i.baseBranch}`);
+	if (i.spec) grounds.push(`- Spec: ${i.spec}`);
+	out.push("## Grounds", ...grounds, "");
+	if (i.task) out.push("## Assignment", i.task, "");
+	if (i.focus) out.push("## Focus", i.focus, "");
+	if (i.stageOut) {
+		out.push("## Stage inputs", `Directory: ${i.stageOut}`);
+		const files = i.stageFiles ?? [];
+		out.push(...(files.length > 0 ? files.map((f) => `- ${f}`) : ["(the directory is empty)"]), "");
+	}
+	const skipped = i.textMode ? (i.needsImage ?? []) : [];
+	const rubric = (i.rubric ?? []).filter((r) => !skipped.includes(r));
+	if (rubric.length > 0) out.push("## Rubric", ...rubric.map((r) => `- ${r}`), "");
+	if (i.textMode) {
+		out.push(
+			"## Text mode",
+			"You cannot see images. Judge from the source files and from the text files in the stage",
+			"inputs. Do not score what you cannot check.",
+			...(skipped.length > 0 ? [`These rubric items need an image and are NOT scored in this run: ${skipped.join(", ")}.`] : []),
+			"",
+		);
+	}
+	out.push("## Report", contractText(i.contract, rubric), "");
+	return out.join("\n");
+}
