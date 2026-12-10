@@ -24,7 +24,7 @@ operational lessons. Implementation history: `docs/superpowers/plans/`.
 - **TypeScript**: erasable-only syntax (no enums/namespaces/parameter properties), strict,
   `tsc --noEmit` (Node 24 type stripping runs the tests; there is no build step).
 - **Dependency rule**: `config.ts` / `state.ts` / `brief.ts` / `stopgate.ts` / `formatter.ts` /
-  `gate.ts` / `merge.ts` / `issues.ts` / `policy.ts` / `approvals.ts` / `liveness.ts` / `polish.ts` / `score.ts` / `modelselect.ts` are pure-node
+  `gate.ts` / `merge.ts` / `issues.ts` / `policy.ts` / `approvals.ts` / `liveness.ts` / `polish.ts` / `score.ts` / `modelselect.ts` / `stages.ts` / `stageprep.ts` are pure-node
   (testable without pi). Only `tools.ts` and `index.ts` import pi types.
 - **Contracts**: script exit codes are pinned in the design spec §2 and in each script's header;
   parsers in the extension key off them. Change a contract only in both places, with a DECISIONS.md
@@ -187,6 +187,13 @@ is a seam; never introduce undocumented ones.
   one block-capable `tool_call` hook that refuses any tool call naming a path inside the
   scenario store, nothing else (no tools, no stop-gate — a guarded child still cannot drive
   the loop). `analyst`, `scenario-writer` and `scenario-judge` are not guarded.
+- `MULTIPI_STAGE_NAME` / `MULTIPI_STAGE_TICKET` / `MULTIPI_STAGE_BASE` / `MULTIPI_STAGE_OUT` /
+  `MULTIPI_STAGE_TRUSTED` — review stages (spec 2026-12-09 §2.2), set by the dispatch tool for
+  a stage's `prepare` command only (never for a role child): the stage name, the ticket number,
+  the base branch, a fresh output directory `<logs_dir>/stage-<name>-<ticket>/` whose files
+  become the stage inputs, and a fresh directory holding the stage's `trusted_paths` files AS
+  THEY ARE ON THE BASE (unset when the stage lists none) — a branch can rewrite its own copy
+  of a capture script, never this one.
 - `MULTIPI_SCENARIO_FILE` — the scenario file a judge run judges (one headless
   `scenario-judge` per scenario; the script decides green/red, never the agent).
 - `MULTIPI_SCENARIO_ID` — the scenario's id (the verdict's `id` must match it).

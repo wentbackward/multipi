@@ -621,3 +621,40 @@ test("readGatePipeline: APPROVE reports, gate-last branches= and train-green row
 	writeFileSync(path.join(corrupt, "gate-last.txt"), "branches=\x00\x01\n");
 	assert.deepEqual(readGatePipeline(corrupt), [], "binary garbage reads as no pipeline");
 });
+
+// --- required review stages (spec 2026-12-09 §3.2 rule 2) -----------------------
+
+test("stage work: a pending required stage blocks and names the dispatch call", () => {
+	const d = evaluateStopGate({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "pending" }] });
+	assert.equal(d.action, "block");
+	assert.equal(d.bumpCounter, false, "loop drive never burns the bounded counter");
+	assert.match(d.message, /#7 awaiting stage design/);
+	assert.match(d.message, /devloop_dispatch \{stage: "design", ticket: 7\}/);
+});
+
+test("stage work: a stage that asked for changes sends the implementer back, not the stage", () => {
+	const d = evaluateStopGate({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "changes" }] });
+	assert.equal(d.action, "block");
+	assert.match(d.message, /#7 \(stage design\)/);
+	assert.match(d.message, /re-dispatch the implementer/);
+	assert.ok(!/devloop_dispatch \{stage/.test(d.message));
+});
+
+test("stage work: absent or empty, the gate and its fingerprint are unchanged", () => {
+	assert.equal(evaluateStopGate({ ...base, stageWork: [] }).action, "pass");
+	const cls = classifyDrive([], [], []);
+	assert.equal(driveFingerprint({ ...base, stageWork: [] }, cls), driveFingerprint(base, cls));
+	assert.notEqual(driveFingerprint({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "pending" }] }, cls), driveFingerprint(base, cls));
+	assert.notEqual(
+		driveFingerprint({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "pending" }] }, cls),
+		driveFingerprint({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "changes" }] }, cls),
+		"a state change is a drive-state change (the repeat breaker re-arms)",
+	);
+});
+
+test("stage work: the identical-state repeat breaker still releases", () => {
+	const inputs = { ...base, stageWork: [{ ticket: 7, stage: "design", state: "pending" as const }] };
+	const fp = driveFingerprint(inputs, classifyDrive([], [], []));
+	const d = evaluateStopGate({ ...inputs, lastDriveFingerprint: fp, driveBlocks: DRIVE_REPEAT_LIMIT });
+	assert.equal(d.action, "pass");
+});

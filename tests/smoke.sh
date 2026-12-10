@@ -1541,6 +1541,21 @@ echo "$out" | grep -qF "PROBLEM roles.nobody in the config names no role" &&
 echo "$out" | grep -qF "ok      roles.verifier: model x/v, thinking high" &&
   pass "a known role override is reported with its model and thinking" || fail "no ok line for roles.verifier"
 
+# --- doctor.sh: stages (spec 2026-12-09 §2) ----------------------------------------
+# A stage whose role does not exist, and an entry the parser drops (invalid `at`), are
+# counted PROBLEMs; a stage on a status-contract role is one too.
+node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.stages=[{name:"design",role:"nobody",at:"review"},{name:"late",role:"verifier",at:"post-merge"},{name:"audit",role:"verifier",at:"review",prepare:"true"}];fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/stages-cfg.json"
+out=$(MULTIPI_CONFIG="$work/stages-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "invalid stages make the doctor fail" "1" "$rc"
+echo "$out" | grep -qF "PROBLEM stage design (review, role nobody, required): the role does not exist" &&
+  pass "doctor names a stage whose role does not exist" || fail "no PROBLEM for the stage with an unknown role"
+echo "$out" | grep -qF "PROBLEM 1 stages entry(ies) are invalid and were dropped" &&
+  pass "doctor counts a dropped stage entry (invalid at)" || fail "no PROBLEM for the dropped stage entry"
+echo "$out" | grep -qF "PROBLEM stage audit (review, role verifier, required): the role has contract status" &&
+  pass "doctor refuses a stage on a status-contract role" || fail "no PROBLEM for the status-contract stage"
+echo "$out" | grep -q "doctor: 3 problem(s)" &&
+  pass "the three stage problems feed the ready count" || fail "stage problems were not counted (got: $(echo "$out" | tail -1))"
+
 # --- doctor.sh: provider tool-name grammar probe (ticket #107) --------------------
 # The static, OFFLINE operational half of the #99 pin: the registered control-plane
 # tool names are validated against the strictest common provider grammar. The healthy

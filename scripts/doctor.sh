@@ -342,6 +342,24 @@ if (cfg) {
     if (!names.includes(name)) console.log("problem\troles." + name + " in the config names no role (known: " + names.join(", ") + ")");
     else console.log("ok\troles." + name + ": " + [o.model ? "model " + o.model : "", o.thinking ? "thinking " + o.thinking : ""].filter(Boolean).join(", "));
   }
+  // Stages (spec 2026-12-09 §2): what the parser kept, checked against the roles. The
+  // parser already drops (and warns about) an entry with an invalid name or hook point; the raw
+  // count shows such a drop here.
+  let rawStages = 0;
+  try {
+    const raw = JSON.parse(readFileSync(process.env.MULTIPI_CONFIG || path.join(cfg.root, ".devloop.json"), "utf8")).stages;
+    rawStages = Array.isArray(raw) ? raw.length : 0;
+  } catch { /* unreadable: the config check above already said so */ }
+  if (rawStages > cfg.stages.length) console.log("problem\t" + (rawStages - cfg.stages.length) + " stages entry(ies) are invalid and were dropped (name not [a-z0-9-]+ or repeated, no role, or at not ticket/plan/review)");
+  for (const st of cfg.stages) {
+    const role = roles.find((r) => r.name === st.role);
+    const label = "stage " + st.name + " (" + st.at + ", role " + st.role + (st.required ? ", required" : ", not required") + ")";
+    if (!role) { console.log("problem\t" + label + ": the role does not exist (known: " + names.join(", ") + ")"); continue; }
+    if (role.contract === "status") { console.log("problem\t" + label + ": the role has contract status; a stage needs verdict or score"); continue; }
+    if (role.contract === "score" && !st.rubric) { console.log("problem\t" + label + ": the role has contract score and the stage has no rubric"); continue; }
+    console.log("ok\t" + label);
+    if (st.prepare && !st.trustedPaths) console.log("note\t" + "stage " + st.name + ": prepare is set without trusted_paths — a script it runs comes from the branch under review");
+  }
   const wantImage = roles.filter((r) => r.inputs === "image");
   if (wantImage.length > 0) {
     const file = path.join(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"), "models.json");

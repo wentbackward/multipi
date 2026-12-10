@@ -235,11 +235,12 @@ function dispatchParams(): string[] {
 
 /** The union of role names the dispatch cell lists ("a" | "b" …), in order. */
 function dispatchRoles(row: string): string[] {
-	const seg = row.slice(row.indexOf('role: "'));
-	assert.notEqual(seg, "", "the dispatch row must carry a role union");
+	const start = row.search(/role\??: "/);
+	assert.notEqual(start, -1, "the dispatch row must carry a role union");
+	const seg = row.slice(row.indexOf('"', start));
 	const end = seg.indexOf('",');
 	assert.notEqual(end, -1, "the role union must be followed by a `, `");
-	return seg.slice(7, end).split("|").map((s) => s.replace(/^"|"$/g, "").trim());
+	return seg.slice(0, end).split("|").map((s) => s.replace(/^"|"$/g, "").trim());
 }
 
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

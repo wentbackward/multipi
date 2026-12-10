@@ -54,6 +54,10 @@ export interface OutstandingReview {
 	verdict: string | null;
 	/** Path of the stored review report — the child must read its findings from here. */
 	path: string;
+	/** Further stored reports with outstanding findings (more than one stage asked for changes). */
+	also?: string[];
+	/** Set when the outstanding findings come from review STAGES (their names), not the code review. */
+	stages?: string[];
 }
 
 /**
@@ -93,7 +97,9 @@ ${i.reviewNote}
 	const verdictLine = rv
 		? rv.verdict === null
 			? `No parsable review verdict found in ${rv.path} — the review of this ticket is OUTSTANDING.`
-			: `Review verdict: ${rv.verdict} — the reviewer's findings are in ${rv.path}.`
+			: rv.stages
+				? `Stage verdict: ${rv.verdict} — the review stage(s) ${rv.stages.join(", ")} asked for changes; the findings are in ${[rv.path, ...(rv.also ?? [])].join(" and ")}.`
+				: `Review verdict: ${rv.verdict} — the reviewer's findings are in ${rv.path}.`
 		: "";
 	const reviewMission = rv && rv.verdict !== "APPROVE"
 		? `

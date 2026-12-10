@@ -66,7 +66,7 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
 
 - Issue tracker: tickets, labels (the phase), comments (the audit trail).
 - `$MULTIPI_HOME/<repo>/` (default `~/.multipi/<repo>`, seam `MULTIPI_HOME`): `dispatch.json`
-  (dispatch-state entries), `reports/<key>.md` (child report files), `roles-base/` (the project role files as committed on the base
+  (dispatch-state entries), `reports/<key>.md` (child report files), `stages.json` (the review-stage records, §8), `roles-base/` (the project role files as committed on the base
   branch — a cache, rewritten at every role discovery), `watch-stall.json`
   (the watchdog's zero-progress streak counter: last observed artifact mtime + tick count —
   ticket #157; lost or corrupt ⇒ the baseline restarts), `loop-holds.json` (the DECLARED
@@ -94,10 +94,10 @@ registration, the bounded-run labels, the provider grammar probe and the pins be
 
 | Tool | Parameters | Behaviour |
 |---|---|---|
-| `devloop_dispatch` | `{role: "implementer"|"code-reviewer"|"verifier"|"analyst"|"scenario-writer"|"<project role>", ticket?, branch?, worktree?, task?, spec?, focus?}` | Spawns the role as an isolated headless child with its role prompt. `role` is a plain string validated in the handler (never a per-session enum — the provider grammar): any discovered role (§8) is accepted, an unknown name is an error result that lists the known names, and `scenario-judge` is refused (the stage spawns it). A project role takes the generic path: at least one of `ticket` / `task` / `spec` / `focus`, the generic brief, key `<role>-<ticket>` (no ticket: `<role>-<timestamp>`), no implementer slot; **fire-and-poll**: returns a receipt immediately (key, branch, worktree, notes/report paths, duration hint) and the child runs in the background — the report lands on the next `devloop_status` late-report ledger (presented exactly once) and the watchdog wakes the session when a report lands. Capacity: at most `heavy.slots` in-flight implementers (state file; a further dispatch is refused with the in-flight list). Branch, worktree, port range, notes path and brief are computed deterministically from the ticket. Local refusals (busy ticket, capacity, startability with the scenario store on) precede any remote call. The `orchestrator.tool_timeout_minutes` bound remains as the preflight safety net only. |
+| `devloop_dispatch` | `{role?: "implementer"|"code-reviewer"|"verifier"|"analyst"|"scenario-writer"|"<project role>", stage?, ticket?, branch?, worktree?, task?, spec?, focus?}` | Spawns the role as an isolated headless child with its role prompt. `role` is a plain string validated in the handler (never a per-session enum — the provider grammar): any discovered role (§8) is accepted, an unknown name is an error result that lists the known names, and `scenario-judge` is refused (the stage spawns it). A project role takes the generic path: at least one of `ticket` / `task` / `spec` / `focus`, the generic brief, key `<role>-<ticket>` (no ticket: `<role>-<timestamp>`), no implementer slot. With `stage` the role comes from the configured stage (a differing `role` is an error) and the tool runs the review stage for the ticket (§8 "Review stages"): `skipped` and `already approved` return at once with no child; **fire-and-poll**: returns a receipt immediately (key, branch, worktree, notes/report paths, duration hint) and the child runs in the background — the report lands on the next `devloop_status` late-report ledger (presented exactly once) and the watchdog wakes the session when a report lands. Capacity: at most `heavy.slots` in-flight implementers (state file; a further dispatch is refused with the in-flight list). Branch, worktree, port range, notes path and brief are computed deterministically from the ticket. Local refusals (busy ticket, capacity, startability with the scenario store on) precede any remote call. The `orchestrator.tool_timeout_minutes` bound remains as the preflight safety net only. |
 | `devloop_cancel` | `{ticket}` | Kills one running child (SIGTERM to its process group, SIGKILL after the grace); the worktree and branch survive, a re-dispatch resumes. A pid<=0 entry (the spawn placeholder that never landed) is never signalled — `process.kill(0, …)` would target the caller's own process group; the cancel simply marks it interrupted (the same reclaim `pruneDead`'s grace applies later) and the result says so (#171; `devloop_pause` guards its kill sites identically). |
 | `devloop_pause` | — | Operator checkpoint: terminates every running child (bounded 15 s kill-wait, laggards reported), writes `HANDOFF.md` to the notes dir (per-child positions + open-board snapshot), comments each interrupted ticket. Resume = fresh session reading the handoff. |
-| `devloop_gate` | `{branches: string[]}` (merge order) | Wraps `scripts/gate-train.sh`: stacks the branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`), then the scenario stage (store on). Result: green / red (failing tail) / conflict (branch named) / error. |
+| `devloop_gate` | `{branches: string[]}` (merge order) | Local refusal first — `stage-pending`: a branch whose REQUIRED review stage is not satisfied for its current content (§8) is named with its stages, and nothing runs (no script, no check, no remote call of the gate). Then wraps `scripts/gate-train.sh`: stacks the branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`), then the scenario stage (store on). Result: green / red (failing tail) / conflict (branch named) / error. |
 | `devloop_merge` | `{branches: string[]}` (same order as the gate) | Wraps `scripts/merge-train.sh`: replays each branch on the current base, asserts the replayed tree is exactly the gated tree, opens the PR from the notes file, squash-merges, deletes branches and worktrees (clean ones). Refusals: replay-conflict / tree-differs / notes-missing / branch-changed / pr-not-merged / not-gated-green. |
 | `devloop_status` | `{scope?: "focused"|"full"}` (default `"focused"`) | Derived snapshot for recovery and reporting: in-flight children, late reports (terminals since the last status, acked into the ledger), open tickets with `dl/` labels, dependencies, polish depth, last green gate record. Reclaims orphaned children (dead pid → `crashed`, slot freed) as it runs. The children TABLE renders per `scope` (ticket #167): `focused` (default) keeps current work only — in-flight children, anomalous terminals (`crashed`/`interrupted`/`blocked`, any age) and terminals within the last 48 h (legacy entries measure from `startedAt`) — with a note naming the hidden count; `full` renders the complete children history. An unknown scope is an error result (never a silent guess); every other section is identical, and the `dispatch.json` read path is untouched by either. |
 
@@ -124,7 +124,13 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   runs BEFORE suppression (the anti-masking invariant): a hold whose blocker ticket is closed
   or whose blocker dispatch entry is terminal expires at gate-read time and its tickets nudge
   again the same turn. Only the dispatch clause is affected — the review/gate/merge clauses
-  own pipeline work and ignore holds. **Gate pipeline** (ticket #176): a ticket whose latest
+  own pipeline work and ignore holds. **Review stages** (§8): for a `dl/in-review` ticket whose
+  stored review is APPROVE and whose branch is at rest, each REQUIRED stage that is `pending`
+  drives ("#n awaiting stage <name>", with the `devloop_dispatch {stage, ticket}` call), and
+  one that asked for changes on the current content drives the implementer's fix round
+  instead; both are part of the drive fingerprint. A ticket whose implementer finished AFTER
+  its review landed while a stage record says CHANGES has a stale APPROVE: it leaves the gate
+  pipeline, so the review clause asks for the re-review first. **Gate pipeline** (ticket #176): a ticket whose latest
   stored review verdict is APPROVE (`reports/review-<n>.md`) or whose branch (`feat/<n>…`)
   rides the current/last train record (`gate-last.txt`'s additive `branches=` field or
   `train-green.txt`) is IN THE GATE PIPELINE and leaves the REVIEW clause — a branch in the
@@ -257,6 +263,21 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `roles` | object | `{}` | per-role overrides, keyed by role name (bundled or project); a malformed block is `{}`, a non-object entry is dropped |
 | `roles.<name>.model` | string | (unset) | the role's `--model`; wins over the role file's `model:`, which wins over the parent session's model (§7) |
 | `roles.<name>.thinking` | string | (unset) | passed to the child as `--thinking` |
+| `stages` | array | `[]` | roles placed at fixed points of the pipeline (§8); read from the MAIN repo root; an entry with an invalid name, no role, an invalid `at` or a repeated name is dropped with a console warning |
+| `stages[].name` | string | — | `[a-z0-9-]+`, unique |
+| `stages[].role` | string | — | a discovered role name |
+| `stages[].at` | `"ticket"` \| `"plan"` \| `"review"` | — | the hook point; `review` runs per ticket after the code review's APPROVE (`ticket` and `plan` belong to the plan loop) |
+| `stages[].required` | boolean | `true` | a required `review` stage blocks the gate |
+| `stages[].paths` | string[] | (unset) | `review`: globs; the stage applies only when the branch changes a match (unset = every ticket) |
+| `stages[].labels` | string[] | (unset) | `review`: the stage applies only to a ticket carrying one of these labels |
+| `stages[].rubric` | string[] | (unset) | the items a `score` role scores; required for a `score` role |
+| `stages[].threshold` | number | `0.7` | pass mark of each rubric item, 0..1 |
+| `stages[].needs_image` | string[] | (unset) | rubric items only an image can prove; not counted in text mode |
+| `stages[].prepare` | string | (unset) | `review`: shell command the TOOL runs before the child |
+| `stages[].prepare_seconds` | number | `300` | cap for `prepare` |
+| `stages[].prepare_heavy` | boolean | `false` | route `prepare` through `heavy.sh` |
+| `stages[].trusted_paths` | string[] | (unset) | `review`: globs of files `prepare` takes from the base, never from the branch |
+| `stages[].max_rounds` | number | `3` | CHANGES rounds before a required stage blocks the ticket (a non-required one parks its findings) |
 
 ## 7. Child protocol
 
@@ -352,6 +373,47 @@ A role with no dedicated brief gets the generic one (`assembleRoleBrief`): the t
 title, body), branch, base, working directory, the `task` / `spec` / `focus` text and the
 terminal-line contract stated verbatim. `scripts/doctor.sh` lists the roles and fails on a
 `roles.<name>` config override that names no role.
+
+**Review stages.** A `stages[]` entry with `at: "review"` (§6) places a role after the code
+review's `VERDICT: APPROVE` and before `dl/approved`; the ticket stays `dl/in-review` (no new
+label). The role's contract must be `verdict` or `score` (a `score` role needs the stage's
+`rubric`). `devloop_dispatch {stage, ticket}`:
+
+1. **Fingerprint** (`stages.ts`). A stage record is bound to CONTENT, not to a commit: take the
+   files that differ between `merge-base(base, head)` and `head` (base = the remote-tracking
+   base when it exists, else the local one), keep those matching `paths` when set, and hash the
+   sorted `<path> <blob id at head>` lines (`-` for a deleted file). A rebase onto a base that
+   did not touch those files keeps the fingerprint; a commit that changes one changes it. No
+   file left, or a `labels` miss → the stage records `skipped` and no child is spawned. A
+   stored `APPROVE` with the same fingerprint → `already approved`, no child.
+2. **`prepare`**, if set, runs in the child's cwd, in its own process group, bounded by
+   `prepare_seconds` (TERM → KILL of the group; the group is swept on every exit), with the
+   five `MULTIPI_STAGE_*` seams (§13). Trust rule: the command string comes from the base
+   config, and a script it runs must too — the stage lists such files in `trusted_paths` and
+   calls them through `$MULTIPI_STAGE_TRUSTED`, which holds their BASE version (`git archive`).
+   A `prepare` that fails or times out is a failed round: no child is spawned and the log tail
+   is the must-fix finding. It is also the place for machine checks that need no model.
+3. **The child** gets the generic brief plus the stage inputs (`MULTIPI_STAGE_OUT` and every
+   file in it), the rubric, and the text-mode note when it applies. It takes no implementer
+   slot. Dispatch key and report file: `stage-<name>-<ticket>`.
+4. **The result is decided by the tool** and appended to the stored report as
+   `## Stage result (decided by the tool)` ending `VERDICT: APPROVE` or
+   `VERDICT: CHANGES REQUIRED` — a `verdict` role's own line, or `decideScore` over the rubric
+   (text mode skips the `needs_image` items); an invalid score line is a failed round. The
+   record goes to `<state>/stages.json` (`<name>-<ticket>` → result, round, judged sha,
+   fingerprint, report path). An interrupted or crashed child changes no record.
+
+A required stage is SATISFIED for a branch when its record is `APPROVE` for the branch's
+current fingerprint, or the stage is skipped. Enforcement: `devloop_gate` refuses with
+`stage-pending` (§3); the stop gate names "#n awaiting stage <name>" with the dispatch call,
+or — when the stage asked for changes on the current content — sends the implementer back
+(§4); `devloop_status` lists each in-review ticket's stages as `pending`, `running`,
+`approve`, `changes (round n/max)` or `skipped`. A `CHANGES` result is the re-dispatched
+implementer's mission exactly like an outstanding review verdict (the #172 brief names the
+stage report); after the fix round the code review runs again, then each stage whose
+fingerprint changed. Budget: at `max_rounds` consecutive CHANGES rounds a required stage sets
+`dl/blocked` with a comment holding the last findings; a non-required stage parks its
+findings as a ticket comment and never holds the gate.
 
 **The review loop** is mechanical and bounded: CHANGES REQUIRED → comment the must-fix list
 verbatim → re-dispatch the same implementer → re-review. A re-dispatch onto a ticket whose stored
@@ -581,6 +643,9 @@ operator = set for the operator's own sessions/checks):
 | `MULTIPI_NO_JQ` | all | force the python3 fallback in the shared JSON readers (`jq` first when installed) |
 | `MULTIPI_CHILD` | child | child isolation marker (extension registers nothing) |
 | `MULTIPI_CHILD_ROLE` | child | guarded-role marker (guard-only extension loads) |
+| `MULTIPI_STAGE_NAME` / `MULTIPI_STAGE_TICKET` / `MULTIPI_STAGE_BASE` | stage `prepare` | the stage name, the ticket number, the base branch (§8 "Review stages") |
+| `MULTIPI_STAGE_OUT` | stage `prepare` | a fresh directory `<logs_dir>/stage-<name>-<ticket>/`; its files are the stage inputs the child's brief lists |
+| `MULTIPI_STAGE_TRUSTED` | stage `prepare` | a fresh directory holding the stage's `trusted_paths` files as they are on the base; unset when the stage lists none |
 | `MULTIPI_SCENARIO_FILE` / `MULTIPI_SCENARIO_ID` / `MULTIPI_SCENARIO_TARGET` | child (judge) | the scenario a judge run judges; the target's first printed line |
 | `MULTIPI_LIST_LAG_RETRY_MS` | all | the one open-ticket list-lag retry delay (default 1500 ms) |
 | `MULTIPI_TOOL_TIMEOUT_MS` | all | devloop_* tool-call bound override (0 disables) |

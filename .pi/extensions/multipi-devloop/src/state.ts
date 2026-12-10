@@ -112,6 +112,28 @@ function lockedJson<O, R>(
 	}
 }
 
+/**
+ * Exclusive read-modify-write on ANOTHER JSON object file of the state dir (same lock and
+ * atomic-write discipline as the dispatch state). A missing or corrupt file reads as `{}`.
+ */
+export function updateJsonFile<V, R>(stateDir: string, file: string, fn: (obj: Record<string, V>) => R): R {
+	const p = path.join(stateDir, file);
+	const read = (): Record<string, V> => {
+		try {
+			const o: unknown = JSON.parse(readFileSync(p, "utf8"));
+			return typeof o === "object" && o !== null && !Array.isArray(o) ? (o as Record<string, V>) : {};
+		} catch {
+			return {};
+		}
+	};
+	const write = (o: Record<string, V>): void => {
+		const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
+		writeFileSync(tmp, JSON.stringify(o, null, 2));
+		renameSync(tmp, p);
+	};
+	return lockedJson(stateDir, file, read, write, (o) => ({ result: fn(o), write: true }));
+}
+
 /** Exclusive lock around a read-modify-write on the shared dispatch state. */
 export function updateState<T>(stateDir: string, fn: (state: DispatchState) => T): T {
 	return lockedJson(stateDir, FILE, () => readState(stateDir), (s) => writeState(stateDir, s), (s) => ({ result: fn(s), write: true }));
