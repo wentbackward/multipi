@@ -129,6 +129,10 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"stages[].prepare_heavy",
 	"stages[].trusted_paths",
 	"stages[].max_rounds",
+	"plan",
+	"plan.review",
+	"plan.max_rounds",
+	"plan.design_direction",
 ] as const;
 
 /** Permission-policy posture (permission-policy spec §3): what an UNMATCHED call does. */
@@ -204,6 +208,8 @@ export interface DevloopConfig {
 	roles: Record<string, RoleOverride>;
 	/** Configured stages (`stages[]`), valid entries only; `[]` when the key is absent. */
 	stages: StageSpec[];
+	/** The plan loop's knobs (`plan.*`); always present. */
+	plan: PlanConfig;
 }
 
 export interface Paths {
@@ -375,6 +381,38 @@ export function parseStagesBlock(raw: unknown, warn: (w: string) => void = () =>
 	return out;
 }
 
+/** The plan loop (spec 2026-12-09 §4): lint always; the two reviews unless `review` is false. */
+export interface PlanConfig {
+	/** Run the built-in ticket review and plan review. Default true. */
+	review: boolean;
+	/** Analyst rounds of one plan before the loop stops and asks. Default 3. */
+	maxRounds: number;
+	/** Repo path of the design direction file; unset = no design rules. */
+	designDirection?: string;
+}
+
+export function parsePlanBlock(raw: unknown): PlanConfig {
+	const o = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+	const maxRounds = num(o.max_rounds, 3);
+	return { review: bool(o.review, true), maxRounds: maxRounds >= 1 ? Math.floor(maxRounds) : 3, designDirection: str(o.design_direction) || undefined };
+}
+
+/** The bundled role that reviews planned tickets and the plan (spec §4.3). */
+export const PLAN_REVIEWER_ROLE = "plan-reviewer";
+
+/** The two built-in plan-loop stages. A project stage of the same name replaces one. */
+export const BUILTIN_PLAN_STAGES: readonly StageSpec[] = [
+	{ name: "ticket-review", role: PLAN_REVIEWER_ROLE, at: "ticket", required: true, rubric: ["grounded", "falsifiable", "self-contained", "vertical-slice", "right-size"], threshold: 0.7, prepareSeconds: 300, prepareHeavy: false, maxRounds: 3 },
+	{ name: "plan-review", role: PLAN_REVIEWER_ROLE, at: "plan", required: true, rubric: ["complete", "consistent", "ordered", "minimal"], threshold: 0.7, prepareSeconds: 300, prepareHeavy: false, maxRounds: 3 },
+];
+
+/** Every stage the loop runs: the project's, plus the built-in plan stages it does not
+ * replace (none of them with `plan.review: false`). Built-ins come first at their hook point. */
+export function allStages(cfg: Pick<DevloopConfig, "stages" | "plan">): StageSpec[] {
+	const builtins = cfg.plan.review ? BUILTIN_PLAN_STAGES.filter((b) => !cfg.stages.some((s) => s.name === b.name)) : [];
+	return [...builtins, ...cfg.stages];
+}
+
 /** Locate and parse .devloop.json for the repo containing cwd. Null when not in a repo, no config, or invalid JSON. */
 export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): DevloopConfig | null {
 	const root = mainRoot(cwd);
@@ -459,6 +497,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		deploy: str(raw.deploy) || undefined,
 		roles: parseRolesBlock(raw.roles),
 		stages: parseStagesBlock(raw.stages, (w) => console.warn(`devloop config: ${w}`)),
+		plan: parsePlanBlock(raw.plan),
 	};
 }
 

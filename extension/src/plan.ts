@@ -1,0 +1,308 @@
+/**
+ * The plan loop's machine half (spec 2026-12-09 §4): parse the analyst's plan, lint it,
+ * and keep the plan record that says which tickets and which plan are accepted. Pure node.
+ */
+import { createHash } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import { updateJsonFile } from "./state.ts";
+
+export const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+export interface PlanTicket {
+	title: string;
+	/** Acceptance criteria (the `- [ ]` lines), without the checkbox. */
+	criteria: string[];
+	/** Titles this ticket depends on (`Depends on:`); `none` reads as []. */
+	dependsOn: string[];
+	/** The `Size:` value, or "" when the line is absent. */
+	size: string;
+	/** The `Visual:` value: true / false, or null when the line is absent or not yes|no. */
+	visual: boolean | null;
+	/** The ticket's whole text block (from its `## Ticket:` line), trimmed — what a reviewer
+	 * sees and what the ticket record's sha is taken from. */
+	text: string;
+}
+
+export interface CoverageLine {
+	heading: string;
+	/** Ticket titles the heading maps to; [] for an out-of-scope line. */
+	tickets: string[];
+	outOfScope: boolean;
+}
+
+export interface Plan {
+	tickets: PlanTicket[];
+	hasOutOfScope: boolean;
+	/** Null when the plan has no `## Coverage` section. */
+	coverage: CoverageLine[] | null;
+	/** The `## Design direction` text; null when the section is absent. */
+	designDirection: string | null;
+}
+
+const norm = (s: string): string => s.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** Split a markdown text into `## ` sections (code fences never open a section). */
+function sections(text: string): Array<{ head: string; body: string[] }> {
+	const out: Array<{ head: string; body: string[] }> = [];
+	let fenced = false;
+	for (const line of text.split("\n")) {
+		if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+		if (!fenced && /^## /.test(line)) out.push({ head: line.slice(3).trim(), body: [] });
+		else if (out.length > 0) out[out.length - 1].body.push(line);
+	}
+	return out;
+}
+
+/** The `##` and `###` headings of a spec, in order (headings inside code fences excluded). */
+export function specHeadings(specText: string): string[] {
+	const out: string[] = [];
+	let fenced = false;
+	for (const line of specText.split("\n")) {
+		if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+		const m = fenced ? null : /^#{2,3} +(.+?)\s*#*\s*$/.exec(line);
+		if (m) out.push(m[1].trim());
+	}
+	return out;
+}
+
+/** Parse the analyst's plan format (the brief in brief.ts states it). Never throws. */
+export function parsePlan(text: string): Plan {
+	const plan: Plan = { tickets: [], hasOutOfScope: false, coverage: null, designDirection: null };
+	for (const s of sections(text)) {
+		const ticket = /^Ticket:\s*(.*)$/i.exec(s.head);
+		if (ticket) {
+			const body = s.body;
+			const field = (name: string): string | null => {
+				const hit = body.map((l) => new RegExp(`^${name}:\\s*(.*)$`, "i").exec(l.trim())).find(Boolean);
+				return hit ? hit[1].trim() : null;
+			};
+			const deps = field("Depends on");
+			const visual = field("Visual")?.toLowerCase().split(/\s/)[0] ?? null;
+			plan.tickets.push({
+				title: ticket[1].trim(),
+				criteria: body.map((l) => /^\s*- \[[ xX]\]\s*(.+)$/.exec(l)).filter((m): m is RegExpExecArray => m !== null).map((m) => m[1].trim()),
+				dependsOn: !deps || /^none\b/i.test(deps) ? [] : deps.split(/\s*[;,]\s*/).map((d) => d.trim()).filter(Boolean),
+				size: (field("Size") ?? "").split(/\s/)[0],
+				visual: visual === "yes" ? true : visual === "no" ? false : null,
+				text: [`## ${s.head}`, ...body].join("\n").trim(),
+			});
+		} else if (/^out of scope\b/i.test(s.head)) {
+			plan.hasOutOfScope = true;
+		} else if (/^coverage\b/i.test(s.head)) {
+			plan.coverage = [];
+			for (const l of s.body) {
+				const m = /^\s*(?:[-*]\s*)?(.+?)\s*(?:→|->)\s*(.+)$/.exec(l);
+				if (!m) continue;
+				const target = m[2].trim();
+				const oos = /^out of scope\b/i.test(target);
+				plan.coverage.push({ heading: m[1].trim().replace(/^`|`$/g, ""), tickets: oos ? [] : target.split(/\s*[;,]\s*/).map((t) => t.trim()).filter(Boolean), outOfScope: oos });
+			}
+		} else if (/^design direction\b/i.test(s.head)) {
+			plan.designDirection = s.body.join("\n").trim();
+		}
+	}
+	return plan;
+}
+
+export interface LintOptions {
+	/** The spec's `##`/`###` headings; undefined for a `focus` plan (no coverage classes). */
+	specHeadings?: string[];
+	/** `plan.design_direction` is set: the design rules of spec §4.4 apply. */
+	design?: boolean;
+}
+
+/** True when `title` names the design foundation ticket. */
+export const isFoundation = (title: string): boolean => /^design foundation\b/i.test(title.trim());
+
+/**
+ * Lint a plan (spec §4.2). Returns the errors, each naming the ticket or the heading; [] =
+ * green. Classes: (1) a ticket with no criterion / Size / Visual; (2) a duplicate title;
+ * (3) a dependency that names no EARLIER ticket; (4) no Out of scope / Coverage section;
+ * (5) a spec heading the coverage omits, or a coverage line naming no ticket of the plan;
+ * (6) a ticket no coverage line names; (7) the design rules. Classes 5, 6 and the Coverage
+ * half of 4 apply only with `specHeadings`.
+ */
+export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
+	const errors: string[] = [];
+	if (plan.tickets.length === 0) return ["the plan holds no `## Ticket:` section"];
+	const seen: string[] = [];
+	for (const t of plan.tickets) {
+		const where = `ticket "${t.title}"`;
+		if (!t.title) errors.push("a ticket has an empty title");
+		if (t.criteria.length === 0) errors.push(`${where}: no acceptance criterion (\`- [ ]\` line)`);
+		if (!t.size) errors.push(`${where}: no \`Size:\` line`);
+		if (t.visual === null) errors.push(`${where}: no \`Visual: yes|no\` line`);
+		if (seen.includes(norm(t.title))) errors.push(`${where}: duplicate ticket title`);
+		for (const d of t.dependsOn) {
+			if (!seen.includes(norm(d))) errors.push(`${where}: \`Depends on\` names "${d}", which is no earlier ticket of this plan`);
+		}
+		seen.push(norm(t.title));
+	}
+	if (!plan.hasOutOfScope) errors.push("the plan has no `## Out of scope` section");
+	if (o.specHeadings) {
+		if (plan.coverage === null) errors.push("the plan has no `## Coverage` section");
+		else {
+			const titles = new Set(plan.tickets.map((t) => norm(t.title)));
+			const covered = new Set(plan.coverage.map((c) => norm(c.heading)));
+			for (const h of o.specHeadings) {
+				if (!covered.has(norm(h))) errors.push(`spec heading "${h}": the coverage section does not list it`);
+			}
+			const named = new Set<string>();
+			for (const c of plan.coverage) {
+				for (const t of c.tickets) {
+					if (!titles.has(norm(t))) errors.push(`coverage line "${c.heading}": names "${t}", which is no ticket of this plan`);
+					named.add(norm(t));
+				}
+			}
+			for (const t of plan.tickets) {
+				if (!named.has(norm(t.title))) errors.push(`ticket "${t.title}": no coverage line names it (scope with no source in the spec)`);
+			}
+		}
+	}
+	if (o.design) {
+		if (!plan.designDirection) errors.push("the plan has no `## Design direction` section (plan.design_direction is set)");
+		const visual = plan.tickets.filter((t) => t.visual === true);
+		if (visual.length > 0) {
+			const first = plan.tickets[0];
+			if (!isFoundation(first.title)) {
+				errors.push(`ticket "${first.title}": the FIRST ticket must be the design foundation (title starting "Design foundation") because the plan has Visual: yes tickets`);
+			} else {
+				const text = first.text.toLowerCase();
+				if (!/token/.test(text)) errors.push(`ticket "${first.title}": no acceptance criterion commits the token file`);
+				if (!/literal/.test(text)) errors.push(`ticket "${first.title}": no acceptance criterion adds the check that fails on a literal colour value outside the token file`);
+				// Every other visual ticket reaches the foundation through its dependencies.
+				const byTitle = new Map(plan.tickets.map((t) => [norm(t.title), t]));
+				const reaches = (t: PlanTicket, guard = new Set<string>()): boolean =>
+					t.dependsOn.some((d) => {
+						const k = norm(d);
+						if (k === norm(first.title)) return true;
+						const next = byTitle.get(k);
+						if (!next || guard.has(k)) return false;
+						guard.add(k);
+						return reaches(next, guard);
+					});
+				for (const t of visual) {
+					if (t !== first && !reaches(t)) errors.push(`ticket "${t.title}": Visual: yes but it does not depend on the design foundation "${first.title}"`);
+				}
+			}
+		}
+	}
+	return errors;
+}
+
+// ---- the plan record --------------------------------------------------------
+
+/** A review result bound to the sha of what was reviewed. */
+export interface ReviewMark {
+	sha: string;
+	result: "APPROVE" | "CHANGES";
+	/** Path of the stored report (the findings of a CHANGES result). */
+	report?: string;
+}
+
+export interface PlanRecord {
+	/** The analyst dispatch key (`analyst-<slug>`). */
+	key: string;
+	/** The spec path as dispatched; undefined for a `focus` plan. */
+	spec?: string;
+	/** sha256 of the spec file (or of the focus text). */
+	sourceSha: string;
+	planPath: string;
+	/** sha256 of the plan file; "" when the analyst left no plan file. */
+	planSha: string;
+	state: "drafted" | "approved";
+	/** Analyst rounds of this record (the first plan is round 1). */
+	round: number;
+	/** The lint errors of the current plan; [] = green. */
+	lint: string[];
+	/** Per ticket stage, per normalised ticket title: the review of that ticket text. */
+	tickets: Record<string, Record<string, ReviewMark>>;
+	/** Per plan stage: the review of the whole plan. */
+	plans: Record<string, ReviewMark>;
+	at: number;
+}
+
+export const PLAN_RECORD_FILE = "plan.json";
+const RECORD_KEY = "plan";
+
+export const ticketKey = (title: string): string => norm(title);
+
+export function readPlanRecord(stateDir: string): PlanRecord | null {
+	try {
+		const o = JSON.parse(readFileSync(path.join(stateDir, PLAN_RECORD_FILE), "utf8")) as Record<string, PlanRecord>;
+		const r = o?.[RECORD_KEY];
+		return r && typeof r === "object" && typeof r.planPath === "string" && (r.state === "drafted" || r.state === "approved") ? r : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Locked read-modify-write of the plan record; `fn` returns the new record, or null to drop it. */
+export function updatePlanRecord(stateDir: string, fn: (rec: PlanRecord | null) => PlanRecord | null): PlanRecord | null {
+	return updateJsonFile<PlanRecord, PlanRecord | null>(stateDir, PLAN_RECORD_FILE, (all) => {
+		const next = fn(all[RECORD_KEY] ?? null);
+		if (next) all[RECORD_KEY] = next;
+		else delete all[RECORD_KEY];
+		return next;
+	});
+}
+
+export function dropPlanRecord(stateDir: string): void {
+	rmSync(path.join(stateDir, PLAN_RECORD_FILE), { force: true });
+}
+
+/** The stage names the plan loop runs, by hook point (config order; built-ins included by the caller). */
+export interface PlanStages {
+	ticket: Array<{ name: string; required: boolean }>;
+	plan: Array<{ name: string; required: boolean }>;
+}
+
+/** What the plan loop owes next. */
+export type PlanStep =
+	| { kind: "approved" }
+	| { kind: "analyst"; reason: string }
+	| { kind: "ticket-stage"; stage: string; pending: string[] }
+	| { kind: "plan-stage"; stage: string };
+
+/**
+ * Decide the next step of the plan loop from the record and the CURRENT plan (spec §4.3):
+ * lint red → the analyst; a ticket with CHANGES for its current text → the analyst; a
+ * ticket with no APPROVE for its current text → that ticket stage; then, per plan stage,
+ * CHANGES for the current plan → the analyst, no APPROVE → that plan stage; else approved.
+ * A NON-required stage never sends the analyst back and never holds approval, but it still
+ * runs once (its findings are advice).
+ */
+export function nextPlanStep(rec: PlanRecord, plan: Plan, stages: PlanStages): PlanStep {
+	if (rec.lint.length > 0) return { kind: "analyst", reason: `the plan lint is red (${rec.lint.length} error(s))` };
+	for (const st of stages.ticket) {
+		const marks = rec.tickets[st.name] ?? {};
+		const current = plan.tickets.map((t) => ({ t, mark: marks[ticketKey(t.title)], sha: sha256(t.text) }));
+		const changes = current.filter((c) => c.mark?.sha === c.sha && c.mark.result === "CHANGES");
+		if (st.required && changes.length > 0) return { kind: "analyst", reason: `the ticket stage ${st.name} asked for changes on: ${changes.map((c) => `"${c.t.title}"`).join(", ")}` };
+		const pending = current.filter((c) => c.mark?.sha !== c.sha).map((c) => c.t.title);
+		if (pending.length > 0) return { kind: "ticket-stage", stage: st.name, pending };
+	}
+	for (const st of stages.plan) {
+		const mark = rec.plans[st.name];
+		const current = mark?.sha === rec.planSha ? mark : undefined;
+		if (st.required && current?.result === "CHANGES") return { kind: "analyst", reason: `the plan stage ${st.name} asked for changes` };
+		if (!current) return { kind: "plan-stage", stage: st.name };
+	}
+	return { kind: "approved" };
+}
+
+/** The stored reports with outstanding findings for the CURRENT plan (the analyst's next mission). */
+export function outstandingPlanFindings(rec: PlanRecord, plan: Plan): string[] {
+	const out: string[] = [];
+	for (const marks of Object.values(rec.tickets)) {
+		for (const t of plan.tickets) {
+			const m = marks[ticketKey(t.title)];
+			if (m && m.sha === sha256(t.text) && m.result === "CHANGES" && m.report) out.push(m.report);
+		}
+	}
+	for (const m of Object.values(rec.plans)) {
+		if (m.sha === rec.planSha && m.result === "CHANGES" && m.report) out.push(m.report);
+	}
+	return [...new Set(out)];
+}

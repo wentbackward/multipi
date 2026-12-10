@@ -63,6 +63,19 @@ export interface StopGateInputs {
 	 * (spec 2026-12-09 §3.2). Computed by the caller from the stage records and the branch's
 	 * current content fingerprint; absent or [] = no stage configured or nothing owed. */
 	stageWork?: StageWork[];
+	/** The plan loop (spec 2026-12-09 §4.3): present while a ticket plan is DRAFTED (not
+	 * approved). No ticket is dispatched to an implementer meanwhile, so the dispatch clause
+	 * is withheld; `next` (when set) is the next plan step the orchestrator owes. `next` is
+	 * absent while a plan child runs, and when the round budget is spent (stop and ask). */
+	planWork?: PlanWork;
+}
+
+/** A drafted ticket plan, as the stop gate sees it. */
+export interface PlanWork {
+	/** The instruction for the next plan step; absent = nothing owed right now. */
+	next?: string;
+	/** Changes whenever the plan loop makes progress (the K-repeat breaker's input). */
+	fp: string;
 }
 
 /** One required review stage that owes work on one ticket. */
@@ -300,6 +313,7 @@ export function driveFingerprint(i: StopGateInputs, cls: DriveClasses): string {
 		...((i.stageWork ?? []).length > 0
 			? [(i.stageWork ?? []).map((w) => `${w.ticket}:${w.stage}:${w.state}`).sort().join("/")]
 			: []),
+		...(i.planWork ? [`plan:${i.planWork.fp}`] : []),
 	].join("|");
 }
 
@@ -358,7 +372,7 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	const pipeline = new Set(i.gatePipeline ?? []);
 	const clsEff: DriveClasses = {
 		...cls,
-		dispatchable: cls.dispatchable.filter((n) => !heldTickets.has(n)),
+		dispatchable: i.planWork ? [] : cls.dispatchable.filter((n) => !heldTickets.has(n)),
 		pending: cls.pending.filter((n) => !pipeline.has(n)),
 	};
 	// The loop drive: work that is dispatchable, delivered-but-unreviewed, approved-but-
@@ -366,6 +380,9 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	// names the tickets it counts — an unnamed count is the 2026-11-25 livelock shape.
 	const name = (xs: number[]): string => xs.map((n) => `#${n}`).join(", ");
 	const drive: string[] = [];
+	if (i.planWork?.next) {
+		drive.push(`A ticket plan is drafted and not approved (no implementer starts until it is): ${i.planWork.next}`);
+	}
 	if (clsEff.dispatchable.length > 0 && i.running < i.cap) {
 		drive.push(
 			`${clsEff.dispatchable.length} ticket(s) are startable (unblocked, dependencies closed) and a dispatch slot is free (running ${i.running}/${i.cap}): ${name(clsEff.dispatchable)}. Keep going: dispatch them with devloop_dispatch, gate and merge what is dl/gated.`,

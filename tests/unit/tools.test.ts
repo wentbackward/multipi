@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { makeTools, evaluateSettle, buildContext, cancelImpl, classifyReport, finishEntry, findOpenTicket, testSeams } from "../../extension/src/tools.ts";
 import { readState, writeState, type DispatchEntry } from "../../extension/src/state.ts";
 import { readStageRecords } from "../../extension/src/stages.ts";
+import { readPlanRecord } from "../../extension/src/plan.ts";
 import { issueComments, issueLabels } from "../../extension/src/issues.ts";
 import { tmpdir } from "node:os";
 import { makeFixture, spyProcessKill } from "../fixtures.ts";
@@ -37,6 +38,7 @@ function agentsDir(fx: ReturnType<typeof makeFixture>): string {
 	writeFileSync(path.join(d, "code-reviewer.md"), "---\nname: code-reviewer\ndescription: reviews\ntools: read, bash\n---\nReview. End with VERDICT: APPROVE.\n");
 	writeFileSync(path.join(d, "verifier.md"), "---\nname: verifier\ndescription: audits\ntools: read, bash\n---\nAudit. End with STATUS: DONE.\n");
 	writeFileSync(path.join(d, "analyst.md"), "---\nname: analyst\ndescription: plans tickets\ntools: read, bash\n---\nPlan. End with STATUS: DONE.\n");
+	writeFileSync(path.join(d, "plan-reviewer.md"), "---\nname: plan-reviewer\ndescription: reviews planned tickets and plans\ntools: read, bash\n---\nScore the rubric.\n");
 	writeFileSync(path.join(d, "scenario-writer.md"), "---\nname: scenario-writer\ndescription: writes holdout scenarios\ntools: read, write, bash\n---\nWrite scenarios. End with STATUS: DONE.\n");
 	return d;
 }
@@ -2251,7 +2253,7 @@ test("stage dispatch refusals: unknown stage, a differing role, a status-contrac
 	const fx = makeFixture(JSON.stringify({ ...JSON.parse(CFG_JSON), stages: [
 		{ name: "design", role: "design-reviewer", at: "review" },
 		{ name: "plain", role: "doc-auditor", at: "review" },
-		{ name: "early", role: "design-reviewer", at: "plan" },
+		{ name: "early", role: "design-reviewer", at: "plan", rubric: ["sound"] },
 	] }));
 	setupEnv(fx);
 	projectRole(fx, "design-reviewer", "contract: score\n");
@@ -2264,11 +2266,11 @@ test("stage dispatch refusals: unknown stage, a differing role, a status-contrac
 			assert.equal(res.isError, true, textOf(res));
 			assert.match(textOf(res), want);
 		};
-		await refuse({ stage: "nope", ticket: n }, /Unknown stage 'nope'\. Configured stages: design \(review\), plain \(review\), early \(plan\)/);
+		await refuse({ stage: "nope", ticket: n }, /Unknown stage 'nope'\. Configured stages: ticket-review \(ticket\), plan-review \(plan\), design \(review\), plain \(review\), early \(plan\)/);
 		await refuse({ stage: "design", role: "implementer", ticket: n }, /runs the role 'design-reviewer'/);
 		await refuse({ stage: "plain", ticket: n }, /contract "status"; a review stage needs "verdict" or "score"/);
 		await refuse({ stage: "design", ticket: n }, /has no rubric/);
-		await refuse({ stage: "early", ticket: n }, /only a "review" stage is dispatched per ticket/);
+		await refuse({ stage: "early" }, /there is no plan record — dispatch the analyst first/);
 		await refuse({}, /requires `role` \(or `stage`\)/);
 		assert.deepEqual(Object.keys(readState(ctx.stateDir)), []);
 	} finally { fx.cleanup(); }
@@ -2299,5 +2301,276 @@ test("a stage fix round: after the implementer's fix the stop gate asks for the 
 		const msg = after!.entries[0].content;
 		assert.match(msg, new RegExp(`await the reviewer[\\s\\S]*#${n}`), msg);
 		assert.ok(!/awaiting stage design/.test(msg), "the stage waits for the fresh review");
+	} finally { fx.cleanup(); }
+});
+
+// ---------------------------------------------------------------------------
+// The plan loop (spec 2026-12-09 §4): lint, ticket review, plan review, enforcement.
+// ---------------------------------------------------------------------------
+
+const planTicket = (title: string, deps = "none", extra = "", visual = "no") =>
+	`## Ticket: ${title}\n\nWhy: it is needed.\n\n- [ ] it works\n${extra}\nDepends on: ${deps}\nSize: S\nVisual: ${visual}\n`;
+const PLAN_SPEC = "# Notes app\n\n## Storage\nKeep notes.\n\n## Listing\nList notes.\n";
+const PLAN_GOOD = `# Plan\n\n${planTicket("Store notes")}\n${planTicket("List notes", "Store notes")}\n## Out of scope\n- sync\n\n## Coverage\n- Storage → Store notes\n- Listing → List notes\n`;
+const SCORE_OK = (keys: string[]) => `Fine.\n\n${JSON.stringify({ scores: Object.fromEntries(keys.map((k) => [k, 0.9])), findings: [] })}\n`;
+const SCORE_BAD = (keys: string[]) => `Weak.\n\n${JSON.stringify({ scores: Object.fromEntries(keys.map((k, i) => [k, i === 0 ? 0.2 : 0.9])), findings: [{ where: "criterion 1", problem: "not testable", fix: "name the command" }] })}\n`;
+const TICKET_RUBRIC = ["grounded", "falsifiable", "self-contained", "vertical-slice", "right-size"];
+const PLAN_RUBRIC = ["complete", "consistent", "ordered", "minimal"];
+
+function planFixture(extra: Record<string, unknown> = {}) {
+	const fx = makeFixture(JSON.stringify({ ...JSON.parse(CFG_JSON), ...extra }));
+	setupEnv(fx);
+	mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
+	writeFileSync(path.join(fx.repo, "docs", "prd.md"), PLAN_SPEC);
+	sh(fx.repo, "add", "-A");
+	sh(fx.repo, "commit", "-qm", "spec");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	return fx;
+}
+
+/** Run the analyst to its end; the plan file stands in for what the analyst wrote. */
+async function runAnalyst(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<typeof ctxWithAgents>, plan: string | null): Promise<string> {
+	const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+	mkdirSync(path.dirname(planPath), { recursive: true });
+	fakeReport(fx, "Planned.\n\nSTATUS: DONE\n");
+	process.env.FAKE_PI_SLEEP = "0.4";
+	try {
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		// The plan file stands in for the analyst's own write: it lands WHILE the child runs.
+		if (plan !== null) writeFileSync(planPath, plan);
+		await waitTerminal(ctx, "analyst-prd-md");
+		await waitReport(ctx, "analyst-prd-md");
+		return readFileSync(path.join(ctx.stateDir, "reports", "analyst-prd-md.md"), "utf8");
+	} finally {
+		delete process.env.FAKE_PI_REPORT;
+		delete process.env.FAKE_PI_SLEEP;
+	}
+}
+
+async function waitReport(ctx: ReturnType<typeof ctxWithAgents>, key: string): Promise<void> {
+	const p = path.join(ctx.stateDir, "reports", `${key}.md`);
+	for (let i = 0; i < 400 && !existsSync(p); i++) await new Promise((r) => setTimeout(r, 25));
+	assert.ok(existsSync(p), `report ${key} written`);
+}
+
+/** Dispatch a plan-loop stage and wait for all its children. */
+async function runPlanStage(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<typeof ctxWithAgents>, stage: string, report: string, keys: string[]): Promise<string> {
+	fakeReport(fx, report);
+	try {
+		const res = await call(ctx, "devloop_dispatch", { stage });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		for (const k of keys) {
+			await waitTerminal(ctx, k);
+			await waitReport(ctx, k);
+		}
+		return textOf(res);
+	} finally { delete process.env.FAKE_PI_REPORT; }
+}
+
+test("plan loop: a red lint is plan-invalid — no review runs, and the analyst is sent back with the errors", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		const report = await runAnalyst(fx, ctx, PLAN_GOOD.replace("- Listing → List notes\n", ""));
+		assert.match(report, /## Plan loop \(decided by the tool\)/);
+		assert.match(report, /Round 1\/3 · 2 ticket\(s\) · lint RED — plan-invalid/);
+		assert.match(report, /spec heading "Listing": the coverage section does not list it/);
+		assert.match(report, /Next: the plan lint is red .* re-dispatch the analyst/);
+		const r = readPlanRecord(ctx.stateDir)!;
+		assert.equal(r.state, "drafted");
+		assert.equal(r.round, 1);
+		const res = await call(ctx, "devloop_dispatch", { stage: "ticket-review" });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), /not the next step of the plan loop/);
+		// the next analyst round carries the lint errors in its brief
+		process.env.FAKE_PI_ECHO_TASK = "1";
+		try {
+			const again = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+			assert.equal(again.isError ?? false, false, textOf(again));
+			const e = await waitTerminal(ctx, "analyst-prd-md");
+			assert.match(e.report ?? "", /Plan round 2\/3/);
+			assert.match(e.report ?? "", /spec heading "Listing"/);
+		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: an analyst that leaves no plan file is plan-invalid", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		assert.match(await runAnalyst(fx, ctx, null), /the analyst left no plan file/);
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: ticket review per ticket, then plan review, then APPROVED; plan-pending refuses the implementer meanwhile", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Store notes");
+		const report = await runAnalyst(fx, ctx, PLAN_GOOD);
+		assert.match(report, /lint GREEN/);
+		assert.match(report, /Next: 2 planned ticket\(s\) await the ticket stage ticket-review/);
+		// enforcement: no implementer while the plan is drafted
+		const refused = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.equal(refused.isError, true);
+		assert.match(textOf(refused), /^plan-pending: /);
+		// the stop gate drives the next plan step and names no startable ticket
+		const d = await evaluateSettle(ctx.cwd);
+		assert.ok(d, "the settle is blocked");
+		assert.match(d!.entries[0].content, /A ticket plan is drafted and not approved/);
+		assert.match(d!.entries[0].content, /devloop_dispatch \{stage: "ticket-review"\}/);
+		assert.ok(!/startable/.test(d!.entries[0].content), d!.entries[0].content);
+		// the plan stage is refused before the tickets are accepted
+		const early = await call(ctx, "devloop_dispatch", { stage: "plan-review" });
+		assert.equal(early.isError, true);
+		assert.match(textOf(early), /not the next step/);
+		// ticket review: one child per ticket; each sees ONLY its own ticket
+		const receipt = await runPlanStage(fx, ctx, "ticket-review", SCORE_OK(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		assert.match(receipt, /DISPATCHED stage ticket-review \(plan-reviewer\) -> 2 ticket review\(s\)/);
+		const t1 = readFileSync(path.join(ctx.stateDir, "reports", "stage-ticket-review-t1.md"), "utf8");
+		assert.match(t1, /VERDICT: APPROVE/);
+		const status = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(status, /## Plan/);
+		assert.match(status, /\| 1 \| Store notes \| ticket-review: accepted \|/);
+		assert.match(status, /plan-review: pending/);
+		assert.equal(readPlanRecord(ctx.stateDir)!.state, "drafted");
+		// plan review: one child for the whole plan
+		await runPlanStage(fx, ctx, "plan-review", SCORE_OK(PLAN_RUBRIC), ["stage-plan-review"]);
+		assert.equal(readPlanRecord(ctx.stateDir)!.state, "approved");
+		assert.match(readFileSync(path.join(ctx.stateDir, "reports", "stage-plan-review.md"), "utf8"), /Plan: approved/);
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /APPROVED .*\n(.*\n)*Next: the plan is APPROVED — raise its tickets/);
+		// enforcement lifted
+		const ok = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.ok(!/plan-pending/.test(textOf(ok)), textOf(ok));
+		if (!ok.isError) await waitTerminal(ctx, String(n));
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: a ticket reviewer gets ONE ticket and nothing else; a report without a score line is a failed round", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_GOOD);
+		process.env.FAKE_PI_ECHO_TASK = "1";
+		try {
+			const res = await call(ctx, "devloop_dispatch", { stage: "ticket-review" });
+			assert.equal(res.isError ?? false, false, textOf(res));
+			for (const k of ["stage-ticket-review-t1", "stage-ticket-review-t2"]) {
+				await waitTerminal(ctx, k);
+				await waitReport(ctx, k);
+			}
+		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
+		const t2 = readFileSync(path.join(ctx.stateDir, "reports", "stage-ticket-review-t2.md"), "utf8");
+		assert.match(t2, /## Ticket: List notes/);
+		assert.ok(!t2.includes("## Ticket: Store notes"), "a ticket reviewer sees one ticket only");
+		assert.match(t2, /grounded/, "the brief carries the rubric");
+		assert.match(t2, /did not end with a valid score line: a failed round/);
+		assert.match(t2, /VERDICT: CHANGES REQUIRED/);
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: findings send the analyst back; only the CHANGED ticket is reviewed again; the round budget stops the loop", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_GOOD);
+		await runPlanStage(fx, ctx, "ticket-review", SCORE_OK(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		await runPlanStage(fx, ctx, "plan-review", SCORE_BAD(PLAN_RUBRIC), ["stage-plan-review"]);
+		const pr = readFileSync(path.join(ctx.stateDir, "reports", "stage-plan-review.md"), "utf8");
+		assert.match(pr, /VERDICT: CHANGES REQUIRED/);
+		assert.match(pr, /criterion 1: not testable — fix: name the command/);
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /Next: the plan stage plan-review asked for changes — re-dispatch the analyst .*round 2\/3/);
+		// round 2: the brief carries the stored findings; the analyst rewrites ticket 1 only
+		process.env.FAKE_PI_ECHO_TASK = "1";
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		const e = await waitTerminal(ctx, "analyst-prd-md");
+		delete process.env.FAKE_PI_ECHO_TASK;
+		assert.match(e.report ?? "", /Plan round 2\/3/);
+		assert.match(e.report ?? "", /stage-plan-review\.md/, "the brief names the stored findings");
+		const second = PLAN_GOOD.replace("- [ ] it works", "- [ ] `make test` passes");
+		const report = await runAnalyst(fx, ctx, second);
+		assert.equal(readPlanRecord(ctx.stateDir)!.round, 2);
+		assert.match(report, /Next: 1 planned ticket\(s\) await the ticket stage ticket-review/);
+		const receipt = await runPlanStage(fx, ctx, "ticket-review", SCORE_OK(TICKET_RUBRIC), ["stage-ticket-review-t1"]);
+		assert.match(receipt, /-> 1 ticket review\(s\)/);
+		assert.ok(!receipt.includes("List notes"), "the unchanged, accepted ticket is not reviewed again");
+		// the changed plan gets a new plan review; it fails again, and round 3 changes nothing
+		await runPlanStage(fx, ctx, "plan-review", SCORE_BAD(PLAN_RUBRIC), ["stage-plan-review"]);
+		await runAnalyst(fx, ctx, second);
+		assert.equal(readPlanRecord(ctx.stateDir)!.round, 3);
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /plan\.max_rounds \(3\) is reached — STOP/);
+		const d = await evaluateSettle(ctx.cwd);
+		assert.ok(!d || !/A ticket plan is drafted/.test(d.entries[0].content), "a spent budget stops the drive (ask the user)");
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop restart: a missing or changed plan file, or a changed spec, drops the record and refuses nothing", async () => {
+	for (const how of ["missing", "plan-changed", "spec-changed"]) {
+		const fx = planFixture();
+		try {
+			const ctx = ctxWithAgents(fx);
+			const n = createIssue(fx, "Store notes");
+			await runAnalyst(fx, ctx, PLAN_GOOD);
+			assert.equal(readPlanRecord(ctx.stateDir)!.state, "drafted");
+			const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+			if (how === "missing") unlinkSync(planPath);
+			if (how === "plan-changed") writeFileSync(planPath, `${PLAN_GOOD}\nedited\n`);
+			if (how === "spec-changed") writeFileSync(path.join(fx.repo, "docs", "prd.md"), `${PLAN_SPEC}\n## More\n`);
+			const status = textOf(await call(ctx, "devloop_status", {}));
+			assert.match(status, /plan record dropped: /, how);
+			assert.equal(readPlanRecord(ctx.stateDir), null, how);
+			const ok = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+			assert.ok(!/plan-pending/.test(textOf(ok)), textOf(ok));
+			if (!ok.isError) await waitTerminal(ctx, String(n));
+		} finally { fx.cleanup(); }
+	}
+});
+
+test("plan loop restart: an unchanged plan continues from the recorded step (a new context reads the same record)", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_GOOD);
+		await runPlanStage(fx, ctx, "ticket-review", SCORE_OK(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		const fresh = ctxWithAgents(fx);
+		assert.match(textOf(await call(fresh, "devloop_status", {})), /Next: every planned ticket is accepted; the whole plan awaits the plan stage plan-review/);
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: plan.review false leaves the lint only — a green plan is approved at once", async () => {
+	const fx = planFixture({ plan: { review: false } });
+	try {
+		const ctx = ctxWithAgents(fx);
+		const report = await runAnalyst(fx, ctx, PLAN_GOOD);
+		assert.match(report, /Next: the plan is APPROVED — raise its tickets/);
+		assert.equal(readPlanRecord(ctx.stateDir)!.state, "approved");
+	} finally { fx.cleanup(); }
+});
+
+test("design direction: the analyst brief asks for it, the lint enforces it, and the implementer brief names the file once it is on the base", async () => {
+	const fx = planFixture({ plan: { design_direction: "docs/design-direction.md" } });
+	try {
+		const ctx = ctxWithAgents(fx);
+		const report = await runAnalyst(fx, ctx, PLAN_GOOD);
+		assert.match(report, /no `## Design direction` section/);
+		const n = createIssue(fx, "Store notes");
+		unlinkSync(path.join(ctx.paths.notesDir, "tickets-prd-md.md"));
+		process.env.FAKE_PI_ECHO_TASK = "1";
+		try {
+			let res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+			assert.equal(res.isError ?? false, false, textOf(res));
+			let e = await waitTerminal(ctx, String(n));
+			assert.ok(!/docs\/design-direction\.md/.test(e.report ?? ""), "not on the base yet: no design line");
+			writeFileSync(path.join(fx.repo, "docs", "design-direction.md"), "Calm.\n");
+			sh(fx.repo, "add", "-A");
+			sh(fx.repo, "commit", "-qm", "design");
+			sh(fx.repo, "push", "-q", "origin", "main");
+			res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+			assert.equal(res.isError ?? false, false, textOf(res));
+			e = await waitTerminal(ctx, String(n));
+			assert.match(e.report ?? "", /Design: .*docs\/design-direction\.md/);
+		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
 	} finally { fx.cleanup(); }
 });

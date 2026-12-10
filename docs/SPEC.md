@@ -66,7 +66,7 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
 
 - Issue tracker: tickets, labels (the phase), comments (the audit trail).
 - `$MULTIPI_HOME/<repo>/` (default `~/.multipi/<repo>`, seam `MULTIPI_HOME`): `dispatch.json`
-  (dispatch-state entries), `reports/<key>.md` (child report files), `stages.json` (the review-stage records, §8), `roles-base/` (the project role files as committed on the base
+  (dispatch-state entries), `reports/<key>.md` (child report files), `stages.json` (the review-stage records, §8), `plan.json` (the plan record, §8 "The plan loop"), `roles-base/` (the project role files as committed on the base
   branch — a cache, rewritten at every role discovery), `watch-stall.json`
   (the watchdog's zero-progress streak counter: last observed artifact mtime + tick count —
   ticket #157; lost or corrupt ⇒ the baseline restarts), `loop-holds.json` (the DECLARED
@@ -94,7 +94,7 @@ registration, the bounded-run labels, the provider grammar probe and the pins be
 
 | Tool | Parameters | Behaviour |
 |---|---|---|
-| `devloop_dispatch` | `{role?: "implementer"|"code-reviewer"|"verifier"|"analyst"|"scenario-writer"|"<project role>", stage?, ticket?, branch?, worktree?, task?, spec?, focus?}` | Spawns the role as an isolated headless child with its role prompt. `role` is a plain string validated in the handler (never a per-session enum — the provider grammar): any discovered role (§8) is accepted, an unknown name is an error result that lists the known names, and `scenario-judge` is refused (the stage spawns it). A project role takes the generic path: at least one of `ticket` / `task` / `spec` / `focus`, the generic brief, key `<role>-<ticket>` (no ticket: `<role>-<timestamp>`), no implementer slot. With `stage` the role comes from the configured stage (a differing `role` is an error) and the tool runs the review stage for the ticket (§8 "Review stages"): `skipped` and `already approved` return at once with no child; **fire-and-poll**: returns a receipt immediately (key, branch, worktree, notes/report paths, duration hint) and the child runs in the background — the report lands on the next `devloop_status` late-report ledger (presented exactly once) and the watchdog wakes the session when a report lands. Capacity: at most `heavy.slots` in-flight implementers (state file; a further dispatch is refused with the in-flight list). Branch, worktree, port range, notes path and brief are computed deterministically from the ticket. Local refusals (busy ticket, capacity, startability with the scenario store on) precede any remote call. The `orchestrator.tool_timeout_minutes` bound remains as the preflight safety net only. |
+| `devloop_dispatch` | `{role?: "implementer"|"code-reviewer"|"verifier"|"analyst"|"scenario-writer"|"<project role>", stage?, ticket?, branch?, worktree?, task?, spec?, focus?}` | Spawns the role as an isolated headless child with its role prompt. `role` is a plain string validated in the handler (never a per-session enum — the provider grammar): any discovered role (§8) is accepted, an unknown name is an error result that lists the known names, and `scenario-judge` is refused (the stage spawns it). A project role takes the generic path: at least one of `ticket` / `task` / `spec` / `focus`, the generic brief, key `<role>-<ticket>` (no ticket: `<role>-<timestamp>`), no implementer slot. An implementer dispatch is refused with `plan-pending` while a ticket plan is drafted and not approved (§8 "The plan loop"). With `stage` the role comes from the configured stage (a differing `role` is an error) and the tool runs the review stage for the ticket (§8 "Review stages"); a `ticket` or `plan` stage takes no ticket and runs the plan loop's review (§8 "The plan loop"): `skipped` and `already approved` return at once with no child; **fire-and-poll**: returns a receipt immediately (key, branch, worktree, notes/report paths, duration hint) and the child runs in the background — the report lands on the next `devloop_status` late-report ledger (presented exactly once) and the watchdog wakes the session when a report lands. Capacity: at most `heavy.slots` in-flight implementers (state file; a further dispatch is refused with the in-flight list). Branch, worktree, port range, notes path and brief are computed deterministically from the ticket. Local refusals (busy ticket, capacity, startability with the scenario store on) precede any remote call. The `orchestrator.tool_timeout_minutes` bound remains as the preflight safety net only. |
 | `devloop_cancel` | `{ticket}` | Kills one running child (SIGTERM to its process group, SIGKILL after the grace); the worktree and branch survive, a re-dispatch resumes. A pid<=0 entry (the spawn placeholder that never landed) is never signalled — `process.kill(0, …)` would target the caller's own process group; the cancel simply marks it interrupted (the same reclaim `pruneDead`'s grace applies later) and the result says so (#171; `devloop_pause` guards its kill sites identically). |
 | `devloop_pause` | — | Operator checkpoint: terminates every running child (bounded 15 s kill-wait, laggards reported), writes `HANDOFF.md` to the notes dir (per-child positions + open-board snapshot), comments each interrupted ticket. Resume = fresh session reading the handoff. |
 | `devloop_gate` | `{branches: string[]}` (merge order) | Local refusal first — `stage-pending`: a branch whose REQUIRED review stage is not satisfied for its current content (§8) is named with its stages, and nothing runs (no script, no check, no remote call of the gate). Then wraps `scripts/gate-train.sh`: stacks the branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`), then the scenario stage (store on). Result: green / red (failing tail) / conflict (branch named) / error. |
@@ -278,6 +278,10 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `stages[].prepare_heavy` | boolean | `false` | route `prepare` through `heavy.sh` |
 | `stages[].trusted_paths` | string[] | (unset) | `review`: globs of files `prepare` takes from the base, never from the branch |
 | `stages[].max_rounds` | number | `3` | CHANGES rounds before a required stage blocks the ticket (a non-required one parks its findings) |
+| `plan` | object | `{}` | the plan loop (§8 "The plan loop") |
+| `plan.review` | bool | `true` | run the built-in `ticket-review` and `plan-review` stages (role `plan-reviewer`); `false` leaves the plan lint only |
+| `plan.max_rounds` | number | `3` | analyst rounds of one plan before the loop stops and asks the user (a value below 1 reads as the default) |
+| `plan.design_direction` | string | unset | repo path of the design direction file; set = the design rules of the plan lint apply, and the briefs name the file once it is on the base branch |
 
 ## 7. Child protocol
 
@@ -350,6 +354,7 @@ open-ticket lookup (default 1500 ms).
 | `analyst` | `read, grep, find, ls, bash` (inspection only) | repo root, no slot | decompose a spec (`spec`) or operator feedback (`focus`) into an ordered ticket plan; the ORCHESTRATOR raises the issues — a child never creates scope |
 | `scenario-writer` | `read, write, edit, ls, bash` | repo root, no slot; reads the ticket + spec, NEVER the code | writes the ticket's holdout scenarios to the store; report lists the scenario titles and posts them as a review comment |
 | `scenario-judge` | `read, grep, find, ls, bash` (spawned by the stage script, never dispatched) | per-scenario headless run in the gate worktree | judges ONE scenario (`MULTIPI_SCENARIO_FILE/ID/TARGET`); the script decides green/red, never the agent |
+| `plan-reviewer` | `read, grep, find, ls, bash` | repo root, no slot; contract `score`; run by the built-in `ticket-review` and `plan-review` stages | scores ONE planned ticket (alone, as the implementer who gets it and nothing else) or the WHOLE plan against the stage rubric; the tool decides from the scores, never the role |
 
 Guarded roles (the role guard, §4): every role but `analyst`, `scenario-writer` and
 `scenario-judge` — a project role is always guarded.
@@ -427,6 +432,61 @@ budget; at/over `review.max_followup_depth` the should-fix tail is ACCEPTED (`sc
 and parks verbatim as a comment on the reviewed ticket — the ticket's own comment thread is the
 record, and no polish-backlog ticket is ever created — while the ticket proceeds as `dl/approved`.
 Terminus: the comment is where polish converges (see `docs/LEARNINGS.md`).
+
+**The plan loop.** A ticket plan is not raised as tickets until the machine and a reviewer
+accept it (spec 2026-12-09 §4). The order is fixed and the dispatch tool enforces it:
+
+1. **Analyst** — `devloop_dispatch {role: "analyst", spec|focus}` writes the plan file
+   `<notes>/tickets-<slug>.md`. Format per ticket: `## Ticket: <title>`, `Why:`, `- [ ]`
+   acceptance criteria, `Depends on:`, `Size:`, `Visual: yes|no`; then `## Out of scope`,
+   `## Coverage` (spec mode: one line `<spec heading> → <ticket titles>` or `→ out of scope`
+   per `##`/`###` heading of the spec) and, with `plan.design_direction`, `## Design direction`.
+2. **Plan lint** (the machine, `plan.ts`, no model time) — on the analyst's `STATUS: DONE`.
+   Errors, each naming the ticket or the heading: a ticket with no criterion / `Size:` /
+   `Visual:`; a duplicate title; a `Depends on` that names no EARLIER ticket; no
+   `## Out of scope`; and in spec mode no `## Coverage`, a spec heading the coverage omits, a
+   coverage line that names no ticket, a ticket no coverage line names. With
+   `plan.design_direction`: no `## Design direction`; and when a ticket is `Visual: yes`, the
+   first ticket must be the design foundation (title starts "Design foundation"; its text
+   commits the token file and the check that fails on a literal colour value outside it) and
+   every other visual ticket must depend on it, directly or through its dependencies. A red
+   lint is the result `plan-invalid`: no review runs.
+3. **Ticket review** — `devloop_dispatch {stage: "ticket-review"}`: one child per planned
+   ticket that has no result for its CURRENT text (sha256 of the ticket block), at most
+   `heavy.slots` at a time, keys `stage-<name>-t<n>`. Each child gets that ticket and nothing
+   else. Rubric: grounded, falsifiable, self-contained, vertical-slice, right-size.
+4. **Plan review** — `devloop_dispatch {stage: "plan-review"}`: one child for the whole plan,
+   key `stage-<name>`. Rubric: complete, consistent, ordered, minimal.
+5. **Approved** — the orchestrator raises the tickets, verbatim, in plan order.
+
+Stages 3 and 4 are the built-in stages (role `plan-reviewer`, required, pass mark 0.7). A
+`stages[]` entry with `at: "ticket"` or `at: "plan"` adds a stage at that point; one with a
+built-in's name replaces it; `plan.review: false` removes both built-ins. A stage is refused
+unless it is the next step. A failed required stage or a red lint sends the analyst back:
+the next analyst brief carries the lint errors and the paths of the reports with findings
+(`## Plan round n/max`). A ticket whose text did not change keeps its result; a changed plan
+file always gets a new plan review. At `plan.max_rounds` analyst rounds the tool says STOP:
+the orchestrator raises nothing and asks the user.
+
+The record is `<state>/plan.json`: the analyst key, the spec path and its sha256 (or the
+sha256 of the focus text), the plan path and sha256, `drafted|approved`, the round, the lint
+errors, and per stage the result marks (each bound to the sha of what was reviewed).
+**Enforcement:** while the record is `drafted`, `devloop_dispatch` of an implementer is
+refused with `plan-pending`, the stop gate withholds the "startable" clause and drives the
+next plan step, and `devloop_status` shows a `## Plan` section (state, round, lint, each
+ticket's result, the next step). **Restart from any point:** the record is reconciled on
+every read — kept when the plan file and the spec still match their recorded sha256 (the
+loop continues from the recorded step), dropped with the logged reason (`plan record
+dropped: …`) when the plan file is missing or differs, or the spec changed. An abandoned
+plan needs no flag: delete the plan file, or dispatch the analyst on another source.
+
+**Design direction.** With `plan.design_direction` set, the analyst decides the product's
+look and feel itself (from the spec's guidance when the spec gives any), writes it as the
+plan's `## Design direction`, and plans the design foundation ticket that commits it to the
+configured path together with the design tokens (named values: colours, spacing, type). No
+other ticket may hold a literal design value — the foundation's check fails on one — so the
+design can be changed later in one place. Once the file exists on the base branch, the
+implementer brief and every stage brief name it.
 
 ## 9. Dark factory: scenario store, stage, guard
 

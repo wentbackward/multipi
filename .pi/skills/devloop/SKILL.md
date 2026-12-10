@@ -45,11 +45,35 @@ and act on them.
 
 `devloop_dispatch {role: "analyst", spec: <spec path>}` — the analyst reads the spec and the
 existing code, and returns an ordered ticket plan (also written to the plan file named in its
-report). Then, for each planned ticket IN PLAN ORDER:
+report).
+
+**The plan loop — raise NO ticket before the plan is APPROVED.** The tool lints the plan
+when the analyst finishes and appends `## Plan loop (decided by the tool)` to the analyst
+report; its `Next:` line is your next call, and `devloop_status` repeats it under `## Plan`.
+Follow it, nothing else:
+
+- lint RED (`plan-invalid`) or a stage asked for changes → re-dispatch the analyst with the
+  SAME `spec` (or `focus`). Its brief already carries the errors and the findings.
+- `devloop_dispatch {stage: "ticket-review"}` → one reviewer per planned ticket, in the
+  background. Poll `devloop_status` until all have reported.
+- `devloop_dispatch {stage: "plan-review"}` → one reviewer for the whole plan.
+- `plan.max_rounds … STOP` → raise nothing. Tell the user what the plan still owes and wait.
+- APPROVED → raise the tickets (below).
+
+While the plan is drafted, the tool refuses every implementer dispatch (`plan-pending`).
+You do not decide that a plan is good enough; the tool does. To abandon a plan, delete its
+plan file (or dispatch the analyst on another spec): the tool drops the record and starts
+fresh. After a restart, `devloop_status` shows where the plan loop stands.
+
+When the plan has a `## Design direction` section, its first ticket is the design
+foundation. Raise it first like any ticket; every visual ticket depends on it.
+
+Once the plan is APPROVED, for each planned ticket IN PLAN ORDER:
 
 1. `gh issue create` with the planned title and a body carrying the plan's `Why`, the acceptance
    criteria as `- [ ]` checkboxes, `Depends on #<numbers>` (resolve titles to the numbers as you
-   create, in order) and a `Size: S|M` line. Keep the body verbatim from the plan — no rewriting.
+   create, in order), the `Size: S|M` line and the `Visual: yes|no` line. Keep the body verbatim
+   from the plan — no rewriting.
 2. Collect the new numbers; `gh issue list` to confirm the board matches the plan.
 3. Comment the plan's **Out of scope** list on the FIRST ticket (scope transparency for humans).
 

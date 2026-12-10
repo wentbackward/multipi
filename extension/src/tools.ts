@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { loadConfig, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type StageSpec } from "./config.ts";
+import { allStages, loadConfig, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type StageSpec } from "./config.ts";
+import { dropPlanRecord, lintPlan, nextPlanStep, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
 import { readState, updateState, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
 import {
@@ -25,7 +26,7 @@ import {
 } from "./brief.ts";
 import * as childreg from "./childreg.ts";
 import { spawnPi, parentModelArg, type ChildResult } from "./child.ts";
-import { contractOfName, discoverRoles, findRole, isPinnedRole, type BaseRoleSource, type RoleContract, type RoleDef } from "./roles.ts";
+import { contractOfName, discoverRoles, findRole, type BaseRoleSource, type RoleContract, type RoleDef } from "./roles.ts";
 import { decideScore, parseScore } from "./score.ts";
 import { baseRef, branchRef, labelsApply, putStageRecord, readStageRecords, stageEntryKey, stageFingerprint, stageKey, stageSatisfied, stageState, stagesAt, type Fingerprint, type StageRecord, type StageState } from "./stages.ts";
 import { freshDir, listFiles, materializeTrusted, runPrepare } from "./stageprep.ts";
@@ -48,6 +49,7 @@ import {
 	readLoopHolds,
 	readGatePipeline,
 	ticketFromBranch,
+	type PlanWork,
 	type StageWork,
 } from "./stopgate.ts";
 import { runGateTrain, type GateOutcome } from "./gate.ts";
@@ -568,7 +570,7 @@ function prepareFailureReport(contract: RoleContract, stage: StageSpec, timedOut
  */
 async function dispatchStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole, params: DispatchParams, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined): Promise<AgentToolResult<DispatchDetails | undefined>> {
 	const err = (m: string): AgentToolResult<DispatchDetails | undefined> => ({ ...text(m), isError: true });
-	if (stage.at !== "review") return err(`stage '${stage.name}' runs at "${stage.at}": only a "review" stage is dispatched per ticket`);
+	if (stage.at !== "review") return dispatchPlanStage(ctx, stage, role, signal, onUpdate);
 	if (role.contract === "status") return err(`stage '${stage.name}': the role '${role.name}' has contract "status"; a review stage needs "verdict" or "score"`);
 	if (role.contract === "score" && !stage.rubric) return err(`stage '${stage.name}': the role '${role.name}' has contract "score" but the stage has no rubric`);
 	const ticket = params.ticket;
@@ -678,6 +680,7 @@ async function dispatchStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole
 				stageOut: outDir,
 				stageFiles: listFiles(outDir),
 				textMode: role.textMode,
+				designDirection: designDirectionOnBase(ctx),
 			}),
 			worktree: cwd,
 			signal,
@@ -691,6 +694,306 @@ async function dispatchStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole
 }
 
 /**
+ * The TOOL's decision on one stage run, for a `verdict` or a `score` role. Null = not a
+ * judgement (a crashed child): no record changes and the run is simply re-dispatched.
+ * An invalid score line on a clean exit IS a judgement: a failed round.
+ */
+function judgeStageRun(stage: StageSpec, role: SpawnRole, res: ChildResult, status: DispatchEntry["status"]): { result: "APPROVE" | "CHANGES"; lines: string[] } | null {
+	const lines: string[] = [];
+	if (role.contract === "score") {
+		const report = parseScore(res.finalText);
+		if (!report && res.exitCode !== 0) return null;
+		const skip = role.textMode ? (stage.needsImage ?? []) : [];
+		const decision = decideScore(report, stage.rubric ?? [], stage.threshold, skip);
+		if (!report) lines.push("The report did not end with a valid score line: a failed round.");
+		if (decision.failed.length > 0) lines.push(`Rubric items below the pass mark ${stage.threshold}: ${decision.failed.map((f) => `${f} (${report && Object.hasOwn(report.scores, f) ? report.scores[f] : "no score"})`).join(", ")}`);
+		if (skip.length > 0) lines.push(`Not scored (text mode): ${skip.join(", ")}`);
+		if (report && decision.result === "CHANGES") {
+			lines.push("", "## MUST FIX", ...(report.findings.length > 0 ? report.findings.map((f) => `- ${f.where}: ${f.problem} — fix: ${f.fix}`) : ["- (the judge listed no finding; raise the failed rubric items above)"]));
+		}
+		return { result: decision.result, lines };
+	}
+	if (status === "crashed") return null;
+	return { result: parseReviewVerdict(res.finalText) === "APPROVE" ? "APPROVE" : "CHANGES", lines };
+}
+
+// ---- the plan loop (spec 2026-12-09 §4) -------------------------------------
+
+/** The plan-loop stages in force: built-ins (unless replaced or `plan.review: false`) + the project's. */
+function planStagesOf(ctx: ToolContext): PlanStages {
+	const all = allStages(ctx.cfg);
+	const pick = (at: "ticket" | "plan") => all.filter((s) => s.at === at).map((s) => ({ name: s.name, required: s.required }));
+	return { ticket: pick("ticket"), plan: pick("plan") };
+}
+
+/** The repo path of the design direction file when it EXISTS ON THE BASE (spec §4.4), else undefined. */
+function designDirectionOnBase(ctx: ToolContext): string | undefined {
+	const p = ctx.cfg.plan.designDirection;
+	if (!p) return undefined;
+	try {
+		execFileSync("git", ["-C", ctx.cfg.root, "cat-file", "-e", `${baseRef(ctx.cfg.root, ctx.cfg.remote, ctx.cfg.baseBranch)}:${p}`], { stdio: "ignore" });
+		return p;
+	} catch {
+		return undefined;
+	}
+}
+
+const readText = (p: string): string | null => {
+	try {
+		return readFileSync(p, "utf8");
+	} catch {
+		return null;
+	}
+};
+
+/** The sha that identifies what a plan was made from: the spec file's content, or the focus text. */
+function planSourceSha(ctx: ToolContext, spec: string | undefined, focus: string | undefined): string {
+	if (spec) return sha256(readText(path.resolve(ctx.cfg.root, spec)) ?? "");
+	return sha256(focus ?? "");
+}
+
+/**
+ * Restart from any point (spec §4.3): the loop cannot know that a plan was abandoned, so it
+ * reconciles. The record is KEPT when the plan file still matches it and the spec is
+ * unchanged (the loop continues from the recorded step); it is DROPPED — with the reason —
+ * when the plan file is missing or differs, or the spec file differs. A record whose analyst
+ * is running is in flux and is left alone.
+ */
+export function reconcilePlanRecord(ctx: ToolContext, state: DispatchState): { rec: PlanRecord | null; dropped?: string } {
+	const rec = readPlanRecord(ctx.stateDir);
+	if (!rec) return { rec: null };
+	if (state[rec.key]?.status === "running") return { rec };
+	let reason: string | undefined;
+	const planText = readText(rec.planPath);
+	if (rec.planSha !== "" && planText === null) reason = "the plan file is missing";
+	else if (rec.planSha !== "" && sha256(planText ?? "") !== rec.planSha) reason = "the plan file differs from the recorded plan";
+	else if (rec.spec && planSourceSha(ctx, rec.spec, undefined) !== rec.sourceSha) reason = `the spec ${rec.spec} changed since the plan was made`;
+	if (!reason) return { rec };
+	dropPlanRecord(ctx.stateDir);
+	console.warn(`devloop: plan record dropped: ${reason}`);
+	return { rec: null, dropped: reason };
+}
+
+/** The current plan of a record (an absent file parses as an empty plan). */
+const planOf = (rec: PlanRecord): Plan => parsePlan(readText(rec.planPath) ?? "");
+
+/** The next step of the plan loop as an instruction; `stop` = the budget is spent (ask the user). */
+function planNext(ctx: ToolContext, rec: PlanRecord, plan: Plan): { step: PlanStep; text: string; stop: boolean } {
+	const step = nextPlanStep(rec, plan, planStagesOf(ctx));
+	const max = ctx.cfg.plan.maxRounds;
+	if (step.kind === "approved") return { step, stop: false, text: "the plan is APPROVED — raise its tickets (gh issue create, the ticket text verbatim, in plan order)." };
+	if (step.kind === "analyst") {
+		if (rec.round >= max) {
+			return { step, stop: true, text: `${step.reason}, and plan.max_rounds (${max}) is reached — STOP: raise no ticket, tell the user what the plan still owes, and wait for a decision (the BLOCKED analyst path).` };
+		}
+		const again = rec.spec ? `devloop_dispatch {role: "analyst", spec: "${rec.spec}"}` : `devloop_dispatch {role: "analyst", focus: <the same feedback>}`;
+		return { step, stop: false, text: `${step.reason} — re-dispatch the analyst (${again}); its brief carries the findings (round ${rec.round + 1}/${max}).` };
+	}
+	if (step.kind === "ticket-stage") return { step, stop: false, text: `${step.pending.length} planned ticket(s) await the ticket stage ${step.stage} — devloop_dispatch {stage: "${step.stage}"}.` };
+	return { step, stop: false, text: `every planned ticket is accepted; the whole plan awaits the plan stage ${step.stage} — devloop_dispatch {stage: "${step.stage}"}.` };
+}
+
+/** Is a child of the plan loop (the analyst, or a ticket/plan stage) in flight? */
+function planChildRunning(ctx: ToolContext, state: DispatchState, rec: PlanRecord): boolean {
+	const names = allStages(ctx.cfg).filter((s) => s.at !== "review").map((s) => `stage-${s.name}`);
+	return Object.entries(state).some(([k, e]) => e.status === "running" && (k === rec.key || names.some((n) => k === n || k.startsWith(`${n}-t`))));
+}
+
+/** The stop gate's view of the plan loop: undefined unless a plan is drafted. */
+function planWorkOf(ctx: ToolContext, state: DispatchState): PlanWork | undefined {
+	const rec = reconcilePlanRecord(ctx, state).rec;
+	if (!rec || rec.state !== "drafted") return undefined;
+	const next = planNext(ctx, rec, planOf(rec));
+	const fp = `${rec.round}:${rec.planSha.slice(0, 12)}:${next.step.kind}:${"pending" in next.step ? next.step.pending.length : 0}`;
+	return planChildRunning(ctx, state, rec) || next.stop ? { fp } : { next: next.text, fp };
+}
+
+/** The status tool's `## Plan` section ([] when there is no plan record). */
+function planStatusBlock(ctx: ToolContext, state: DispatchState): string[] {
+	const { rec, dropped } = reconcilePlanRecord(ctx, state);
+	if (!rec) return dropped ? ["## Plan", `plan record dropped: ${dropped} — start fresh (dispatch the analyst).`, ""] : [];
+	const plan = planOf(rec);
+	const next = planNext(ctx, rec, plan);
+	const stages = planStagesOf(ctx);
+	const show = (m: ReviewMark | undefined, sha: string): string => (m && m.sha === sha ? (m.result === "APPROVE" ? "accepted" : `changes (${m.report})`) : "pending");
+	const rows = plan.tickets.map((t, idx) => `| ${idx + 1} | ${t.title} | ${stages.ticket.map((st) => `${st.name}: ${show(rec.tickets[st.name]?.[ticketKey(t.title)], sha256(t.text))}`).join("; ") || "-"} |`);
+	const whole = stages.plan.map((st) => `${st.name}: ${show(rec.plans[st.name], rec.planSha)}`);
+	return [
+		"## Plan",
+		`${rec.planPath} · ${rec.state.toUpperCase()} · round ${rec.round}/${ctx.cfg.plan.maxRounds} · lint ${rec.lint.length === 0 ? "green" : `RED (${rec.lint.length})`}${whole.length > 0 ? ` · ${whole.join("; ")}` : ""}`,
+		...rec.lint.map((e) => `- ${e}`),
+		...(rows.length > 0 ? ["| n | planned ticket | ticket stages |", "|---|---|---|", ...rows] : []),
+		planChildRunning(ctx, state, rec) ? "Next: wait — a plan child is running." : `Next: ${next.text}`,
+		"",
+	];
+}
+
+/** Recompute `state` (drafted/approved) of the stored record from the current plan. */
+function settlePlanState(ctx: ToolContext): PlanRecord | null {
+	return updatePlanRecord(ctx.stateDir, (rec) => {
+		if (!rec) return null;
+		rec.state = nextPlanStep(rec, planOf(rec), planStagesOf(ctx)).kind === "approved" ? "approved" : "drafted";
+		return rec;
+	});
+}
+
+/** Append a tool-decided block to a finished entry's stored report. */
+function appendToReport(ctx: ToolContext, key: string, block: string): void {
+	updateState(ctx.stateDir, (s) => {
+		const e = s[key];
+		if (e && e.status !== "running") e.report = `${(e.report ?? "").replace(/\n+$/, "")}\n${block}`;
+	});
+}
+
+/**
+ * The analyst finished (spec §4.2): lint the plan — the machine, no model time — and store
+ * the plan record. A red lint is the result `plan-invalid`; the next step rides the report.
+ * A BLOCKED or crashed analyst changes no record.
+ */
+function analystCompletion(planPath: string, spec: string | undefined, focus: string | undefined): CompletionFn {
+	return async (ctx, key) => {
+		if (readState(ctx.stateDir)[key]?.status !== "done") return;
+		const text = readText(planPath);
+		const plan = parsePlan(text ?? "");
+		const specText = spec ? readText(path.resolve(ctx.cfg.root, spec)) : null;
+		const lint = text === null
+			? [`the analyst left no plan file at ${planPath}`]
+			: lintPlan(plan, { specHeadings: specText !== null ? specHeadings(specText) : undefined, design: !!ctx.cfg.plan.designDirection });
+		const sourceSha = planSourceSha(ctx, spec, focus);
+		updatePlanRecord(ctx.stateDir, (prev) => {
+			const same = prev && prev.key === key && prev.sourceSha === sourceSha;
+			return {
+				key,
+				spec,
+				sourceSha,
+				planPath,
+				planSha: text === null ? "" : sha256(text),
+				state: "drafted",
+				round: same ? prev.round + 1 : 1,
+				lint,
+				tickets: same ? prev.tickets : {},
+				plans: same ? prev.plans : {},
+				at: Date.now(),
+			};
+		});
+		const rec = settlePlanState(ctx)!;
+		const next = planNext(ctx, rec, plan);
+		appendToReport(ctx, key, [
+			"",
+			"## Plan loop (decided by the tool)",
+			`Round ${rec.round}/${ctx.cfg.plan.maxRounds} · ${plan.tickets.length} ticket(s) · lint ${lint.length === 0 ? "GREEN" : `RED — plan-invalid (${lint.length} error(s))`}`,
+			...lint.map((e) => `- ${e}`),
+			`Next: ${next.text}`,
+		].join("\n"));
+	};
+}
+
+/**
+ * Dispatch a `ticket` or a `plan` stage of the plan loop (spec §4.3). The loop's order is
+ * enforced here: a stage runs only when `nextPlanStep` names it. A ticket stage spawns one
+ * child per ticket that has no result for its current text (at most `heavy.slots` at a
+ * time, in the background); a plan stage spawns one child for the whole plan.
+ */
+async function dispatchPlanStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined): Promise<AgentToolResult<DispatchDetails | undefined>> {
+	const err = (m: string): AgentToolResult<DispatchDetails | undefined> => ({ ...text(m), isError: true });
+	if (role.contract === "status") return err(`stage '${stage.name}': the role '${role.name}' has contract "status"; a stage needs "verdict" or "score"`);
+	if (role.contract === "score" && !stage.rubric) return err(`stage '${stage.name}': the role '${role.name}' has contract "score" but the stage has no rubric`);
+	const state = reconcileState(ctx.stateDir).state;
+	const { rec, dropped } = reconcilePlanRecord(ctx, state);
+	if (!rec) return err(`stage '${stage.name}': there is no plan record${dropped ? ` (plan record dropped: ${dropped})` : ""} — dispatch the analyst first`);
+	const prefix = `stage-${stage.name}`;
+	const busy = Object.entries(state).filter(([k, e]) => (k === prefix || k.startsWith(`${prefix}-t`)) && e.status === "running");
+	if (busy.length > 0) return err(`stage '${stage.name}' is already running (${busy.map(([k]) => k).join(", ")}). In-flight: ${inFlightList(state)}`);
+	const plan = planOf(rec);
+	const next = planNext(ctx, rec, plan);
+	const want = stage.at === "ticket" ? "ticket-stage" : "plan-stage";
+	if (next.step.kind !== want || next.step.stage !== stage.name) {
+		return err(`stage '${stage.name}' is not the next step of the plan loop. Next: ${next.text}`);
+	}
+	const design = plan.designDirection ? `\n\nThe plan's design direction (context):\n${plan.designDirection}` : "";
+	const brief = (task: string): string =>
+		assembleRoleBrief({ role: role.name, contract: role.contract, cwd: ctx.cfg.root, baseBranch: ctx.cfg.baseBranch, spec: rec.spec, task, rubric: stage.rubric, needsImage: stage.needsImage, textMode: role.textMode });
+
+	if (next.step.kind === "plan-stage") {
+		const key = prefix;
+		const entry: DispatchEntry = { pid: 0, role: role.name, worktree: ctx.cfg.root, startedAt: Date.now(), status: "running", contract: role.contract };
+		persistEntry(ctx, key, entry);
+		const planSha = rec.planSha;
+		const ac = spawnAndTrack(ctx, key, role, {
+			task: brief(`Review the WHOLE ticket plan at \`${rec.planPath}\`${rec.spec ? ` against the spec \`${rec.spec}\`` : ""}. Every ticket in it was already accepted alone; judge the SET. Read the plan file in full.`),
+			worktree: ctx.cfg.root,
+			signal,
+			onUpdate,
+		});
+		attachCompletion(ctx, ac.promise, key, entry, planStageCompletion(stage, role, (r, mark) => {
+			r.plans[stage.name] = { ...mark, sha: planSha };
+		}, `the whole plan (${plan.tickets.length} tickets)`));
+		return dispatchReceipt(ctx, role.name, key, undefined, entry, { plan: rec.planPath });
+	}
+
+	// ---- ticket stage: one child per pending ticket, a bounded pool in the background.
+	const pendingTitles = new Set(next.step.pending.map(ticketKey));
+	const jobs = plan.tickets.map((t, idx) => ({ t, idx })).filter((j) => pendingTitles.has(ticketKey(j.t.title)));
+	const runOne = async (job: (typeof jobs)[number]): Promise<void> => {
+		const key = `${prefix}-t${job.idx + 1}`;
+		const entry: DispatchEntry = { pid: 0, role: role.name, worktree: ctx.cfg.root, startedAt: Date.now(), status: "running", contract: role.contract };
+		persistEntry(ctx, key, entry);
+		const sha = sha256(job.t.text);
+		const ac = spawnAndTrack(ctx, key, role, {
+			task: brief(`Review ONE planned ticket (ticket ${job.idx + 1} of ${plan.tickets.length} in the plan at \`${rec.planPath}\`). Judge this ticket ALONE, as the implementer who will receive it and nothing else. Do not review the other tickets.\n\n${job.t.text}${design}`),
+			worktree: ctx.cfg.root,
+			signal,
+			onUpdate,
+		});
+		const res = await ac.promise;
+		await completeChild(ctx, key, entry, planStageCompletion(stage, role, (r, mark) => {
+			(r.tickets[stage.name] ??= {})[ticketKey(job.t.title)] = { ...mark, sha };
+		}, `ticket "${job.t.title}"`), res);
+	};
+	const queue = [...jobs];
+	const worker = async (): Promise<void> => {
+		for (let job = queue.shift(); job; job = queue.shift()) {
+			if (signal?.aborted) return;
+			await runOne(job);
+		}
+	};
+	void Promise.all(Array.from({ length: Math.max(1, Math.min(ctx.cfg.heavy.slots, jobs.length)) }, worker)).catch(() => {
+		/* runOne never rejects: completeChild guards its own failures */
+	});
+	return text([
+		`DISPATCHED stage ${stage.name} (${role.name}) -> ${jobs.length} ticket review(s), at most ${ctx.cfg.heavy.slots} at a time`,
+		...jobs.map((j) => `  ${prefix}-t${j.idx + 1}: "${j.t.title}"`),
+		`  reports: ${path.join(ctx.stateDir, "reports")}/${prefix}-t<n>.md (written as each child finishes)`,
+		"  The children run in the BACKGROUND; this session stays free. Poll devloop_status to collect the reports; its Plan section names the next step.",
+	].join("\n"));
+}
+
+/** Settle one plan-loop stage child: the tool decides, marks the record, appends the result. */
+function planStageCompletion(stage: StageSpec, role: SpawnRole, mark: (rec: PlanRecord, m: Omit<ReviewMark, "sha">) => void, what: string): CompletionFn {
+	return async (ctx, key, _entry, res) => {
+		if (res.aborted) return;
+		const cur = readState(ctx.stateDir)[key];
+		if (!cur || cur.status === "interrupted") return;
+		const judged = judgeStageRun(stage, role, res, cur.status);
+		if (!judged) return;
+		updatePlanRecord(ctx.stateDir, (rec) => {
+			if (rec) mark(rec, { result: judged.result, report: reportFilePath(ctx, key) });
+			return rec;
+		});
+		const rec = settlePlanState(ctx);
+		appendToReport(ctx, key, [
+			"",
+			"## Stage result (decided by the tool)",
+			`Stage ${stage.name} · ${what}`,
+			...judged.lines,
+			...(rec ? [`Plan: ${rec.state}`] : []),
+			"",
+			judged.result === "APPROVE" ? "VERDICT: APPROVE" : "VERDICT: CHANGES REQUIRED",
+		].join("\n"));
+	};
+}
+
+/**
  * Settle a stage run (spec §2.1, §3.2 rule 4): the TOOL decides the result, appends it to
  * the stored report in the reviewer's own vocabulary (so the #172 mission path reads a
  * stage report like a review report), stores the record, and applies the round budget.
@@ -701,24 +1004,9 @@ function stageCompletion(stage: StageSpec, role: SpawnRole, ticket: number, bran
 		if (res.aborted) return;
 		const cur = readState(ctx.stateDir)[key];
 		if (!cur || cur.status === "interrupted") return;
-		let result: "APPROVE" | "CHANGES";
-		const lines: string[] = [];
-		if (role.contract === "score") {
-			const report = parseScore(res.finalText);
-			if (!report && res.exitCode !== 0) return; // a crash, not a judgement
-			const skip = role.textMode ? (stage.needsImage ?? []) : [];
-			const decision = decideScore(report, stage.rubric ?? [], stage.threshold, skip);
-			result = decision.result;
-			if (!report) lines.push("The report did not end with a valid score line: a failed round.");
-			if (decision.failed.length > 0) lines.push(`Rubric items below the pass mark ${stage.threshold}: ${decision.failed.map((f) => `${f} (${report && Object.hasOwn(report.scores, f) ? report.scores[f] : "no score"})`).join(", ")}`);
-			if (skip.length > 0) lines.push(`Not scored (text mode): ${skip.join(", ")}`);
-			if (report && result === "CHANGES") {
-				lines.push("", "## MUST FIX", ...(report.findings.length > 0 ? report.findings.map((f) => `- ${f.where}: ${f.problem} — fix: ${f.fix}`) : ["- (the judge listed no finding; raise the failed rubric items above)"]));
-			}
-		} else {
-			if (cur.status === "crashed") return;
-			result = parseReviewVerdict(res.finalText) === "APPROVE" ? "APPROVE" : "CHANGES";
-		}
+		const judged = judgeStageRun(stage, role, res, cur.status);
+		if (!judged) return;
+		const { result, lines } = judged;
 		const round = result === "CHANGES" ? (prev?.round ?? 0) + 1 : 0;
 		const summary = [
 			"",
@@ -784,9 +1072,9 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 	// A stage names its role (spec 2026-12-09 §2.2): a differing `role` argument is an error.
 	let stage: StageSpec | undefined;
 	if (params.stage !== undefined) {
-		stage = ctx.cfg.stages.find((s) => s.name === params.stage);
+		stage = allStages(ctx.cfg).find((s) => s.name === params.stage);
 		if (!stage) {
-			return { ...text(`Unknown stage '${params.stage}'. Configured stages: ${ctx.cfg.stages.map((s) => `${s.name} (${s.at})`).join(", ") || "(none)"}`), isError: true };
+			return { ...text(`Unknown stage '${params.stage}'. Configured stages: ${allStages(ctx.cfg).map((s) => `${s.name} (${s.at})`).join(", ") || "(none)"}`), isError: true };
 		}
 		if (params.role !== undefined && params.role !== stage.role) {
 			return { ...text(`stage '${stage.name}' runs the role '${stage.role}'; the \`role\` argument '${params.role}' differs (omit it)`), isError: true };
@@ -849,6 +1137,13 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 			return { ...text(`an analyst for '${slug}' is already running. In-flight: ${inFlightList(state)}`), isError: true };
 		}
 		const planPath = path.join(ctx.paths.notesDir, `tickets-${slug}.md`);
+		// A later round of the plan loop (spec §4.3): the same source, a plan that is not
+		// accepted — the brief carries what it owes. A different source starts a new plan.
+		const prevPlan = reconcilePlanRecord(ctx, state).rec;
+		const sameSource = prevPlan && prevPlan.key === key && prevPlan.state === "drafted" && prevPlan.sourceSha === planSourceSha(ctx, params.spec, params.focus);
+		const round = sameSource
+			? { round: prevPlan.round + 1, maxRounds: ctx.cfg.plan.maxRounds, lint: prevPlan.lint, reports: outstandingPlanFindings(prevPlan, planOf(prevPlan)) }
+			: undefined;
 		const analystEntry: DispatchEntry = {
 			pid: 0,
 			role: role.name,
@@ -858,12 +1153,12 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		};
 		persistEntry(ctx, key, analystEntry);
 		const ac = spawnAndTrack(ctx, key, role, {
-			task: assembleAnalystBrief({ spec: params.spec, focus: params.focus, repoRoot: ctx.cfg.root, planPath, repoSlug: ctx.repoSlug }),
+			task: assembleAnalystBrief({ spec: params.spec, focus: params.focus, repoRoot: ctx.cfg.root, planPath, repoSlug: ctx.repoSlug, designDirection: ctx.cfg.plan.designDirection, round }),
 			worktree: ctx.cfg.root,
 			signal,
 			onUpdate,
 		});
-		attachCompletion(ctx, ac.promise, key, analystEntry);
+		attachCompletion(ctx, ac.promise, key, analystEntry, analystCompletion(planPath, params.spec, params.focus));
 		return dispatchReceipt(ctx, role.name, key, undefined, analystEntry, { plan: planPath });
 	}
 
@@ -941,8 +1236,9 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		return dispatchReceipt(ctx, role.name, key, ticket, reviewEntry, {});
 	}
 
-	// ---- a project role: the generic path (spec 2026-12-09 §1) ---------------
-	if (!isPinnedRole(role.name)) {
+	// ---- a project role (or the bundled plan-reviewer, dispatched by hand): the generic
+	// path (spec 2026-12-09 §1) — every role but the five with a dedicated path above/below.
+	if (role.name !== "implementer") {
 		const ticket = params.ticket;
 		if (ticket === undefined && !params.task && !params.spec && !params.focus) {
 			return { ...text(`${role.name} requires at least one of \`ticket\`, \`task\`, \`spec\` or \`focus\``), isError: true };
@@ -1017,6 +1313,12 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 	if (prev?.status === "running") {
 		return { ...text(`ticket #${ticket} already has an implementer running. In-flight: ${inFlightList(state)}`), isError: true };
 	}
+	// The plan loop's enforcement (spec 2026-12-09 §4.3): no ticket goes to an implementer
+	// while a plan is drafted. A reconciled-away record (abandoned plan) refuses nothing.
+	const planRec = reconcilePlanRecord(ctx, state).rec;
+	if (planRec?.state === "drafted") {
+		return { ...text(`plan-pending: the ticket plan at ${planRec.planPath} is not approved yet, so no implementer starts. Next: ${planNext(ctx, planRec, planOf(planRec)).text}`), isError: true };
+	}
 	const runningImplementers = Object.entries(state).filter(([, e]) => e.status === "running" && e.role === "implementer");
 	const cap = ctx.cfg.heavy.slots;
 	if (runningImplementers.length >= cap) {
@@ -1070,6 +1372,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		resumed: !!prev,
 		reviewNote,
 		outstandingReview,
+		designDirection: designDirectionOnBase(ctx),
 	});
 	persistEntry(ctx, key, entry);
 	const ac = spawnAndTrack(ctx, key, role, { task: brief, worktree, signal, onUpdate });
@@ -1474,6 +1777,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 		// A ticket whose implementer finished AFTER its review landed while a stage asked for
 		// changes is a stage fix round: its old APPROVE is stale, so it leaves the gate
 		// pipeline and the ordinary "await the reviewer" clause drives the re-review first.
+		const planWork = planWorkOf(ctx, state);
 		const stageWork: StageWork[] = [];
 		const staleReview = new Set<number>();
 		if (stagesAt(cfg.stages, "review").some((s) => s.required)) {
@@ -1530,6 +1834,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			// from the state dir; the gate applies them to the review clause only.
 			gatePipeline: readGatePipeline(ctx.stateDir).filter((n) => !staleReview.has(n)),
 			stageWork,
+			planWork,
 		});
 		if (decision.action === "pass") {
 			if (decision.gaveUp) {
@@ -1793,7 +2098,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});
