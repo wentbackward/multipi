@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { loadConfig, resolvePaths, scenariosOn } from "./config.ts";
 
-/** Roles whose children must never see the scenario store (dark-factory spec §3). */
-export const GUARDED_ROLES = ["implementer", "code-reviewer", "verifier"] as const;
+// The guarded-role RULE (spec 2026-12-09 §1.5): every role but the three store roles is
+// guarded — a project role can never be born unguarded. Single source: roles.ts.
+export { STORE_ROLES, isGuardedRole } from "./roles.ts";
 
 /** Generic refusal: names the guard, not the store. The child sees THAT it is blocked, never WHY. */
 export const GUARD_REFUSAL = "Blocked by the multipi role guard.";

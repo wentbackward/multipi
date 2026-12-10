@@ -133,7 +133,7 @@ test("SPEC.md's exit-code table carries every pinned per-script rc contract", ()
  * separately parsed copies would mask the very drift the pin exists to catch). */
 function keySurfaces(specText: string): { documented: Set<string>; undocumented: string[]; extra: string[] } {
 	const sec = section(specText, "Configuration");
-	const documented = new Set([...sec.matchAll(/^\|\s*`([a-z0-9_\[\].]+)`\s*\|/gm)].map((m) => m[1]));
+	const documented = new Set([...sec.matchAll(/^\|\s*`([a-z0-9_\[\].<>]+)`\s*\|/gm)].map((m) => m[1]));
 	const undocumented = [...DEVLOOP_CONFIG_KEYS].filter((k) => !documented.has(k));
 	const extra = [...documented].filter((k) => !(DEVLOOP_CONFIG_KEYS as readonly string[]).includes(k));
 	return { documented, undocumented, extra };

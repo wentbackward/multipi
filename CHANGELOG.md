@@ -39,3 +39,24 @@ past-grace pendings as rc 2. `multipi-interrupt.sh` now *queues* (rc 0 = intent 
 the `MULTIPI_INTERRUPT_TTY` seam is gone with the paste mechanism. Watch-log tokens
 `*-NO-TTY` became `*-NO-TARGET` (rc 6 = no live session to target — a target is now a
 process, not a terminal, so the #153 targeting no longer filters on TTYs).
+
+### Project roles can be dispatched; a model per role (project roles and stages spec, M1)
+
+A project can now add its own role: commit `.pi/agents/<name>.md` and call
+`devloop_dispatch {role: "<name>", …}`. Before, such a name was accepted and then ran the
+*implementer* pipeline. Role files are read from the **base branch**, so a ticket branch
+cannot change the role that reviews it — and an uncommitted role file is not a role yet.
+
+New optional frontmatter keys for project roles: `contract` (`status` | `verdict` |
+`score`), `cwd` (`root` | `worktree`) and `inputs: image`. Every project role is guarded
+from the scenario store; there is no opt-out.
+
+New config block `roles`: `roles.<name>.model` and `roles.<name>.thinking`, for bundled and
+project roles. Precedence: config > role file > the orchestrator's model. Use it to give the
+reviewer a different model family from the implementer.
+
+A role with `inputs: image` gets a vision model from pi's model registry (probed first).
+With none, it runs on its usual model in **text mode**, and the receipt and the status say
+so. `scripts/doctor.sh` lists the roles and fails on a `roles.<name>` that names no role.
+
+Action for installs: re-run `scripts/install.sh <repo>`. No config change is needed.

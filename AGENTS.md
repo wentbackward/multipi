@@ -24,7 +24,7 @@ operational lessons. Implementation history: `docs/superpowers/plans/`.
 - **TypeScript**: erasable-only syntax (no enums/namespaces/parameter properties), strict,
   `tsc --noEmit` (Node 24 type stripping runs the tests; there is no build step).
 - **Dependency rule**: `config.ts` / `state.ts` / `brief.ts` / `stopgate.ts` / `formatter.ts` /
-  `gate.ts` / `merge.ts` / `issues.ts` / `policy.ts` / `approvals.ts` / `liveness.ts` / `polish.ts` are pure-node
+  `gate.ts` / `merge.ts` / `issues.ts` / `policy.ts` / `approvals.ts` / `liveness.ts` / `polish.ts` / `score.ts` / `modelselect.ts` are pure-node
   (testable without pi). Only `tools.ts` and `index.ts` import pi types.
 - **Contracts**: script exit codes are pinned in the design spec §2 and in each script's header;
   parsers in the extension key off them. Change a contract only in both places, with a DECISIONS.md
@@ -181,7 +181,9 @@ is a seam; never introduce undocumented ones.
 **Env seams (set for one-shot children, all documented in the spec §3/§5/§7):**
 
 - `MULTIPI_CHILD_ROLE=<role>` — set by `spawnPi` next to `MULTIPI_CHILD=1`. A child of a
-  **guarded** role (`implementer`, `code-reviewer`, `verifier`) loads a guard-only extension:
+  **guarded** role loads a guard-only extension — the guard is a RULE, not a list: every role
+  but the three store roles is guarded (`implementer`, `code-reviewer`, `verifier` and every
+  project role; there is no opt-out):
   one block-capable `tool_call` hook that refuses any tool call naming a path inside the
   scenario store, nothing else (no tools, no stop-gate — a guarded child still cannot drive
   the loop). `analyst`, `scenario-writer` and `scenario-judge` are not guarded.

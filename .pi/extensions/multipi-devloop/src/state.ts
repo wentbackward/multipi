@@ -16,6 +16,11 @@ export interface DispatchEntry {
 	/** Epoch ms of the transition into the terminal status (finishEntry, the reap, cancel/pause).
 	 * Undefined only for legacy entries written before the field existed. */
 	endedAt?: number;
+	/** The role's terminal-line contract, recorded for a project role (spec 2026-12-09 §1.3);
+	 * absent = the contract the role NAME pins (the five bundled roles, legacy entries). */
+	contract?: "status" | "verdict" | "score";
+	/** True when an `inputs: image` role ran on a model that cannot see (spec §1.7). */
+	textMode?: boolean;
 }
 export type DispatchState = Record<string, DispatchEntry>;
 

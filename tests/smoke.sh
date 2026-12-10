@@ -1528,6 +1528,19 @@ echo "$out" | grep -q "extension runtime" &&
   fail "doctor probed the extension runtime without an installed extension" ||
   pass "doctor silently skips the extension runtime check"
 
+# --- doctor.sh: the role report (spec 2026-12-09 §1) -------------------------------
+# The healthy fixture lists its roles; a `roles.<name>` override that names no role is a
+# counted PROBLEM (a typo would silently pin nothing), a known one is an ok line.
+echo "$out" | grep -qE "^ok      roles: [0-9]+ \(" &&
+  pass "doctor lists the dispatchable roles" || fail "doctor printed no roles line"
+node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.roles={nobody:{model:"x/y"},verifier:{model:"x/v",thinking:"high"}};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/roles-cfg.json"
+out=$(MULTIPI_CONFIG="$work/roles-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "a roles override for an unknown role is a problem" "1" "$rc"
+echo "$out" | grep -qF "PROBLEM roles.nobody in the config names no role" &&
+  pass "the PROBLEM names the unknown role override" || fail "no PROBLEM line for roles.nobody"
+echo "$out" | grep -qF "ok      roles.verifier: model x/v, thinking high" &&
+  pass "a known role override is reported with its model and thinking" || fail "no ok line for roles.verifier"
+
 # --- doctor.sh: provider tool-name grammar probe (ticket #107) --------------------
 # The static, OFFLINE operational half of the #99 pin: the registered control-plane
 # tool names are validated against the strictest common provider grammar. The healthy
@@ -6795,6 +6808,31 @@ mod.default(pi);
 if (pi.registered.length !== 0) { console.error("child registered tools:", pi.registered.join(",")); process.exit(1); }
 if (Object.keys(pi.handlers).length !== 0) { console.error("child registered hooks:", Object.keys(pi.handlers).join(",")); process.exit(1); }
 ' >/dev/null 2>&1 && pass "a child process (MULTIPI_CHILD) registers no tools and no hooks" || fail "child extension guard"
+
+# --- guard rule: a PROJECT role child cannot read the scenario store ---------
+# (spec 2026-12-09 §1.5, M1 criterion 3) The guard is a rule — every role but the three
+# store roles — so a role the loop has never heard of loads it; a store role does not.
+prg="$work/project-role-guard"
+mkdir -p "$prg/repo" "$prg/store"
+git -C "$prg/repo" init -q
+printf '{"factory":"dark","scenarios":{"dir":"%s"}}\n' "$prg/store" >"$prg/repo/.devloop.json"
+prg_probe() { # prg_probe <role> -> prints "<hooks> <blocked-in-store> <blocked-elsewhere>"
+  (cd "$prg/repo" && MULTIPI_PLUGIN_DIR="$plugin" MULTIPI_CHILD=1 MULTIPI_CHILD_ROLE="$1" PRG_STORE="$prg/store" node --input-type=module -e '
+const pi = { registered: [], handlers: {}, registerTool(t) { this.registered.push(t.name); }, on(ev, h) { this.handlers[ev] = h; } };
+const mod = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/index.ts");
+mod.default(pi);
+if (pi.registered.length !== 0) { console.error("child registered tools"); process.exit(1); }
+const h = pi.handlers.tool_call;
+const ask = async (input) => (h ? ((await h({ toolName: "read", input }, { cwd: process.cwd() }))?.block === true) : false);
+console.log(Object.keys(pi.handlers).join(",") || "-", await ask({ path: process.env.PRG_STORE + "/t1-x.md" }), await ask({ path: "/etc/hosts" }));
+' 2>/dev/null)
+}
+[ "$(prg_probe design-reviewer)" = "tool_call true false" ] &&
+  pass "guard rule: a project role child is refused a scenario-store read (and nothing else)" ||
+  fail "guard rule: a project role child was not guarded (got: $(prg_probe design-reviewer))"
+[ "$(prg_probe scenario-writer)" = "- false false" ] &&
+  pass "guard rule: a store role (scenario-writer) loads no guard" ||
+  fail "guard rule: the scenario-writer was guarded (got: $(prg_probe scenario-writer))"
 
 echo "smoke: $passed passed, $failed failed (work dir $work)"
 [ "$failed" -eq 0 ]

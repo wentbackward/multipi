@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as childreg from "./src/childreg.ts";
 import { registerChildProcessGuards } from "./src/child.ts";
-import { GUARDED_ROLES, GUARD_REFUSAL, initGuard, callTouchesStore } from "./src/guard.ts";
+import { isGuardedRole, GUARD_REFUSAL, initGuard, callTouchesStore } from "./src/guard.ts";
 import { createPolicyEnforcer } from "./src/policyhook.ts";
 import { loadConfig, mainRoot, resolveState } from "./src/config.ts";
 import * as liveness from "./src/liveness.ts";
@@ -70,7 +70,7 @@ export default function devloopExtension(pi: ExtensionAPI): void {
 	// that delivered its report from ever settling (it is not the orchestrator).
 	if (process.env.MULTIPI_CHILD) {
 		const role = process.env.MULTIPI_CHILD_ROLE;
-		if (role && (GUARDED_ROLES as readonly string[]).includes(role)) registerStoreGuard(pi, process.cwd());
+		if (role && isGuardedRole(role)) registerStoreGuard(pi, process.cwd());
 		return;
 	}
 	// When this orchestrator exits, no spawned child tree survives (best-effort; see child.ts).

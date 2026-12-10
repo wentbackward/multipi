@@ -111,6 +111,9 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"cleanup",
 	"cleanup.stale_days",
 	"deploy",
+	"roles",
+	"roles.<name>.model",
+	"roles.<name>.thinking",
 ] as const;
 
 /** Permission-policy posture (permission-policy spec §3): what an UNMATCHED call does. */
@@ -182,6 +185,8 @@ export interface DevloopConfig {
 	/** Per-ticket should-fix budget (ticket #105); always present, defaults when the block is absent. */
 	review: ReviewConfig;
 	deploy?: string;
+	/** Per-role model / thinking overrides (`roles.<name>.*`); `{}` when the block is absent. */
+	roles: Record<string, RoleOverride>;
 }
 
 export interface Paths {
@@ -252,6 +257,27 @@ export function mainRoot(cwd: string): string | null {
 	} catch {
 		return null;
 	}
+}
+
+/** Per-role overrides (spec 2026-12-09 §1.6): `roles.<name>.model` wins over the role
+ * file's `model:`, which wins over the parent session's model; `thinking` is passed as
+ * `--thinking`. Both apply to bundled roles too. */
+export interface RoleOverride {
+	model?: string;
+	thinking?: string;
+}
+
+/** Parse the `roles` block. Config-layer discipline: a malformed block is `{}`, an entry
+ * that is not an object is dropped, a non-string value reads as unset. */
+export function parseRolesBlock(raw: unknown): Record<string, RoleOverride> {
+	const out: Record<string, RoleOverride> = {};
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return out;
+	for (const [name, v] of Object.entries(raw as Record<string, unknown>)) {
+		if (typeof v !== "object" || v === null || Array.isArray(v)) continue;
+		const o = v as Record<string, unknown>;
+		out[name] = { model: str(o.model) || undefined, thinking: str(o.thinking) || undefined };
+	}
+	return out;
 }
 
 /** Locate and parse .devloop.json for the repo containing cwd. Null when not in a repo, no config, or invalid JSON. */
@@ -336,6 +362,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		orchestrator: { toolTimeoutMinutes: toolTimeout > 0 ? toolTimeout : 45 },
 		review: { maxFollowupDepth: rb.maxFollowupDepth },
 		deploy: str(raw.deploy) || undefined,
+		roles: parseRolesBlock(raw.roles),
 	};
 }
 

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { loadConfig, resolveState, scenariosOn, resolvePaths, repoSlugFromRemote } from "../../extension/src/config.ts";
+import { loadConfig, parseRolesBlock, resolveState, scenariosOn, resolvePaths, repoSlugFromRemote } from "../../extension/src/config.ts";
 import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
 
 test("loadConfig reads the repo config with defaults filled", () => {
@@ -318,4 +318,30 @@ test("loadConfig: a non-positive or non-numeric tool_timeout_minutes falls back 
 			assert.equal(loadConfig(fx.repo)?.orchestrator?.toolTimeoutMinutes, 45, bad);
 		} finally { fx.cleanup(); }
 	}
+});
+
+// --- roles block (spec 2026-12-09 §1.6) ----------------------------------------
+
+test("loadConfig: roles.<name>.model / .thinking parse; an absent block is {}", () => {
+	const fx = makeFixture(JSON.stringify({ roles: { "design-reviewer": { model: "local/vision", thinking: "high" }, implementer: { model: "local/coder" } } }));
+	try {
+		assert.deepEqual(loadConfig(fx.repo)?.roles, {
+			"design-reviewer": { model: "local/vision", thinking: "high" },
+			implementer: { model: "local/coder", thinking: undefined },
+		});
+	} finally { fx.cleanup(); }
+	const fx2 = makeFixture("{}");
+	try {
+		assert.deepEqual(loadConfig(fx2.repo)?.roles, {});
+	} finally { fx2.cleanup(); }
+});
+
+test("parseRolesBlock: a malformed block is {}, a non-object entry is dropped, a non-string value is unset", () => {
+	assert.deepEqual(parseRolesBlock(undefined), {});
+	assert.deepEqual(parseRolesBlock([]), {});
+	assert.deepEqual(parseRolesBlock("x"), {});
+	assert.deepEqual(parseRolesBlock({ a: "model", b: null, c: { model: 7, thinking: "" }, d: { model: "m" } }), {
+		c: { model: undefined, thinking: undefined },
+		d: { model: "m", thinking: undefined },
+	});
 });

@@ -14,7 +14,7 @@ import {
 	portRange,
 	assembleImplementerBrief,
 	assembleReviewerBrief,
-	assembleVerifierBrief,
+	assembleVerifierBrief, assembleRoleBrief,
 	assembleAnalystBrief,
 	assembleScenarioWriterBrief,
 	parseReviewVerdict,
@@ -25,7 +25,9 @@ import {
 } from "./brief.ts";
 import * as childreg from "./childreg.ts";
 import { spawnPi, parentModelArg, type ChildResult } from "./child.ts";
-import { discoverRoles, findRole } from "./roles.ts";
+import { contractOfName, discoverRoles, findRole, isPinnedRole, type BaseRoleSource, type RoleContract, type RoleDef } from "./roles.ts";
+import { parseScore } from "./score.ts";
+import { resolveRoleModel, selectRoleModel, TEXT_MODE_MARK, type RegistryModel } from "./modelselect.ts";
 import { listOpenIssues, listClosedIssueNumbers, setLifecycleLabel, latestComment, issueComments, addComment, type Issue } from "./issues.ts";
 import { countShouldFixRounds, acceptTailDue } from "./polish.ts";
 import { scanStore, coveredTicketsFromScan } from "./scenarios.ts";
@@ -62,6 +64,9 @@ export interface ToolContext {
 	scriptsDir: string;
 	bundledAgentsDir: string;
 	projectAgentsDir: string;
+	/** The project role layer is read from the BASE BRANCH (spec 2026-12-09 §1.2); the
+	 * working-tree `projectAgentsDir` serves only when the base ref does not resolve. */
+	baseRoles: BaseRoleSource;
 	/** `owner/name` of the configured remote — every gh call pins it (gh defaults to the PARENT tracker inside a fork). */
 	repoSlug: string;
 }
@@ -95,6 +100,7 @@ export function buildContext(cwd: string): ToolContext {
 		scriptsDir,
 		bundledAgentsDir: process.env.MULTIPI_AGENTS_DIR ?? PACKAGED_AGENTS,
 		projectAgentsDir: path.join(cfg.root, ".pi", "agents"),
+		baseRoles: { root: cfg.root, branch: cfg.baseBranch, cacheDir: path.join(resolveState(cwd), "roles-base") },
 		repoSlug: repoSlugFromRemote(cfg.root, cfg.remote),
 	};
 }
@@ -201,6 +207,7 @@ function dispatchReceipt(ctx: ToolContext, role: string, key: string, ticket: nu
 	];
 	if (entry.branch) lines.push(`  branch: ${entry.branch}`);
 	lines.push(`  worktree: ${entry.worktree}`);
+	if (entry.textMode) lines.push(`  mode: ${TEXT_MODE_MARK} (the role wants images; it judges from text only)`);
 	if (extra.notes) lines.push(`  notes: ${extra.notes}`);
 	if (extra.plan) lines.push(`  plan file: ${extra.plan}`);
 	lines.push(`  report: ${reportFilePath(ctx, key)} (written when the child finishes)`);
@@ -260,7 +267,7 @@ async function completeChild(ctx: ToolContext, key: string, entry: DispatchEntry
 async function implementerCompletion(ctx: ToolContext, key: string, entry: DispatchEntry, res: ChildResult, warns: string[]): Promise<void> {
 	const ticket = Number(key);
 	git(["fetch", "-q", ctx.cfg.remote], ctx.cfg.root); // child pushed; refresh the main repo's view
-	const verdict = classifyReport(entry.role, res.finalText);
+	const verdict = classifyReport(entry.role, res.finalText, entry.contract);
 	if (verdict === "done" && !res.aborted) {
 		try {
 			execFileSync("bash", [path.join(ctx.scriptsDir, "open-pr.sh"), entry.branch ?? `feat/${ticket}`], {
@@ -290,7 +297,7 @@ async function implementerCompletion(ctx: ToolContext, key: string, entry: Dispa
  * BLOCKED labels the ticket dl/blocked (the #11 rule, now running post-receipt). */
 async function scenarioWriterCompletion(ctx: ToolContext, key: string, entry: DispatchEntry, res: ChildResult, warns: string[]): Promise<void> {
 	const ticket = Number(key.replace("scenario-writer-", ""));
-	const verdict = classifyReport(entry.role, res.finalText);
+	const verdict = classifyReport(entry.role, res.finalText, entry.contract);
 	if (verdict === "done" && !res.aborted) {
 		// Only this ticket's own lines (t<ticket>-) may land on its review list; a writer
 		// reporting a foreign id cannot pollute it.
@@ -404,14 +411,18 @@ export async function findOpenTicket(repoSlug: string, ticket: number): Promise<
  * Only the report's LAST non-empty line decides, and it must match the role's contract:
  *  - implementer / scenario-writer / analyst / verifier: `STATUS: DONE` | `STATUS: BLOCKED`
  *  - code-reviewer: `VERDICT: APPROVE` | `VERDICT: CHANGES [REQUIRED]` (a finished review → done)
+ *  - a project role: by its `contract` frontmatter key (`status` | `verdict` | `score`)
  * Marker mentions anywhere else in the body (quotes, documented contracts) can never decide;
  * a report lacking a terminal marker keeps the crashed semantics (ticket #22).
  */
-export function classifyReport(role: string, report: string): "done" | "blocked" | "crashed" {
+export function classifyReport(role: string, report: string, contract: RoleContract = contractOfName(role)): "done" | "blocked" | "crashed" {
 	const last = report.split("\n").map((l) => l.trim()).reverse().find((l) => l !== "") ?? "";
-	if (role === "code-reviewer") {
+	if (contract === "verdict") {
 		return /^VERDICT:\s*(APPROVE\b|CHANGES(?:\s+REQUIRED)?\b)/.test(last) ? "done" : "crashed";
 	}
+	// score (spec 2026-12-09 §1.3): a valid score line is a FINISHED run (done) — the tool
+	// decides APPROVE/CHANGES from the stage's rubric; an invalid line is a failed round.
+	if (contract === "score") return parseScore(report) ? "done" : "crashed";
 	if (/^STATUS:\s*BLOCKED\b/.test(last)) return "blocked";
 	if (/^STATUS:\s*DONE\b/.test(last)) return "done";
 	return "crashed";
@@ -427,11 +438,53 @@ interface DispatchParams {
 	focus?: string;
 }
 
-async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined, parentModel?: string): Promise<AgentToolResult<DispatchDetails | undefined>> {
-	const role = findRole(ctx.bundledAgentsDir, params.role, ctx.projectAgentsDir);
-	if (!role) {
+/** What the dispatching session contributes to model selection. */
+export interface DispatchSession {
+	/** The parent session's live model as a `--model` value. */
+	parentModel?: string;
+	/** pi's model registry (`ctx.modelRegistry.getAvailable()`), reduced to what selection reads. */
+	registry?: readonly RegistryModel[];
+}
+
+/** A role as it is spawned: the definition with its SELECTED model, thinking level and mode. */
+type SpawnRole = RoleDef & { thinking?: string; textMode: boolean };
+
+/** Bound of one model probe (spec §1.7). */
+const PROBE_TIMEOUT_MS = 30_000;
+/** Probe results, cached per model for the session (the process). */
+const probeCache = new Map<string, boolean>();
+
+/** One short headless pi run on `model`: true when it answers within the bound. */
+async function probeModel(ctx: ToolContext, model: string): Promise<boolean> {
+	const hit = probeCache.get(model);
+	if (hit !== undefined) return hit;
+	const ac = new AbortController();
+	const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
+	const res = await spawnPi({ task: "Reply with the single word OK.", model, cwd: ctx.cfg.root, signal: ac.signal });
+	clearTimeout(timer);
+	const ok = !res.aborted && res.exitCode === 0 && res.finalText.trim() !== "";
+	probeCache.set(model, ok);
+	return ok;
+}
+
+async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined, session: DispatchSession = {}): Promise<AgentToolResult<DispatchDetails | undefined>> {
+	const found = findRole(ctx.bundledAgentsDir, params.role, ctx.projectAgentsDir, ctx.baseRoles);
+	if (!found) {
 		return { ...text(`Unknown role '${params.role}'. Available roles: ${findRoleNames(ctx).join(", ") || "(none)"}`), isError: true };
 	}
+	if (found.name === "scenario-judge") {
+		return { ...text("scenario-judge is spawned by the scenario stage of the gate; it is never dispatched."), isError: true };
+	}
+	// Model selection (spec 2026-12-09 §1.6/§1.7): config > frontmatter > parent; an
+	// `inputs: image` role gets a probed vision model, else it runs in text mode.
+	const override = ctx.cfg.roles[found.name];
+	const choice = await selectRoleModel({
+		resolved: resolveRoleModel(override?.model, found.model, session.parentModel),
+		wantsImage: found.inputs === "image",
+		registry: session.registry ?? [],
+		probe: (m) => probeModel(ctx, m),
+	});
+	const role: SpawnRole = { ...found, model: choice.model, thinking: override?.thinking, textMode: choice.textMode };
 
 	// ---- verifier: free-form read-only task ---------------------------------
 	if (params.role === "verifier") {
@@ -453,7 +506,6 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 			signal,
 			onUpdate,
 			ticket: params.ticket,
-			parentModel,
 		});
 		attachCompletion(ctx, ac.promise, key, entry);
 		return dispatchReceipt(ctx, role.name, key, params.ticket, entry, {});
@@ -483,7 +535,6 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 			worktree: ctx.cfg.root,
 			signal,
 			onUpdate,
-			parentModel,
 		});
 		attachCompletion(ctx, ac.promise, key, analystEntry);
 		return dispatchReceipt(ctx, role.name, key, undefined, analystEntry, { plan: planPath });
@@ -519,7 +570,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 			storeDir: ctx.paths.scenariosDir,
 			repoRoot: ctx.cfg.root,
 		});
-		const ac = spawnAndTrack(ctx, key, role, { task: brief, worktree: ctx.cfg.root, signal, onUpdate, ticket, parentModel });
+		const ac = spawnAndTrack(ctx, key, role, { task: brief, worktree: ctx.cfg.root, signal, onUpdate, ticket });
 		attachCompletion(ctx, ac.promise, key, entry, scenarioWriterCompletion);
 		return dispatchReceipt(ctx, role.name, key, ticket, entry, {});
 	}
@@ -558,10 +609,71 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 			onUpdate,
 			ticket,
 			branch,
-			parentModel,
 		});
 		attachCompletion(ctx, ac.promise, key, reviewEntry);
 		return dispatchReceipt(ctx, role.name, key, ticket, reviewEntry, {});
+	}
+
+	// ---- a project role: the generic path (spec 2026-12-09 §1) ---------------
+	if (!isPinnedRole(role.name)) {
+		const ticket = params.ticket;
+		if (ticket === undefined && !params.task && !params.spec && !params.focus) {
+			return { ...text(`${role.name} requires at least one of \`ticket\`, \`task\`, \`spec\` or \`focus\``), isError: true };
+		}
+		if (role.cwd === "worktree" && ticket === undefined) {
+			return { ...text(`${role.name} runs in the ticket's worktree (cwd: worktree): pass \`ticket\``), isError: true };
+		}
+		const state = reconcileState(ctx.stateDir).state;
+		const key = `${role.name}-${ticket ?? Date.now().toString(36)}`;
+		if (state[key]?.status === "running") {
+			return { ...text(`${role.name} for #${ticket} is already running. In-flight: ${inFlightList(state)}`), isError: true };
+		}
+		const ticketEntry = ticket !== undefined ? state[String(ticket)] : undefined;
+		const branch = params.branch ?? ticketEntry?.branch;
+		let cwd = ctx.cfg.root;
+		if (role.cwd === "worktree") {
+			cwd = ticketEntry?.worktree ?? worktreePath(ctx.cfg.root, ticket!, ctx.paths.worktreeDir);
+			if (!existsSync(cwd)) {
+				return { ...text(`ticket #${ticket} has no worktree at ${cwd}; dispatch the implementer first`), isError: true };
+			}
+		}
+		let issue: Issue | undefined;
+		if (ticket !== undefined) {
+			issue = await findOpenTicket(ctx.repoSlug, ticket);
+			if (!issue) return { ...text(`ticket #${ticket} not found among open issues (already merged/closed?)`), isError: true };
+		}
+		const entry: DispatchEntry = {
+			pid: 0,
+			role: role.name,
+			branch,
+			worktree: cwd,
+			startedAt: Date.now(),
+			status: "running",
+			contract: role.contract,
+			...(role.textMode ? { textMode: true } : {}),
+		};
+		persistEntry(ctx, key, entry);
+		const ac = spawnAndTrack(ctx, key, role, {
+			task: assembleRoleBrief({
+				role: role.name,
+				contract: role.contract,
+				cwd,
+				baseBranch: ctx.cfg.baseBranch,
+				ticket: issue ? { number: issue.number, title: issue.title, body: issue.body } : undefined,
+				branch,
+				task: params.task,
+				spec: params.spec,
+				focus: params.focus,
+				textMode: role.textMode,
+			}),
+			worktree: cwd,
+			signal,
+			onUpdate,
+			ticket,
+			branch,
+		});
+		attachCompletion(ctx, ac.promise, key, entry);
+		return dispatchReceipt(ctx, role.name, key, ticket, entry, {});
 	}
 
 	// ---- implementer: the full deterministic pipeline -----------------------
@@ -633,20 +745,20 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		outstandingReview,
 	});
 	persistEntry(ctx, key, entry);
-	const ac = spawnAndTrack(ctx, key, role, { task: brief, worktree, signal, onUpdate, parentModel });
+	const ac = spawnAndTrack(ctx, key, role, { task: brief, worktree, signal, onUpdate });
 	attachCompletion(ctx, ac.promise, key, entry, implementerCompletion);
 	return dispatchReceipt(ctx, role.name, key, ticket, entry, { notes: noteFilePath(ctx, branch) });
 }
 
 function findRoleNames(ctx: ToolContext): string[] {
-	return discoverRoles(ctx.bundledAgentsDir, ctx.projectAgentsDir).map((r) => r.name);
+	return discoverRoles(ctx.bundledAgentsDir, ctx.projectAgentsDir, ctx.baseRoles).map((r) => r.name);
 }
 
 /** Spawn the child under an AbortController; wire the external signal and the cancel registry. */
 function spawnAndTrack(
 	ctx: ToolContext,
 	key: string,
-	role: { name: string; filePath: string; tools?: string[]; model?: string },
+	role: { name: string; filePath: string; tools?: string[]; model?: string; thinking?: string; contract?: RoleContract },
 	opts: { task: string; worktree: string; signal?: AbortSignal; onUpdate?: AgentToolUpdateCallback<unknown>; ticket?: number; branch?: string; parentModel?: string },
 ): { promise: Promise<ChildResult>; controller: AbortController } {
 	const controller = new AbortController();
@@ -678,6 +790,7 @@ function spawnAndTrack(
 		// #130 / spec §6.1: without a role model the child rides the parent session's
 		// model; neither set ⇒ no --model (the settings-default fast path).
 		parentModel: opts.parentModel,
+		thinking: role.thinking,
 		role: role.name,
 		cwd: opts.worktree,
 		signal: controller.signal,
@@ -714,7 +827,7 @@ function spawnAndTrack(
 	}).then((res) => {
 		controllers.delete(key);
 		const now = Date.now();
-		const status = res.aborted ? "interrupted" : classifyReport(role.name, res.finalText);
+		const status = res.aborted ? "interrupted" : classifyReport(role.name, res.finalText, role.contract);
 		childreg.updateChild(key, { status, endedAt: now }, { at: now, kind: "end", text: `finished (${status}, $${res.usage.cost.toFixed(2)})` });
 		return res;
 	});
@@ -749,7 +862,7 @@ export function finishEntry(ctx: ToolContext, key: string, entry: DispatchEntry,
 		// One uniform rule for every role: the last non-empty line decides, against the role's
 		// contract (STATUS for implementer/analyst/verifier/scenario-writer, VERDICT for the
 		// reviewer). Marker quotes in the body never decide; no terminal marker -> crashed (#22).
-		entry.status = res.aborted || signal?.aborted ? "interrupted" : classifyReport(entry.role, res.finalText);
+		entry.status = res.aborted || signal?.aborted ? "interrupted" : classifyReport(entry.role, res.finalText, entry.contract);
 		entry.endedAt = Date.now();
 		// Keep the live pid recorded at spawn time (the entry object still carries the 0 placeholder).
 		state[key] = { ...entry, pid: state[key]?.pid ?? entry.pid };
@@ -1123,7 +1236,7 @@ export async function formatEditedFile(cwd: string, filePath: string): Promise<v
 export { TOOL_NAMES } from "./toolnames.ts";
 
 const DispatchSchema = Type.Object({
-	role: Type.String({ description: "implementer | code-reviewer | verifier | analyst | scenario-writer" }),
+	role: Type.String({ description: "implementer | code-reviewer | verifier | analyst | scenario-writer | <project role>" }),
 	ticket: Type.Optional(Type.Number({ description: "Issue number (required for implementer, code-reviewer and scenario-writer)" })),
 	branch: Type.Optional(Type.String({ description: "Branch override (code-reviewer)" })),
 	worktree: Type.Optional(Type.String({ description: "Worktree for verifier (defaults to the repo root)" })),
@@ -1134,13 +1247,28 @@ const DispatchSchema = Type.Object({
 
 type Params<S extends TSchema> = import("typebox").Static<S>;
 
+/** pi's available models, reduced to what model selection reads. Any failure (no registry
+ * on the context, a throwing read) is an empty list: selection then falls back to text mode. */
+function registryModels(toolCtx: unknown): RegistryModel[] {
+	try {
+		const reg = (toolCtx as { modelRegistry?: { getAvailable?: () => unknown } } | undefined)?.modelRegistry;
+		const all = reg?.getAvailable?.();
+		if (!Array.isArray(all)) return [];
+		return all
+			.filter((m): m is { provider: string; id: string; input?: unknown } => typeof m === "object" && m !== null && typeof (m as { provider?: unknown }).provider === "string" && typeof (m as { id?: unknown }).id === "string")
+			.map((m) => ({ provider: m.provider, id: m.id, input: Array.isArray(m.input) ? m.input.filter((x): x is string => typeof x === "string") : [] }));
+	} catch {
+		return [];
+	}
+}
+
 export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, any, any>> {
 	const dispatch = defineTool({
 		name: TOOL_NAMES.dispatch,
 		label: "Dispatch dev-loop role agent",
 		promptGuidelines: instructions ? [instructions] : undefined,
 		description:
-			"Dispatch one role agent (implementer / code-reviewer / verifier / analyst / scenario-writer) as an isolated headless child. Implementer runs in its own git worktree; analyst and scenario-writer run at the repo root (no worktree, no capacity slot). For implementer and scenario-writer pass the ticket; everything else (branch, worktree, ports, notes path, brief) is computed deterministically. FIRE-AND-POLL: spawns the child and returns a RECEIPT immediately (child key, branch, worktree, notes path, report file path, expected duration) — the child keeps running in the background and the session stays free; the report is collected at the next devloop_status (presented exactly once; the watchdog wakes the session when a report lands). At most N implementers run concurrently (N = heavy.slots); a further dispatch is refused with the in-flight list.",
+			"Dispatch one role agent (implementer / code-reviewer / verifier / analyst / scenario-writer, or a project role from the base branch's .pi/agents) as an isolated headless child. A project role takes a ticket and/or a free-form task and runs at the repo root (or in the ticket's worktree when its file says cwd: worktree). Implementer runs in its own git worktree; analyst and scenario-writer run at the repo root (no worktree, no capacity slot). For implementer and scenario-writer pass the ticket; everything else (branch, worktree, ports, notes path, brief) is computed deterministically. FIRE-AND-POLL: spawns the child and returns a RECEIPT immediately (child key, branch, worktree, notes path, report file path, expected duration) — the child keeps running in the background and the session stays free; the report is collected at the next devloop_status (presented exactly once; the watchdog wakes the session when a report lands). At most N implementers run concurrently (N = heavy.slots); a further dispatch is refused with the in-flight list.",
 		parameters: DispatchSchema,
 		execute: (_id, params: Params<typeof DispatchSchema>, signal, onUpdate, toolCtx) => {
 			// The child outlives the tool call (fire-and-poll, #133): once the receipt resolves,
@@ -1156,7 +1284,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					}
 				}
 				: undefined;
-			return runBounded(TOOL_NAMES.dispatch, toolCtx, (c) => dispatchImpl(c, params, signal, guarded, parentModelArg(toolCtx.model))).finally(() => {
+			return runBounded(TOOL_NAMES.dispatch, toolCtx, (c) => dispatchImpl(c, params, signal, guarded, { parentModel: parentModelArg(toolCtx.model), registry: registryModels(toolCtx) })).finally(() => {
 				live = false;
 			});
 		},
@@ -1243,7 +1371,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				const kidsEntries = scope === "focused" ? allKids.filter(([, e]) => isFocusedEntry(e, now)) : allKids;
 				const hidden = allKids.length - kidsEntries.length;
 				const kids = kidsEntries
-					.map(([k, e]) => `| #${k} | ${e.role} | ${e.branch ?? "-"} | ${e.status} | ${new Date(e.startedAt).toISOString().slice(0, 16).replace("T", " ")} |`)
+					.map(([k, e]) => `| #${k} | ${e.role} | ${e.branch ?? "-"} | ${e.status}${e.textMode ? ` (${TEXT_MODE_MARK})` : ""} | ${new Date(e.startedAt).toISOString().slice(0, 16).replace("T", " ")} |`)
 					.join("\n");
 				const issues = listOpenIssues(ctx.repoSlug)
 					.map((i) => {
