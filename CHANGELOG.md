@@ -82,3 +82,25 @@ with `devloop_dispatch {stage: "<name>", ticket: <n>}`.
 
 New seams for `prepare`: `MULTIPI_STAGE_NAME`, `MULTIPI_STAGE_TICKET`, `MULTIPI_STAGE_BASE`,
 `MULTIPI_STAGE_OUT`, `MULTIPI_STAGE_TRUSTED`. With no `stages` key nothing changes.
+
+### The plan loop: every planned ticket is reviewed before it is raised (spec 2026-12-09, M3)
+
+The analyst's plan is now checked before any ticket exists. The tool lints the plan (format,
+dependencies, coverage of every spec heading), then a new bundled role, `plan-reviewer`,
+scores each planned ticket alone and then the plan as a whole. A failure sends the analyst
+back with the findings, up to `plan.max_rounds` (default 3). While a plan is not approved,
+the tool refuses to start an implementer (`plan-pending`). `devloop_status` shows a `## Plan`
+section with the next step. The loop restarts from any point: an unchanged plan continues,
+a changed or deleted plan starts fresh.
+
+New config block `plan`: `review` (default `true`), `max_rounds` (default `3`),
+`design_direction` (a repo path; when set, the analyst decides the look and feel, plans a
+"Design foundation" ticket first, and all design values live in one token file so the design
+can be changed later).
+
+**If your project runs this loop, after updating the extension:**
+
+1. Run `scripts/install.sh <repo>` so the new role file `plan-reviewer.md` and the updated
+   `analyst.md` are installed. `scripts/doctor.sh` reports a missing `plan-reviewer`.
+2. To keep the old behaviour (no review of the plan), set `"plan": {"review": false}`.
+3. For a product with a user interface, set `"plan": {"design_direction": "docs/design-direction.md"}`.

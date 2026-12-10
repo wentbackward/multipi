@@ -28,6 +28,7 @@ const PINNED_ROLES: Readonly<Record<string, { contract: RoleContract; cwd: RoleC
 	analyst: { contract: "status", cwd: "root" },
 	"scenario-writer": { contract: "status", cwd: "root" },
 	"scenario-judge": { contract: "status", cwd: "root" },
+	"plan-reviewer": { contract: "score", cwd: "root" },
 };
 
 /** True for the roles the loop ships with a dedicated dispatch path (or, for the judge, none). */

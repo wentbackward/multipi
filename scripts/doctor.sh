@@ -323,7 +323,7 @@ if [ -n "$DL_ROOT" ] && [ -f "$DL_CONFIG" ] && command -v node >/dev/null 2>&1; 
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-const { loadConfig } = await import(process.env.ROLES_SRC + "/config.ts");
+const { loadConfig, allStages } = await import(process.env.ROLES_SRC + "/config.ts");
 const { discoverRoles, isPinnedRole } = await import(process.env.ROLES_SRC + "/roles.ts");
 const cfg = loadConfig(process.cwd());
 if (cfg) {
@@ -351,7 +351,9 @@ if (cfg) {
     rawStages = Array.isArray(raw) ? raw.length : 0;
   } catch { /* unreadable: the config check above already said so */ }
   if (rawStages > cfg.stages.length) console.log("problem\t" + (rawStages - cfg.stages.length) + " stages entry(ies) are invalid and were dropped (name not [a-z0-9-]+ or repeated, no role, or at not ticket/plan/review)");
-  for (const st of cfg.stages) {
+  // The plan loop (spec 2026-12-09 §4): its two built-in stages ride the same checks below.
+  console.log("ok\tplan loop: review " + (cfg.plan.review ? "on" : "off (lint only)") + ", max_rounds " + cfg.plan.maxRounds + ", design direction " + (cfg.plan.designDirection || "not set"));
+  for (const st of allStages(cfg)) {
     const role = roles.find((r) => r.name === st.role);
     const label = "stage " + st.name + " (" + st.at + ", role " + st.role + (st.required ? ", required" : ", not required") + ")";
     if (!role) { console.log("problem\t" + label + ": the role does not exist (known: " + names.join(", ") + ")"); continue; }

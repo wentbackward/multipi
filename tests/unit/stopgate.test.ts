@@ -640,6 +640,24 @@ test("stage work: a stage that asked for changes sends the implementer back, not
 	assert.ok(!/devloop_dispatch \{stage/.test(d.message));
 });
 
+test("plan work: a drafted plan drives its next step and withholds the startable clause", () => {
+	const issue = { number: 5, blocked: false, deps: [] };
+	const open = { ...base, issues: [issue], running: 0, cap: 3 };
+	assert.match(JSON.stringify(evaluateStopGate(open)), /startable/, "the fixture has a startable ticket");
+	const d = evaluateStopGate({ ...open, planWork: { next: 'devloop_dispatch {stage: "ticket-review"}', fp: "1:a" } });
+	assert.equal(d.action, "block");
+	assert.equal(d.bumpCounter, false);
+	assert.match(d.message, /A ticket plan is drafted and not approved/);
+	assert.match(d.message, /devloop_dispatch \{stage: "ticket-review"\}/);
+	assert.ok(!/startable/.test(d.message), "no implementer is offered while the plan is drafted");
+	// nothing owed right now (a plan child runs, or the budget is spent): no drive, still no startable clause
+	const idle = evaluateStopGate({ ...open, planWork: { fp: "1:a" } });
+	assert.equal(idle.action, "pass", JSON.stringify(idle));
+	const cls = classifyDrive([], [], []);
+	assert.notEqual(driveFingerprint({ ...base, planWork: { fp: "1:a" } }, cls), driveFingerprint(base, cls));
+	assert.notEqual(driveFingerprint({ ...base, planWork: { fp: "1:a" } }, cls), driveFingerprint({ ...base, planWork: { fp: "2:b" } }, cls));
+});
+
 test("stage work: absent or empty, the gate and its fingerprint are unchanged", () => {
 	assert.equal(evaluateStopGate({ ...base, stageWork: [] }).action, "pass");
 	const cls = classifyDrive([], [], []);
