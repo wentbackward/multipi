@@ -29,7 +29,7 @@ export interface LiveChild {
 	branch?: string;
 	worktree: string;
 	startedAt: number;
-	status: "running" | "done" | "crashed" | "interrupted" | "blocked";
+	status: "running" | "done" | "crashed" | "no-status" | "interrupted" | "blocked";
 	endedAt?: number;
 	turns: number;
 	usage: ChildUsage;

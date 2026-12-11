@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, renameSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
@@ -202,26 +202,6 @@ export function noteFilePath(ctx: ToolContext, branch: string): string {
 	return path.join(ctx.paths.notesDir, `pr-${branch.replaceAll("/", "_")}.md`);
 }
 
-/**
- * Move an old plan file out of the notes folder (spec 2026-12-10-state-dir-variables §5):
- * `<state>/archive/<UTC time>/notes/<file name>`. Returns the archived path. Throws when the
- * file cannot be moved (the caller then refuses the dispatch).
- */
-export function archivePlanFile(stateDir: string, planPath: string, now: Date = new Date()): string {
-	const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-	const dir = path.join(stateDir, "archive", stamp, "notes");
-	mkdirSync(dir, { recursive: true });
-	const dest = path.join(dir, path.basename(planPath));
-	try {
-		renameSync(planPath, dest);
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
-		copyFileSync(planPath, dest); // the notes folder is on another filesystem
-		unlinkSync(planPath);
-	}
-	return dest;
-}
-
 /** Abort controllers for children this session spawned (session-lifetime registry). */
 const controllers = new Map<string, AbortController>();
 
@@ -259,7 +239,7 @@ function writeReportFile(ctx: ToolContext, key: string, res: ChildResult): void 
 /** Fire-and-poll receipt (ticket #133): the dispatch contract the orchestrator acts on.
  * The child key, ticket, role, branch, worktree, notes/plan path, the report file path and
  * a duration hint — the session is free again, the child keeps running. */
-function dispatchReceipt(ctx: ToolContext, role: string, key: string, ticket: number | undefined, entry: DispatchEntry, extra: { notes?: string; plan?: string; archivedPlan?: string }): AgentToolResult<DispatchDetails | undefined> {
+function dispatchReceipt(ctx: ToolContext, role: string, key: string, ticket: number | undefined, entry: DispatchEntry, extra: { notes?: string; plan?: string }): AgentToolResult<DispatchDetails | undefined> {
 	const id = ticket !== undefined ? ` #${ticket}` : "";
 	const branchPart = entry.branch ? ` (${entry.branch})` : "";
 	const minutes = EXPECTED_MINUTES[role] ?? 15;
@@ -272,7 +252,6 @@ function dispatchReceipt(ctx: ToolContext, role: string, key: string, ticket: nu
 	if (entry.textMode) lines.push(`  mode: ${TEXT_MODE_MARK} (the role wants images; it judges from text only)`);
 	if (extra.notes) lines.push(`  notes: ${extra.notes}`);
 	if (extra.plan) lines.push(`  plan file: ${extra.plan}`);
-	if (extra.archivedPlan) lines.push(`  old plan file: moved to ${extra.archivedPlan} (a new plan starts from nothing)`);
 	lines.push(`  report: ${reportFilePath(ctx, key)} (written when the child finishes)`);
 	lines.push(`  expected: ~${minutes} min — the child runs in the BACKGROUND; this session stays free. Poll devloop_status to collect the report (at most once per turn); the watchdog wakes the session when a report lands.`);
 	const details: DispatchDetails = {
@@ -324,16 +303,55 @@ async function completeChild(ctx: ToolContext, key: string, entry: DispatchEntry
 	}
 }
 
+/**
+ * The work decides, not the words: a child that ended normally with no valid marker
+ * (`no-status`) is `done` when its work proves the run. The entry is re-marked and the
+ * report says why. Returns true when the entry is (now) done by the evidence.
+ */
+function provedDone(ctx: ToolContext, key: string, entry: DispatchEntry, evidence: string): boolean {
+	let proved = false;
+	updateState(ctx.stateDir, (s) => {
+		const e = s[key];
+		if (!e || e.startedAt !== entry.startedAt || e.status !== "no-status") return;
+		e.status = "done";
+		e.report = `${(e.report ?? "").replace(/\n+$/, "")}\n\nNOTE (decided by the tool): the report has no valid STATUS line. The work proves the run: ${evidence}. Taken as DONE.`;
+		proved = true;
+	});
+	if (proved) entry.status = "done";
+	return proved;
+}
+
+/** The evidence of a finished implementer run: everything is pushed (the worktree HEAD is
+ * the remote branch head, ahead of the base) and the notes file was written in this run. */
+function implementerEvidence(ctx: ToolContext, entry: DispatchEntry, branch: string): string | null {
+	try {
+		const rev = (args: string[], cwd: string): string => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+		const remote = rev(["rev-parse", "--verify", "-q", `refs/remotes/${ctx.cfg.remote}/${branch}`], ctx.cfg.root);
+		if (!remote || rev(["rev-parse", "HEAD"], entry.worktree) !== remote) return null;
+		if (Number(rev(["rev-list", "--count", `refs/remotes/${ctx.cfg.remote}/${ctx.cfg.baseBranch}..${remote}`], ctx.cfg.root)) < 1) return null;
+		const notes = noteFilePath(ctx, branch);
+		if (statSync(notes).mtimeMs < entry.startedAt) return null;
+		return `the branch ${branch} is pushed at ${remote.slice(0, 7)} (the worktree has the same head) and the notes file ${notes} was written in this run`;
+	} catch {
+		return null;
+	}
+}
+
 /** Implementer completion: refresh the remote view, then the outcome-driven side effects
- * (PR + dl/in-review on DONE; dl/blocked on BLOCKED) — the terminal-line classifier decides,
- * not the transport's stop reason (the pre-#133 rule, now running post-receipt). */
+ * (PR + dl/in-review on DONE; dl/blocked on BLOCKED). The report's STATUS line is a claim;
+ * with no claim, the pushed branch and the notes file decide (`implementerEvidence`). */
 async function implementerCompletion(ctx: ToolContext, key: string, entry: DispatchEntry, res: ChildResult, warns: string[]): Promise<void> {
 	const ticket = Number(key);
 	git(["fetch", "-q", ctx.cfg.remote], ctx.cfg.root); // child pushed; refresh the main repo's view
-	const verdict = classifyReport(entry.role, res.finalText, entry.contract);
-	if (verdict === "done" && !res.aborted) {
+	const branch = entry.branch ?? `feat/${ticket}`;
+	let verdict: string = res.aborted ? "interrupted" : classifyReport(entry.role, res.finalText, entry.contract);
+	if (verdict === "no-status") {
+		const evidence = implementerEvidence(ctx, entry, branch);
+		if (evidence && provedDone(ctx, key, entry, evidence)) verdict = "done";
+	}
+	if (verdict === "done") {
 		try {
-			execFileSync("bash", [path.join(ctx.scriptsDir, "open-pr.sh"), entry.branch ?? `feat/${ticket}`], {
+			execFileSync("bash", [path.join(ctx.scriptsDir, "open-pr.sh"), branch], {
 				cwd: ctx.cfg.root,
 				env: process.env,
 				stdio: ["ignore", "pipe", "pipe"],
@@ -469,26 +487,85 @@ export async function findOpenTicket(repoSlug: string, ticket: number): Promise<
 	return issue;
 }
 
+/** A STATUS line: the WHOLE line is the marker (bold or italic marks around it are ignored). */
+const STATUS_DONE = /^STATUS:\s*DONE$/;
+const STATUS_BLOCKED = /^STATUS:\s*BLOCKED(?:\s*(?:—|–|-|:)\s*(.+))?$/;
+
 /**
- * Terminal-line classification of a role report — the one uniform rule for every role.
- * Only the report's LAST non-empty line decides, and it must match the role's contract:
- *  - implementer / scenario-writer / analyst / verifier: `STATUS: DONE` | `STATUS: BLOCKED`
- *  - code-reviewer: `VERDICT: APPROVE` | `VERDICT: CHANGES [REQUIRED]` (a finished review → done)
- *  - a project role: by its `contract` frontmatter key (`status` | `verdict` | `score`)
- * Marker mentions anywhere else in the body (quotes, documented contracts) can never decide;
- * a report lacking a terminal marker keeps the crashed semantics (ticket #22).
+ * The STATUS claim of a report: the LAST line that is a whole STATUS line — exactly
+ * `STATUS: DONE`, or `STATUS: BLOCKED — <reason>` with a real reason — outside a fenced
+ * code block and outside a quote (`>`). Text after it (a "## Questions" section, a closing
+ * sentence) does not change it. A template line (`STATUS: BLOCKED — <one-line reason>`, the
+ * reason still a `<placeholder>`), the `STATUS: DONE` line right above such a template line
+ * (the brief's two template lines, copied as a pair) and a marker inside a sentence never count.
  */
-export function classifyReport(role: string, report: string, contract: RoleContract = contractOfName(role)): "done" | "blocked" | "crashed" {
-	const last = report.split("\n").map((l) => l.trim()).reverse().find((l) => l !== "") ?? "";
+export function statusClaim(report: string): "done" | "blocked" | null {
+	let fence: string | null = null;
+	let claim: "done" | "blocked" | null = null;
+	// The claim before the last DONE line, while that DONE line is still the previous
+	// non-empty line: a template BLOCKED line right after it makes the pair a quoted template.
+	let beforeDone: { claim: "done" | "blocked" | null } | null = null;
+	for (const raw of report.split("\n")) {
+		const line = raw.trim();
+		if (line === "") continue;
+		const f = /^(```|~~~)/.exec(line);
+		if (f) {
+			if (fence === null) fence = f[1];
+			else if (fence === f[1]) fence = null;
+			beforeDone = null;
+			continue;
+		}
+		if (fence !== null || line.startsWith(">")) {
+			beforeDone = null;
+			continue;
+		}
+		const bare = line.replace(/^(?:\*\*|__|\*|_)(.*?)(?:\*\*|__|\*|_)$/, "$1").trim();
+		const m = STATUS_BLOCKED.exec(bare);
+		if (STATUS_DONE.test(bare)) {
+			beforeDone = { claim };
+			claim = "done";
+			continue;
+		}
+		if (m && /^<[^>]*>$/.test((m[1] ?? "").trim())) {
+			if (beforeDone) claim = beforeDone.claim;
+		} else if (m) claim = "blocked";
+		beforeDone = null;
+	}
+	return claim;
+}
+
+/**
+ * Classification of a role report — what the report CLAIMS, against the role's contract:
+ *  - implementer / scenario-writer / analyst / verifier: the last STATUS line (`statusClaim`)
+ *  - code-reviewer: `VERDICT: APPROVE` | `VERDICT: CHANGES [REQUIRED]` as the last non-empty
+ *    line (a finished review → done)
+ *  - a project role: by its `contract` frontmatter key (`status` | `verdict` | `score`)
+ * A report with no valid marker is `no-status`: the child ended, but it made no claim. That
+ * is NOT a crash — `settledStatus` says `crashed` only when the process died.
+ */
+export function classifyReport(role: string, report: string, contract: RoleContract = contractOfName(role)): "done" | "blocked" | "no-status" {
 	if (contract === "verdict") {
-		return /^VERDICT:\s*(APPROVE\b|CHANGES(?:\s+REQUIRED)?\b)/.test(last) ? "done" : "crashed";
+		const last = report.split("\n").map((l) => l.trim()).reverse().find((l) => l !== "") ?? "";
+		return /^VERDICT:\s*(APPROVE\b|CHANGES(?:\s+REQUIRED)?\b)/.test(last) ? "done" : "no-status";
 	}
 	// score (spec 2026-12-09 §1.3): a valid score line is a FINISHED run (done) — the tool
 	// decides APPROVE/CHANGES from the stage's rubric; an invalid line is a failed round.
-	if (contract === "score") return parseScore(report) ? "done" : "crashed";
-	if (/^STATUS:\s*BLOCKED\b/.test(last)) return "blocked";
-	if (/^STATUS:\s*DONE\b/.test(last)) return "done";
-	return "crashed";
+	if (contract === "score") return parseScore(report) ? "done" : "no-status";
+	return statusClaim(report) ?? "no-status";
+}
+
+/** Did the child PROCESS die (a non-zero exit, the watchdog kill, a transport error)? */
+const childDied = (res: { exitCode: number; stopReason?: string; errorMessage?: string }): boolean =>
+	res.exitCode !== 0 || res.stopReason === "error" || !!res.errorMessage;
+
+/**
+ * The terminal state of a child that was not interrupted: the report's claim when it makes
+ * one; else `crashed` when the process died, and `no-status` when it ended normally with no
+ * valid marker (the completion then looks at the work before anything is decided).
+ */
+export function settledStatus(role: string, res: { exitCode: number; finalText: string; stopReason?: string; errorMessage?: string }, contract?: RoleContract): "done" | "blocked" | "crashed" | "no-status" {
+	const claim = classifyReport(role, res.finalText, contract);
+	return claim === "no-status" && childDied(res) ? "crashed" : claim;
 }
 
 interface DispatchParams {
@@ -841,7 +918,7 @@ function judgeStageRun(stage: StageSpec, role: SpawnRole, res: ChildResult, stat
 		}
 		return { result: decision.result, lines };
 	}
-	if (status === "crashed") return null;
+	if (status === "crashed" || status === "no-status") return null;
 	return { result: parseReviewVerdict(res.finalText) === "APPROVE" ? "APPROVE" : "CHANGES", lines };
 }
 
@@ -1012,12 +1089,18 @@ function appendToReport(ctx: ToolContext, key: string, block: string): void {
 /**
  * The analyst finished (spec §4.2): lint the plan — the machine, no model time — and store
  * the plan record. A red lint is the result `plan-invalid`; the next step rides the report.
- * A BLOCKED or crashed analyst changes no record.
+ * A BLOCKED, interrupted or crashed analyst changes no record. An analyst that ended normally
+ * with no valid STATUS line (`no-status`) is judged by its work: a plan file that CHANGED in
+ * this run is the round's result (`before` = the file's text at dispatch, null = no file),
+ * and the lint decides the rest as for any round.
  */
-function analystCompletion(planPath: string, spec: string | undefined, focus: string | undefined, values: VarValues = {}): CompletionFn {
-	return async (ctx, key) => {
-		if (readState(ctx.stateDir)[key]?.status !== "done") return;
+function analystCompletion(planPath: string, spec: string | undefined, focus: string | undefined, values: VarValues = {}, before?: string | null): CompletionFn {
+	return async (ctx, key, entry) => {
 		const text = readText(planPath);
+		if (readState(ctx.stateDir)[key]?.status === "no-status" && before !== undefined && text !== null && text !== before) {
+			provedDone(ctx, key, entry, `the plan file ${planPath} changed in this run`);
+		}
+		if (readState(ctx.stateDir)[key]?.status !== "done") return;
 		const plan = parsePlan(text ?? "");
 		const specText = spec ? readText(path.resolve(ctx.cfg.root, spec)) : null;
 		const lint = text === null
@@ -1339,16 +1422,9 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		const resolved = varsInUse(ctx) ? resolveVars(ctx.cfg, { spec: params.spec ? specVar(params.spec) : focusSpecVar(ctx, params.focus) }) : { values: {}, warnings: [] };
 		for (const w of resolved.warnings) console.warn(`devloop: ${w}`);
 		const values = resolved.values;
-		// A NEW plan never starts on an old plan file (spec 2026-12-10-state-dir-variables §5):
-		// round 1 moves a file at the plan path into the archive; rounds 2+ keep it in place.
-		let archivedPlan: string | undefined;
-		if (!round && existsSync(planPath)) {
-			try {
-				archivedPlan = archivePlanFile(ctx.stateDir, planPath);
-			} catch (e) {
-				return { ...text(`cannot move the old plan file ${planPath} into the archive (${(e as Error).message}); a new plan must not start on it — move or delete the file, then dispatch again`), isError: true };
-			}
-		}
+		// The plan file as it is NOW: the completion compares the result with it (the work
+		// decides, not the words). A file that is already there stays in place.
+		const planBefore = readText(planPath);
 		const design = ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values) : undefined;
 		const analystEntry: DispatchEntry = {
 			pid: 0,
@@ -1364,8 +1440,8 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 			signal,
 			onUpdate,
 		});
-		attachCompletion(ctx, ac.promise, key, analystEntry, analystCompletion(planPath, params.spec, params.focus, values));
-		return dispatchReceipt(ctx, role.name, key, undefined, analystEntry, { plan: planPath, archivedPlan });
+		attachCompletion(ctx, ac.promise, key, analystEntry, analystCompletion(planPath, params.spec, params.focus, values, planBefore));
+		return dispatchReceipt(ctx, role.name, key, undefined, analystEntry, { plan: planPath });
 	}
 
 	// ---- scenario-writer: holdout scenarios for a ticket (repo root, no worktree, no capacity slot)
@@ -1663,7 +1739,7 @@ function spawnAndTrack(
 	}).then((res) => {
 		controllers.delete(key);
 		const now = Date.now();
-		const status = res.aborted ? "interrupted" : classifyReport(role.name, res.finalText, role.contract);
+		const status = res.aborted ? "interrupted" : settledStatus(role.name, res, role.contract);
 		childreg.updateChild(key, { status, endedAt: now }, { at: now, kind: "end", text: `finished (${status}, $${res.usage.cost.toFixed(2)})` });
 		return res;
 	});
@@ -1695,10 +1771,9 @@ export function finishEntry(ctx: ToolContext, key: string, entry: DispatchEntry,
 		entry.report = res.finalText || res.stderr || res.errorMessage || "";
 		entry.stopReason = res.stopReason;
 		if (res.errorMessage) entry.error = res.errorMessage;
-		// One uniform rule for every role: the last non-empty line decides, against the role's
-		// contract (STATUS for implementer/analyst/verifier/scenario-writer, VERDICT for the
-		// reviewer). Marker quotes in the body never decide; no terminal marker -> crashed (#22).
-		entry.status = res.aborted || signal?.aborted ? "interrupted" : classifyReport(entry.role, res.finalText, entry.contract);
+		// The report's claim, against the role's contract (`classifyReport`). No valid marker:
+		// `crashed` only when the process died, else `no-status` (the completion checks the work).
+		entry.status = res.aborted || signal?.aborted ? "interrupted" : settledStatus(entry.role, res, entry.contract);
 		entry.endedAt = Date.now();
 		// Keep the live pid recorded at spawn time (the entry object still carries the 0 placeholder).
 		state[key] = { ...entry, pid: state[key]?.pid ?? entry.pid };

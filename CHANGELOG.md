@@ -139,9 +139,6 @@ and start a new one. A ticket stamped for another value is refused. A variable w
 stops the session start. `{{spec}}` is not available in these keys. Still one loop for each
 repository: the state files do not move.
 
-New for every project: a new plan never starts on an old plan file. The analyst dispatch of
-round 1 moves an existing plan file to `<state>/archive/<UTC time>/notes/`.
-
 `scripts/paths.sh reports-dir` is new. A config with no placeholder in `notes_dir` and no
 `reports_dir` behaves as before.
 
@@ -156,3 +153,18 @@ round 1 moves an existing plan file to `<state>/archive/<UTC time>/notes/`.
   `;`, and shows the nearest Coverage line in a "does not list it" error.
 
 **If your project runs this loop:** to keep the old cap, set `"plan": {"max_rounds": 3}`.
+
+### The STATUS line is a claim; the work decides
+
+- The tool reads the LAST whole STATUS line of a report, not the last line. Text after it
+  (for example a `## Questions` section) no longer makes a finished run a failed one. A
+  STATUS line in a code block, a quote, a sentence or a template does not count.
+- New child state `no-status`: the child ended normally but its report has no valid marker.
+  `crashed` now means that the process died. Handle `no-status` like `crashed`: read the
+  report, then dispatch again.
+- For `no-status` the tool looks at the work. An analyst that changed the plan file is
+  `done`, and the round is recorded. An implementer that pushed its branch and wrote its
+  notes file in the run is `done`, and its PR is opened.
+- Reverted: "a new plan never starts on an old plan file". The loop no longer moves a plan
+  file into `<state>/archive/`. In a real run this rule moved a corrected plan away three
+  times in a row. If you have files in `<state>/archive/*/notes/`, they are your old plans.

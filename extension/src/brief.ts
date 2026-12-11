@@ -413,7 +413,6 @@ Keep the text of every OTHER ticket byte-for-byte: an unchanged ticket keeps its
 a changed one is reviewed again. Change a ticket only where a finding or a lint error needs it.
 `
 		: `
-The plan file does not exist yet. Do not read other plan files in the notes folder; plan from ${i.spec ? "the spec" : "the assignment"} only.
 `;
 	return `Work at ${i.repoRoot}.
 

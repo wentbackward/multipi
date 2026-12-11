@@ -4,7 +4,7 @@ import path from "node:path";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, existsSync, readFileSync, renameSync, chmodSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { makeTools, evaluateSettle, buildContext, cancelImpl, classifyReport, finishEntry, findOpenTicket, testSeams } from "../../extension/src/tools.ts";
+import { makeTools, evaluateSettle, buildContext, cancelImpl, classifyReport, statusClaim, settledStatus, finishEntry, findOpenTicket, testSeams } from "../../extension/src/tools.ts";
 import { readState, writeState, type DispatchEntry } from "../../extension/src/state.ts";
 import { readStageRecords } from "../../extension/src/stages.ts";
 import { readPlanRecord } from "../../extension/src/plan.ts";
@@ -827,17 +827,40 @@ test("classifyReport: code-reviewer anchors on the terminal VERDICT; a STATUS: D
 	assert.equal(classifyReport("code-reviewer", "Changes needed.\n\nVERDICT: CHANGES REQUIRED"), "done", "CHANGES REQUIRED is a finished review");
 });
 
-test("classifyReport: no terminal marker stays crashed, even when a marker sits mid-body", async () => {
-	assert.equal(classifyReport("implementer", "mid-body STATUS: DONE quote\n## Left open\nmore prose"), "crashed", "STATUS mid-body");
-	assert.equal(classifyReport("code-reviewer", "saw a VERDICT: APPROVE earlier\nstill investigating"), "crashed", "VERDICT mid-body");
-	assert.equal(classifyReport("code-reviewer", "reviewed.\n\nSTATUS: DONE"), "crashed", "reviewer's terminal line is the wrong contract");
+test("classifyReport: no valid marker is no-status (not a crash), even when a marker sits inside a sentence", async () => {
+	assert.equal(classifyReport("implementer", "mid-body STATUS: DONE quote\n## Left open\nmore prose"), "no-status", "STATUS inside a sentence");
+	assert.equal(classifyReport("code-reviewer", "saw a VERDICT: APPROVE earlier\nstill investigating"), "no-status", "VERDICT mid-body");
+	assert.equal(classifyReport("code-reviewer", "reviewed.\n\nSTATUS: DONE"), "no-status", "reviewer's terminal line is the wrong contract");
 });
 
 test("classifyReport: trailing blank lines (and blank/empty reports) do not break anchoring", async () => {
 	assert.equal(classifyReport("analyst", "body\n\nSTATUS: DONE\n\n  \n"), "done", "trailing blanks after DONE");
 	assert.equal(classifyReport("verifier", "body\n\nSTATUS: BLOCKED — why\n\n"), "blocked", "trailing blanks after BLOCKED");
-	assert.equal(classifyReport("implementer", ""), "crashed", "empty report");
-	assert.equal(classifyReport("implementer", "\n\n  \n"), "crashed", "blank report");
+	assert.equal(classifyReport("implementer", ""), "no-status", "empty report");
+	assert.equal(classifyReport("implementer", "\n\n  \n"), "no-status", "blank report");
+});
+
+test("statusClaim: the LAST whole STATUS line decides, wherever it is; code blocks, quotes and templates never count", async () => {
+	assert.equal(statusClaim("Fixed.\n\nSTATUS: DONE\n\n## Questions\nnone\n"), "done", "text after the STATUS line");
+	assert.equal(statusClaim("**STATUS: DONE**\n\nThe plan is at notes/x.md."), "done", "bold marks");
+	assert.equal(statusClaim("STATUS: BLOCKED — no key\nlater:\nSTATUS: DONE\n"), "done", "the last one decides");
+	assert.equal(statusClaim("STATUS: DONE\nBut then:\nSTATUS: BLOCKED - the push was refused\n"), "blocked", "the last one decides (blocked)");
+	assert.equal(statusClaim("```\nSTATUS: DONE\n```\nstill working"), null, "inside a code block");
+	assert.equal(statusClaim("> STATUS: DONE\nstill working"), null, "inside a quote");
+	assert.equal(statusClaim("The brief wants STATUS: DONE at the end."), null, "inside a sentence");
+	assert.equal(statusClaim("STATUS: DONE (mostly)"), null, "not the whole line");
+	assert.equal(statusClaim("End with one of:\nSTATUS: DONE\nSTATUS: BLOCKED — <one-line reason>\n"), null, "the template pair of the brief");
+	assert.equal(statusClaim("STATUS: BLOCKED — <reason>"), null, "a placeholder is not a reason");
+	assert.equal(statusClaim("STATUS: BLOCKED — no key\n\nTemplate:\nSTATUS: DONE\nSTATUS: BLOCKED — <reason>\n"), "blocked", "a template pair after a real claim changes nothing");
+});
+
+test("settledStatus: crashed only when the process died; a normal end with no marker is no-status", async () => {
+	const res = (finalText: string, extra: object = {}) => ({ exitCode: 0, finalText, stopReason: "stop", ...extra });
+	assert.equal(settledStatus("analyst", res("I rewrote the plan.")), "no-status");
+	assert.equal(settledStatus("analyst", res("I rewrote the plan.", { exitCode: 1 })), "crashed", "a non-zero exit");
+	assert.equal(settledStatus("analyst", res("", { exitCode: 124, errorMessage: "WATCHDOG: silent" })), "crashed", "the watchdog kill");
+	assert.equal(settledStatus("analyst", res("partial", { stopReason: "error" })), "crashed", "a transport error");
+	assert.equal(settledStatus("analyst", res("ok\nSTATUS: DONE", { exitCode: 1 })), "done", "a claim stands");
 });
 
 function readCounterFile(fx: ReturnType<typeof makeFixture>): string {
@@ -1827,7 +1850,7 @@ test("a score role: a valid score line is a finished run; any other last line is
 		fakeReport(fx, "Looked at it.\n\nSTATUS: DONE\n");
 		writeState(ctxWithAgents(fx).stateDir, {});
 		const bad = await runProjectRole(fx, "plan-critic");
-		assert.equal(bad.entry.status, "crashed", "a STATUS line does not satisfy the score contract");
+		assert.equal(bad.entry.status, "no-status", "a STATUS line does not satisfy the score contract");
 	} finally {
 		delete process.env.FAKE_PI_REPORT;
 		fx.cleanup();
@@ -2333,10 +2356,10 @@ function planFixture(extra: Record<string, unknown> = {}) {
 }
 
 /** Run the analyst to its end; the plan file stands in for what the analyst wrote. */
-async function runAnalyst(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<typeof ctxWithAgents>, plan: string | null): Promise<string> {
+async function runAnalyst(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<typeof ctxWithAgents>, plan: string | null, reportText = "Planned.\n\nSTATUS: DONE\n"): Promise<string> {
 	const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
 	mkdirSync(path.dirname(planPath), { recursive: true });
-	fakeReport(fx, "Planned.\n\nSTATUS: DONE\n");
+	fakeReport(fx, reportText);
 	process.env.FAKE_PI_SLEEP = "0.4";
 	try {
 		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
@@ -2854,43 +2877,105 @@ test("session folders fail closed: an unset variable, an unknown variable and {{
 	} finally { fx.cleanup(); }
 });
 
-test("a new plan never starts on an old plan file: round 1 moves it into the archive and the brief says so; round 2 keeps the plan file in place", async () => {
+// ---- the STATUS line is a claim; the work decides (2026-12-11) -----------------
+
+test("plan loop: a fix-round analyst whose STATUS line is not the last line is done, and the round is recorded", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		const bad = planWith(planTicket("Store notes"), "- Storage → Store notes");
+		await runAnalyst(fx, ctx, bad);
+		const fixed = planWith(`${planTicket("Store notes")}\n${planTicket("List notes")}`, "- Storage → Store notes\n- Listing → List notes");
+		const report = await runAnalyst(fx, ctx, fixed, "Fixed the coverage.\n\nSTATUS: DONE\n\n## Questions\nnone\n");
+		assert.equal(readState(ctx.stateDir)["analyst-prd-md"].status, "done");
+		assert.match(report, /Round 2\/15 · 2 ticket\(s\) · lint GREEN/);
+		assert.equal(readPlanRecord(ctx.stateDir)!.round, 2);
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: an analyst with NO status line that changed the plan file is done by the work; the record and the plan file stay", async () => {
 	const fx = planFixture();
 	try {
 		const ctx = ctxWithAgents(fx);
 		const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
-		mkdirSync(ctx.paths.notesDir, { recursive: true });
-		writeFileSync(planPath, "# The plan of an earlier model\n");
-		const echo = path.join(fx.dir, "brief.txt");
+		const bad = planWith(planTicket("Store notes"), "- Storage → Store notes");
+		await runAnalyst(fx, ctx, bad);
+		const fixed = planWith(`${planTicket("Store notes")}\n${planTicket("List notes")}`, "- Storage → Store notes\n- Listing → List notes");
+		const report = await runAnalyst(fx, ctx, fixed, "I corrected the plan and wrote it to the same path.\n");
+		assert.equal(readState(ctx.stateDir)["analyst-prd-md"].status, "done", "the changed plan file proves the round");
+		assert.match(report, /NOTE \(decided by the tool\): the report has no valid STATUS line\. The work proves the run: the plan file .* changed in this run\. Taken as DONE\./);
+		assert.match(report, /Round 2\/15 · 2 ticket\(s\) · lint GREEN/);
+		assert.equal(readPlanRecord(ctx.stateDir)!.round, 2, "the record is kept and counts the round");
+		assert.equal(readFileSync(planPath, "utf8"), fixed);
+		assert.ok(!existsSync(path.join(ctx.stateDir, "archive")), "nothing is moved into an archive");
+		// a changed plan with a red lint is a round too: the next brief carries the errors
+		const worse = planWith(planTicket("Store notes").replace("Size: S\n", ""), "- Storage → Store notes\n- Listing → Store notes");
+		const red = await runAnalyst(fx, ctx, worse, "Rewrote it.\n");
+		assert.match(red, /Round 3\/15 .* lint RED/);
+		assert.equal(readPlanRecord(ctx.stateDir)!.round, 3);
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: an analyst with NO status line and an UNCHANGED plan file is no-status (not crashed); the record is kept and the next dispatch is the same round", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		const bad = planWith(planTicket("Store notes"), "- Storage → Store notes");
+		await runAnalyst(fx, ctx, bad);
+		await runAnalyst(fx, ctx, null, "I looked at the plan.\n");
+		assert.equal(readState(ctx.stateDir)["analyst-prd-md"].status, "no-status");
+		assert.equal(readPlanRecord(ctx.stateDir)!.round, 1, "no round is recorded");
+		assert.equal(readFileSync(planPath, "utf8"), bad, "the plan file is in place");
+		const echo = path.join(fx.dir, "brief-again.txt");
+		process.env.FAKE_PI_ECHO_TASK = echo;
 		try {
-			// round 1
-			process.env.FAKE_PI_ECHO_TASK = echo;
-			let res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
-			assert.equal(res.isError ?? false, false, textOf(res));
-			const m = /old plan file: moved to (\S+)/.exec(textOf(res));
-			assert.ok(m, `the receipt names the archived path:\n${textOf(res)}`);
-			assert.match(m[1], new RegExp(`^${ctx.stateDir}/archive/\\d{8}T\\d{6}Z/notes/tickets-prd-md\\.md$`));
-			assert.equal(readFileSync(m[1], "utf8"), "# The plan of an earlier model\n");
-			assert.ok(!existsSync(planPath), "the analyst starts without the old plan file");
-			await waitTerminal(ctx, "analyst-prd-md");
-			assert.match(readFileSync(echo, "utf8"), /The plan file does not exist yet\. Do not read other plan files in the notes folder; plan from the spec only\./);
-			delete process.env.FAKE_PI_ECHO_TASK;
-			// the analyst writes a plan that fails the lint (no coverage): the plan stays drafted
-			await runAnalyst(fx, ctx, `# Plan\n\n${planTicket("Store notes")}\n## Out of scope\n- sync\n`);
-			assert.equal(readPlanRecord(ctx.stateDir)!.state, "drafted");
-			// round 2
-			process.env.FAKE_PI_ECHO_TASK = echo;
-			res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
-			assert.equal(res.isError ?? false, false, textOf(res));
-			assert.ok(!/old plan file/.test(textOf(res)), "round 2 archives nothing");
-			assert.ok(existsSync(planPath), "round 2 keeps the plan file in place");
-			await waitTerminal(ctx, "analyst-prd-md");
-			assert.match(readFileSync(echo, "utf8"), /Plan round 2\/15/);
-			assert.ok(!/The plan file does not exist yet/.test(readFileSync(echo, "utf8")));
+			await runAnalyst(fx, ctx, null);
+			assert.match(readFileSync(echo, "utf8"), /Plan round 2\/15/, "the loop continues from the record");
 		} finally {
 			delete process.env.FAKE_PI_ECHO_TASK;
 		}
 	} finally { fx.cleanup(); }
+});
+
+test("a first plan round leaves a plan file that is already there in place (no archive)", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(path.dirname(planPath), { recursive: true });
+		writeFileSync(planPath, "an earlier plan\n");
+		fakeReport(fx, "Planned.\n\nSTATUS: DONE\n");
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		assert.ok(!/old plan file/.test(textOf(res)));
+		assert.equal(readFileSync(planPath, "utf8"), "an earlier plan\n");
+		await waitTerminal(ctx, "analyst-prd-md");
+		assert.ok(!existsSync(path.join(ctx.stateDir, "archive")));
+		delete process.env.FAKE_PI_REPORT;
+	} finally { fx.cleanup(); }
+});
+
+test("implementer with NO status line: a pushed branch and a notes file written in the run prove DONE (PR + dl/in-review)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Add a feature X");
+		fakeReport(fx, "Everything is pushed and the notes file is written.\n");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		const e = await waitTerminal(ctx, String(n));
+		await waitReport(ctx, String(n));
+		const after = readState(ctx.stateDir)[String(n)];
+		assert.equal(after.status, "done", `${e.status}: ${after.report}`);
+		assert.match(after.report ?? "", /NOTE \(decided by the tool\): the report has no valid STATUS line\. The work proves the run: the branch feat\/\d+-add-a-feature is pushed at [0-9a-f]{7}/);
+		assert.ok(existsSync(path.join(fx.dir, "gh", `feat_${n}-add-a-feature.title`)), "the PR is open");
+		assert.ok(readFileSync(path.join(fx.dir, "gh", "labels", String(n)), "utf8").includes("dl/in-review"));
+	} finally {
+		delete process.env.FAKE_PI_REPORT;
+		fx.cleanup();
+	}
 });
 
 // ---- the no-progress stop and the wide backstop (ticket #181) -----------------

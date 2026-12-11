@@ -20,12 +20,13 @@ and act on them.
    died unannounced), and children that finished since your last status are listed under
    "Late reports" — their report tail, presented EXACTLY ONCE (collected from the ledger on this
    call). Act on them in the same turn: `done` → dispatch the reviewer; `crashed`/`interrupted`
-   with a live worktree → re-dispatch. Then `git worktree list`
+   with a live worktree → re-dispatch; `no-status` (the child ended normally, but its report has
+   no valid STATUS line and its work did not prove the run) → read the report, then re-dispatch. Then `git worktree list`
    and `git fetch` for anything the state file misses.
 3. **Handoff:** if `HANDOFF.md` exists in the loop notes dir, read it — the loop was paused by the
    operator. Re-dispatch the listed interrupted children (same ticket -> same worktree; their
    committed and uncommitted work is intact) and continue the pipeline from the labels.
-4. Recover: a child marked `crashed`/`interrupted` with a live worktree is a RE-DISPATCH (it resumes
+4. Recover: a child marked `crashed`/`interrupted`/`no-status` with a live worktree is a RE-DISPATCH (it resumes
    from git state). A ticket labelled `dl/in-review` with a green branch is ready for the reviewer.
    A gated-but-unmerged train may be mergeable now.
 5. If `.devloop.json` is missing or `scripts/doctor.sh` reports MISSING items, run the `devloop-setup`

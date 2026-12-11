@@ -81,7 +81,7 @@
 #     it never fails the check and never changes the rc table. Log tokens: BLOCKED /
 #     BLOCKED-SKIP / BLOCKED-NO-TARGET / BLOCKED-NO-AGE / BL-PROBE / BL-THROTTLED.
 #   • Report-landing wake (ticket #133, fire-and-poll dispatch): a child entry that turned
-#     terminal (done/crashed/interrupted) in <state>/dispatch.json whose generation is NOT in
+#     terminal (done/crashed/no-status/interrupted) in <state>/dispatch.json whose generation is NOT in
 #     the ack ledger (<state>/reconcile-seen.json) → one wake intent PER uncollected report:
 #     REPORT LANDED (multipi-watch): #<key> <role> -> <status> — run devloop_status to collect it (act in this turn).
 #     (non-numeric keys — review-/analyst-/verifier- — name plainly, the late-report surface's rule).

@@ -355,11 +355,9 @@ root of the state folder: ONE loop runs in a repository at a time.
   and `dl_notes_dir` / `dl_reports_dir` — the live session's record, else (a placeholder in
   the key) the pure-node entry `node <extension src>/vars-cli.ts paths [notes|reports]`, else
   the plain path. They print the same paths as the extension, with a session and without.
-- **A new plan never starts on an old plan file** (every project, with or without
-  variables). Round 1 of a plan: a file at the plan path is moved to
-  `<state>/archive/<UTC time>/notes/<file name>` before the analyst runs, the receipt names
-  the archived path, and the brief says "The plan file does not exist yet. Do not read other
-  plan files in the notes folder; plan from the spec only." Rounds 2+ keep the file in place.
+- **The loop never moves or deletes a plan file.** A file at the plan path stays in place
+  at every round, so a failed or unclear round can be recovered. An old plan from another
+  product cannot leak in: each product has its own `notes_dir` folder.
 - `devloop_status` shows `Session folders (…): notes <path> · reports <path> · <values>`;
   the doctor shows the resolved folders and fails on an unknown placeholder, a `{{spec}}`
   and a variable with no value in either key.
@@ -415,8 +413,31 @@ implementer / scenario-writer / analyst / verifier end `STATUS: DONE` or
 `{"scores":{"<item>":<0..1>,…},"findings":[{"where","problem","fix"},…]}` — a valid line is a
 finished run, and the TOOL decides APPROVE / CHANGES from a rubric and a threshold
 (`score.ts`: every rubric item at or above the threshold, default 0.7; a missing item counts
-as 0; an invalid line is a failed run). No terminal marker → `crashed` (a crashed child opens no PR).
-Preceded by the role's report body and a `## Questions` section (may say "none").
+as 0; an invalid line is a failed run).
+
+**The STATUS line is a claim; the work decides.** The tool takes the LAST line of the report
+that is a whole STATUS line: exactly `STATUS: DONE`, or `STATUS: BLOCKED — <reason>` with a
+real reason (`-`, `–` or `:` also separate; bold or italic marks around the line are
+ignored). The line can be anywhere: text after it (a `## Questions` section) changes nothing.
+A line inside a fenced code block or a quote (`>`), a marker inside a sentence, a template
+line whose reason is still a `<placeholder>`, and the `STATUS: DONE` line right above such a
+template line never count. A `verdict` role is read from the last non-empty line, as before.
+
+A child that ends with no valid marker has one of two states. `crashed` means the PROCESS
+died: a non-zero exit, the watchdog kill, a transport error, or a dead pid found by the
+reconcile pass. `no-status` means the child ended normally but made no claim. For
+`no-status` the tool looks at the work before it decides:
+
+- **analyst**: the plan file changed in this run → the run is `done`; the plan is linted and
+  the round is recorded as for any round (a red lint is `plan-invalid`, and the next brief
+  carries the errors). The plan file did not change → `no-status`; the plan record is kept.
+- **implementer**: the branch is pushed (the worktree HEAD is the remote branch head, ahead
+  of the base) and the notes file was written in this run → `done` (PR + `dl/in-review`).
+  Else `no-status`, and no PR is opened.
+- every other role: `no-status`.
+
+A run that the work proved carries `NOTE (decided by the tool): …` in its report. The
+orchestrator handles `no-status` like `crashed`: it reads the report, then re-dispatches.
 
 **scenario-judge** (spawned by the stage script, never dispatched) is different: it ends with
 a single JSON verdict line on the last line — `{"id","satisfied","required","evidence","missing"}`
@@ -492,7 +513,7 @@ label). The role's contract must be `verdict` or `score` (a `score` role needs t
    `VERDICT: CHANGES REQUIRED` — a `verdict` role's own line, or `decideScore` over the rubric
    (text mode skips the `needs_image` items); an invalid score line is a failed round. The
    record goes to `<state>/stages.json` (`<name>-<ticket>` → result, round, judged sha,
-   fingerprint, report path). An interrupted or crashed child changes no record.
+   fingerprint, report path). An interrupted, crashed or `no-status` child changes no record.
 
 A required stage is SATISFIED for a branch when its record is `APPROVE` for the branch's
 current fingerprint, or the stage is skipped. Enforcement: `devloop_gate` refuses with

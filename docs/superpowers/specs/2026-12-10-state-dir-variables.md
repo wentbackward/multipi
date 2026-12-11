@@ -122,6 +122,11 @@ resolver:
 
 ## 5. A new plan never starts on an old plan file
 
+> **REVERTED on 2026-12-11.** In a real run this rule moved a corrected plan into the
+> archive three times in a row (see `docs/DECISIONS.md`, 2026-12-11). The loop never moves a
+> plan file now. The separate `notes_dir` folder for each sandbox already prevents the leak.
+> The text below is history.
+
 This guard is separate from the variables. It applies to every project, with or without a
 `vars` block.
 
@@ -169,7 +174,7 @@ All offline (`fake-pi`, `fake-gh`); `make check` green.
    error that names the key and the variable.
 7. `{{spec}}` in `notes_dir` or `reports_dir` is a doctor failure and a session-start
    error.
-8. A round-1 analyst dispatch moves an existing plan file into `archive/`. The new analyst
+8. (REVERTED on 2026-12-11, see §5.) A round-1 analyst dispatch moves an existing plan file into `archive/`. The new analyst
    starts without it.
 9. A round-2 analyst dispatch keeps the plan file in place.
 10. With no placeholder in `notes_dir` and no `reports_dir`, every existing test passes

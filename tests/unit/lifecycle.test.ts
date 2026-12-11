@@ -27,10 +27,10 @@ test("finishEntry: reviewer VERDICT CHANGES REQUIRED records done (verdict deliv
 	assert.equal(readState(d)["review-9"].status, "done");
 });
 
-test("finishEntry: reviewer WITHOUT a verdict is a crash (contract violation)", () => {
+test("finishEntry: reviewer WITHOUT a verdict is no-status (a normal end is not a crash)", () => {
 	const d = mkdtempSync(path.join(tmpdir(), "dlc-"));
 	finishEntry(ctx(d), "review-9", entry("code-reviewer"), res("I read some of the diff…"));
-	assert.equal(readState(d)["review-9"].status, "crashed");
+	assert.equal(readState(d)["review-9"].status, "no-status");
 });
 
 test("finishEntry: implementer STATUS contract unchanged", () => {

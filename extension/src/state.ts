@@ -7,7 +7,9 @@ export interface DispatchEntry {
 	branch?: string;
 	worktree: string;
 	startedAt: number;
-	status: "running" | "interrupted" | "crashed" | "done" | "blocked";
+	/** `crashed` = the process died; `no-status` = it ended normally but its report holds no
+	 * valid terminal marker, and the work did not prove the run either. */
+	status: "running" | "interrupted" | "crashed" | "no-status" | "done" | "blocked";
 	report?: string;
 	/** Transport-level stop reason of the child's final message (diagnostics for "crashed" entries). */
 	stopReason?: string;

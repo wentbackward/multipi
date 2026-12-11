@@ -12,7 +12,7 @@ export interface IssueInfo {
 	/** The ticket's phase labels (dl/in-progress, dl/in-review, dl/approved, dl/gated, …). */
 	labels?: string[];
 	/** Status of the ticket's implementer entry in the loop state; absent = no entry. */
-	implementer?: "running" | "done" | "crashed" | "interrupted" | "blocked";
+	implementer?: "running" | "done" | "crashed" | "no-status" | "interrupted" | "blocked";
 	/** True when the ticket's code-reviewer entry (review-<n>) is currently running. */
 	reviewRunning?: boolean;
 }
