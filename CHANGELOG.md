@@ -183,3 +183,10 @@ repository: the state files do not move.
   corrected (`nalyst` → `analyst`; the value is the same, 15).
 - The board and the blocked-ticket nudge now find the blocking question in the whole ticket
   thread. A later comment with no question does not hide it (#183).
+- The stop gate no longer repeats an instruction without end (#184). Each nudge line starts
+  with `[n/3]`. After 3 nudges for the same tickets the loop is quiet until those tickets
+  change. The message says what to do when the instruction cannot be done.
+- A hold in `loop-holds.json` can carry `"until": "closed"`. It then stops every nudge for
+  its tickets (review, stage, gate, merge), and ends only when the blocker ticket is closed.
+- The gate nudge names an approved ticket only when its dependencies are closed, approved or
+  gated.

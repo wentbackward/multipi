@@ -41,11 +41,12 @@ export interface StopGateInputs {
 	scenariosOn?: boolean;
 	/** Ticket numbers covered by at least one valid `t<n>-` scenario (only effective when scenariosOn). */
 	covered?: number[];
-	/** The fingerprint (driveFingerprint) of the drive state the gate last BLOCKED on, if any —
-	 * the repeat breaker's comparison key (ticket #147). Computed/persisted by the caller. */
-	lastDriveFingerprint?: string;
-	/** Blocks already emitted against that fingerprint (0 = first). */
-	driveBlocks?: number;
+	/** Nudges already given for each drive clause (ticket #184): clause key → count. The key
+	 * of a clause is made from its OWN tickets (`clauseKey`), so a change in another clause or
+	 * in the running count does not start the count again. Persisted by the caller. */
+	clauseBlocks?: Record<string, number>;
+	/** Epoch ms, for the time in the nudge text (absent = no time shown). */
+	now?: number;
 	/** Declared orchestrator holds (ticket #164) — the raw read of `<state>/loop-holds.json`
 	 * (see readLoopHolds: missing/corrupt reads as []). Expiry is evaluated HERE, before any
 	 * suppression — the caller supplies the raw facts, never a pre-filtered list. */
@@ -93,8 +94,11 @@ export interface DriveClasses {
 	dispatchable: number[];
 	/** Delivered (implementer `done`) with no RUNNING review — owned by the review clause. */
 	pending: number[];
-	/** dl/approved not yet dl/gated — owned by the gate clause. */
+	/** dl/approved not yet dl/gated, every dependency gate-ready — owned by the gate clause. */
 	approved: number[];
+	/** dl/approved, but a dependency is open and not itself gate-ready (ticket #184): the
+	 * branch is built on work that is not approved, so no clause drives it. */
+	waiting: number[];
 	/** dl/gated — owned by the merge clause. */
 	gated: number[];
 }
@@ -118,11 +122,31 @@ export interface LoopHold {
 	/** Epoch ms of the declaration (the board's age axis). */
 	heldAt: number;
 	blocker: number;
+	/** `"closed"` (ticket #184): the hold withholds its tickets from EVERY drive clause and
+	 * expires only when the blocker ticket is closed. Absent: the #164 hold — the dispatch
+	 * clause only, expiry also on the blocker's terminal dispatch entry. */
+	until?: "closed";
 }
 
 export type StopGateDecision =
-	| { action: "pass"; gaveUp?: boolean; /** Audit line for the K-repeat release (console, not the counter file). */ audit?: string }
-	| { action: "block"; message: string; bumpCounter: boolean; /** Present on drive blocks: the fingerprint to persist for the repeat breaker. */ fingerprint?: string };
+	| {
+			action: "pass";
+			gaveUp?: boolean;
+			/** Audit line for the release / held / waiting settle (console, not the counter file). */
+			audit?: string;
+			/** The clause keys that exist now (absent on a gaveUp pass: the drive was not read).
+			 * The caller keeps the stored counts of these keys and drops the others. */
+			liveKeys?: string[];
+	  }
+	| {
+			action: "block";
+			message: string;
+			bumpCounter: boolean;
+			/** Present on drive blocks: the keys of the clauses in this message (count + 1 each). */
+			keys?: string[];
+			/** Present on drive blocks: every clause key that exists now (see the pass shape). */
+			liveKeys?: string[];
+	  };
 
 /**
  * Classify every open, non-blocked ticket into exactly one drive clause (ticket #147).
@@ -147,14 +171,30 @@ export function classifyDrive(
 ): DriveClasses {
 	const done = new Set([...closed, ...inFlight]);
 	const covered = new Set(store.covered);
-	const cls: DriveClasses = { dispatchable: [], pending: [], approved: [], gated: [] };
+	const cls: DriveClasses = { dispatchable: [], pending: [], approved: [], gated: [], waiting: [] };
+	// Gate-ready (ticket #184): closed, or gated, or approved with every dependency
+	// gate-ready (a chain is followed to its end). An approved ticket on a dependency that
+	// is not gate-ready cannot go to the gate: its branch holds work that is not approved.
+	const ready = new Set(closed);
+	const live = issues.filter((i) => !i.blocked);
+	for (const i of live) if ((i.labels ?? []).includes("dl/gated")) ready.add(i.number);
+	for (let grew = true; grew; ) {
+		grew = false;
+		for (const i of live) {
+			if (ready.has(i.number) || !(i.labels ?? []).includes("dl/approved")) continue;
+			if (i.deps.every((d) => ready.has(d))) {
+				ready.add(i.number);
+				grew = true;
+			}
+		}
+	}
 	for (const i of issues) {
 		if (i.blocked) continue;
 		const labels = i.labels ?? [];
 		if (labels.includes("dl/gated")) {
 			cls.gated.push(i.number);
 		} else if (labels.includes("dl/approved")) {
-			cls.approved.push(i.number);
+			(ready.has(i.number) ? cls.approved : cls.waiting).push(i.number);
 		} else if (i.implementer === "running") {
 			// The child in flight IS the work — nothing to drive.
 		} else if (i.reviewRunning) {
@@ -197,7 +237,9 @@ export function parseLoopHolds(raw: unknown): LoopHold[] {
 		if (typeof h.reason !== "string") continue;
 		if (typeof h.heldAt !== "number" || !Number.isFinite(h.heldAt) || h.heldAt < 0) continue;
 		if (!Number.isInteger(h.blocker) || (h.blocker as number) <= 0) continue;
-		out.push({ tickets: [...(h.tickets as number[])], reason: h.reason, heldAt: h.heldAt, blocker: h.blocker as number });
+		// `until`: absent, or exactly "closed" (ticket #184). Any other value is malformed.
+		if (h.until !== undefined && h.until !== "closed") continue;
+		out.push({ tickets: [...(h.tickets as number[])], reason: h.reason, heldAt: h.heldAt, blocker: h.blocker as number, ...(h.until === "closed" ? { until: "closed" as const } : {}) });
 	}
 	return out;
 }
@@ -288,51 +330,48 @@ export function readGatePipeline(stateDir: string, reportsDir: string = path.joi
 }
 
 /**
- * K for the drive repeat breaker: consecutive settles against an UNCHANGED drive state block
- * at most K times, then the gate passes with an audit line. K=3: three identical messages are
- * enough for the instruction to be unmistakably understood, and they bound the context pollution
- * to three injections instead of unbounded; K=1–2 would release before the model had a full
- * turn to act on a merely confusing (not impossible) instruction, and any larger K buys nothing
- * — after three identical blocks the state has demonstrably been acted on and cannot be.
+ * K for the drive repeat breaker: a drive clause gives the SAME instruction at most K times,
+ * then it is quiet until its own tickets change. K=3: three identical messages are enough for
+ * the instruction to be understood, and they bound the context pollution; K=1–2 would release
+ * before the model had a full turn to act on a merely confusing instruction, and a larger K
+ * buys nothing — after three identical nudges the instruction was read and cannot be done.
  */
 export const DRIVE_REPEAT_LIMIT = 3;
 
-/** Stable fingerprint over the drive clause inputs (ticket #147): a change in any of them is a
- * new drive state and resets the repeat count. */
-export function driveFingerprint(i: StopGateInputs, cls: DriveClasses): string {
-	const nums = (xs: number[]): string => xs.slice().sort((a, b) => a - b).map(String).join("/");
-	return [
-		nums(cls.dispatchable),
-		nums(cls.pending),
-		nums(cls.approved),
-		nums(cls.gated),
-		i.running,
-		i.cap,
-		i.fastCheckPassed ? "green" : "red",
-		i.dirty ? "dirty" : "clean",
-		// Appended only when stages owe work, so a loop without stages keeps its fingerprint.
-		...((i.stageWork ?? []).length > 0
-			? [(i.stageWork ?? []).map((w) => `${w.ticket}:${w.stage}:${w.state}`).sort().join("/")]
-			: []),
-		...(i.planWork ? [`plan:${i.planWork.fp}`] : []),
-	].join("|");
+/** The key of one drive clause (ticket #184): the clause name and its OWN tickets. The
+ * repeat count is kept for each key, so only a change of the clause's tickets starts the
+ * count again — not the running count, the cap, or another clause. */
+export function clauseKey(clause: string, items: readonly (number | string)[]): string {
+	const sorted = items.every((x) => typeof x === "number")
+		? (items as number[]).slice().sort((a, b) => a - b).map(String)
+		: items.map(String).sort();
+	return `${clause}:${sorted.join("/")}`;
+}
+
+/** The way out, appended to every drive nudge (ticket #184). A nudge that the orchestrator
+ * cannot follow must not push it to act against its judgement, or to repeat itself. */
+function driveFooter(now: number | undefined): string {
+	const at = now === undefined ? "" : ` Time now: ${new Date(now).toISOString().slice(0, 16).replace("T", " ")} UTC.`;
+	return (
+		`[n/${DRIVE_REPEAT_LIMIT}] = how many times the loop gave this same instruction; after ${DRIVE_REPEAT_LIMIT} it stops asking until the named tickets change.${at}\n` +
+		`If you cannot do an instruction now, do NOT act against your own judgement to satisfy it. Record a hold in the loop state's loop-holds.json (add "until": "closed" for a ticket that is past dispatch), or set dl/blocked with the question for the operator. Give the reason in a few lines, one time, and end the turn. Do not repeat an earlier answer.`
+	);
 }
 
 /**
  * Pure evaluation of the stop gate.
  * Priority: (1) red fast check, (2) dirty tree, (3) phased loop drive (ticket #147):
- * dispatchable / delivered-awaiting-review / approved-awaiting-gate / gated-awaiting-merge.
- * (1) and (2) are bounded by maxBlocks (bump the counter); the drive is unbounded (harness
- * invariant) and never bumps the bounded counter, EXCEPT the K-repeat release: an unchanged
- * drive state blocked K times consecutively passes with an audit line (console, not the
- * bounded-counter file) — an identical repeated message must not livelock the session.
- * Declared orchestrator holds (ticket #164) sit INSIDE clause (3): held tickets leave the
- * dispatch class before the clauses, the fingerprint and the breaker are computed, and an
- * all-held settle passes with one informational line — the hold is the primary signal, the
- * K-repeat release stays the backstop for undeclared stalls. The gate pipeline (ticket #176)
- * sits alongside: pipeline tickets leave the REVIEW class by the same mechanism (a branch
- * whose review already landed or rides the train record is not "awaiting reviewer"), and the
- * suppressed settle carries the same #164-style one-line audit.
+ * plan / dispatchable / delivered-awaiting-review / stage / approved-awaiting-gate /
+ * gated-awaiting-merge. (1) and (2) are bounded by maxBlocks (bump the counter); the drive
+ * never bumps the bounded counter. Each drive clause has its OWN repeat count (ticket #184):
+ * the same instruction is given at most K times, then the clause is quiet until its tickets
+ * change. When every clause that could nudge is quiet, the gate passes with an audit line.
+ * Declared orchestrator holds (ticket #164) sit INSIDE clause (3): a hold withholds its
+ * tickets from the dispatch class — a hold `until: "closed"` (ticket #184) from every class —
+ * before the clauses are built, and an all-held settle passes with one informational line.
+ * The gate pipeline (ticket #176) sits alongside: pipeline tickets leave the REVIEW class by
+ * the same mechanism. An approved ticket on a dependency that is not gate-ready is in no
+ * clause (ticket #184); the settle line names what it waits on.
  */
 export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	if (!i.fastCheckPassed) {
@@ -358,94 +397,141 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 		on: i.scenariosOn === true,
 		covered: i.covered ?? [],
 	});
-	// Declared holds (ticket #164): expiry runs BEFORE suppression — a hold whose blocker
-	// has closed or whose blocker's dispatch entry is terminal is expired and masks
-	// nothing. Surviving holds withhold their tickets from the DISPATCH clause only (the
-	// other clauses own pipeline work and stay untouched), so the drive state, its
-	// fingerprint and the K-repeat breaker all see the withheld set as the dispatch class.
+	// Declared holds: expiry runs BEFORE suppression. A #164 hold expires when its blocker
+	// closed or the blocker's dispatch entry is terminal, and withholds from the DISPATCH
+	// clause only. A hold `until: "closed"` (#184) expires only when the blocker closed, and
+	// withholds from every clause — the terminal-entry rule does not fit a ticket that is
+	// past dispatch (its blocker's child is usually terminal already).
 	const termBlockers = new Set(i.holdBlockersTerminal ?? []);
-	const activeHolds = (i.holds ?? []).filter((h) => !termBlockers.has(h.blocker) && !i.closed.includes(h.blocker));
-	const heldTickets = new Set<number>();
-	for (const h of activeHolds) for (const t of h.tickets) heldTickets.add(t);
+	const activeHolds = (i.holds ?? []).filter(
+		(h) => !i.closed.includes(h.blocker) && (h.until === "closed" || !termBlockers.has(h.blocker)),
+	);
+	const heldDispatch = new Set<number>();
+	const heldAll = new Set<number>();
+	for (const h of activeHolds) {
+		for (const t of h.tickets) {
+			heldDispatch.add(t);
+			if (h.until === "closed") heldAll.add(t);
+		}
+	}
 	// The gate pipeline (ticket #176): train-record riders and APPROVE'd reviews leave the
 	// REVIEW class only — the dispatch clause (red-train fix work) and the label-owned
 	// clauses stay untouched, so a pipeline fact can never mask work that still needs a hand.
 	const pipeline = new Set(i.gatePipeline ?? []);
+	const free = (n: number): boolean => !heldAll.has(n);
 	const clsEff: DriveClasses = {
 		...cls,
-		dispatchable: i.planWork ? [] : cls.dispatchable.filter((n) => !heldTickets.has(n)),
-		pending: cls.pending.filter((n) => !pipeline.has(n)),
+		dispatchable: i.planWork ? [] : cls.dispatchable.filter((n) => !heldDispatch.has(n)),
+		pending: cls.pending.filter((n) => !pipeline.has(n) && free(n)),
+		approved: cls.approved.filter(free),
+		gated: cls.gated.filter(free),
 	};
-	// The loop drive: work that is dispatchable, delivered-but-unreviewed, approved-but-
-	// ungated, or gated-but-unmerged. Every clause is unbounded (the harness invariant) and
-	// names the tickets it counts — an unnamed count is the 2026-11-25 livelock shape.
+	const stageWork = (i.stageWork ?? []).filter((w) => free(w.ticket));
+	// The loop drive. Every clause names the tickets it counts — an unnamed count is the
+	// 2026-11-25 livelock shape. `emit` false = the clause exists (its count is kept) but it
+	// does not nudge now (no free slot).
 	const name = (xs: number[]): string => xs.map((n) => `#${n}`).join(", ");
-	const drive: string[] = [];
+	const clauses: { key: string; text: string; emit: boolean }[] = [];
 	if (i.planWork?.next) {
-		drive.push(`A ticket plan is drafted and not approved (no implementer starts until it is): ${i.planWork.next}`);
+		clauses.push({
+			key: `plan:${i.planWork.fp}`,
+			emit: true,
+			text: `A ticket plan is drafted and not approved (no implementer starts until it is): ${i.planWork.next}`,
+		});
 	}
-	if (clsEff.dispatchable.length > 0 && i.running < i.cap) {
-		drive.push(
-			`${clsEff.dispatchable.length} ticket(s) are startable (unblocked, dependencies closed) and a dispatch slot is free (running ${i.running}/${i.cap}): ${name(clsEff.dispatchable)}. Keep going: dispatch them with devloop_dispatch, gate and merge what is dl/gated.`,
-		);
+	if (clsEff.dispatchable.length > 0) {
+		clauses.push({
+			key: clauseKey("dispatch", clsEff.dispatchable),
+			emit: i.running < i.cap,
+			text: `${clsEff.dispatchable.length} ticket(s) are startable (unblocked, dependencies closed) and a dispatch slot is free (running ${i.running}/${i.cap}): ${name(clsEff.dispatchable)}. Keep going: dispatch them with devloop_dispatch, gate and merge what is dl/gated.`,
+		});
 	}
 	if (clsEff.pending.length > 0) {
-		drive.push(
-			`${clsEff.pending.length} delivered branch(es) await the reviewer (the implementer child finished, but no review has been dispatched): ${name(clsEff.pending)}. Keep going: dispatch the code-reviewer for each (devloop_dispatch), then gate and merge what is dl/gated.`,
-		);
+		clauses.push({
+			key: clauseKey("review", clsEff.pending),
+			emit: true,
+			text: `${clsEff.pending.length} delivered branch(es) await the reviewer (the implementer child finished, but no review has been dispatched): ${name(clsEff.pending)}. Keep going: dispatch the code-reviewer for each (devloop_dispatch), then gate and merge what is dl/gated.`,
+		});
 	}
-	const stagePending = (i.stageWork ?? []).filter((w) => w.state === "pending");
-	const stageChanges = (i.stageWork ?? []).filter((w) => w.state === "changes");
+	const stagePending = stageWork.filter((w) => w.state === "pending");
+	const stageChanges = stageWork.filter((w) => w.state === "changes");
 	if (stagePending.length > 0) {
-		drive.push(
-			`${stagePending.length} required stage(s) await a run on a ticket whose code review is APPROVE: ${stagePending.map((w) => `#${w.ticket} awaiting stage ${w.stage}`).join(", ")}. Keep going: ${stagePending.map((w) => `devloop_dispatch {stage: "${w.stage}", ticket: ${w.ticket}}`).join("; ")}. The gate refuses a branch until its required stages are satisfied.`,
-		);
+		clauses.push({
+			key: clauseKey("stage", stagePending.map((w) => `${w.ticket}.${w.stage}`)),
+			emit: true,
+			text: `${stagePending.length} required stage(s) await a run on a ticket whose code review is APPROVE: ${stagePending.map((w) => `#${w.ticket} awaiting stage ${w.stage}`).join(", ")}. Keep going: ${stagePending.map((w) => `devloop_dispatch {stage: "${w.stage}", ticket: ${w.ticket}}`).join("; ")}. The gate refuses a branch until its required stages are satisfied.`,
+		});
 	}
 	if (stageChanges.length > 0) {
-		drive.push(
-			`${stageChanges.length} required stage(s) asked for changes: ${stageChanges.map((w) => `#${w.ticket} (stage ${w.stage})`).join(", ")}. Keep going: re-dispatch the implementer for each ticket (the stage findings are its mission), then the code-reviewer, then the stage again.`,
+		clauses.push({
+			key: clauseKey("stage-changes", stageChanges.map((w) => `${w.ticket}.${w.stage}`)),
+			emit: true,
+			text: `${stageChanges.length} required stage(s) asked for changes: ${stageChanges.map((w) => `#${w.ticket} (stage ${w.stage})`).join(", ")}. Keep going: re-dispatch the implementer for each ticket (the stage findings are its mission), then the code-reviewer, then the stage again.`,
+		});
+	}
+	if (clsEff.approved.length > 0) {
+		clauses.push({
+			key: clauseKey("gate", clsEff.approved),
+			emit: true,
+			text: `${clsEff.approved.length} ticket(s) are dl/approved and await the gate: ${name(clsEff.approved)}. Keep going: run the batch gate for them (devloop_gate), then merge what is dl/gated.`,
+		});
+	}
+	if (clsEff.gated.length > 0) {
+		clauses.push({
+			key: clauseKey("merge", clsEff.gated),
+			emit: true,
+			text: `${clsEff.gated.length} ticket(s) are dl/gated and await the merge: ${name(clsEff.gated)}. Keep going: merge them in gate order (devloop_merge).`,
+		});
+	}
+	const liveKeys = clauses.map((c) => c.key);
+	const counts = i.clauseBlocks ?? {};
+	const eligible = clauses.filter((c) => c.emit);
+	const fresh = eligible.filter((c) => (counts[c.key] ?? 0) < DRIVE_REPEAT_LIMIT);
+	if (fresh.length > 0) {
+		return {
+			action: "block",
+			bumpCounter: false,
+			message: `${fresh.map((c) => `[${(counts[c.key] ?? 0) + 1}/${DRIVE_REPEAT_LIMIT}] ${c.text}`).join("\n")}\n\n${driveFooter(i.now)}`,
+			keys: fresh.map((c) => c.key),
+			liveKeys,
+		};
+	}
+	// Nothing nudges. Say why in ONE line (the console channel): the clauses that are quiet
+	// after K nudges, the tickets a hold withholds, the review work in the gate pipeline, and
+	// the approved tickets that wait on a dependency.
+	const segs: string[] = [];
+	if (eligible.length > 0) {
+		segs.push(`quiet after ${DRIVE_REPEAT_LIMIT} identical nudges, until its tickets change: ${eligible.map((c) => c.key).join(", ")}`);
+	}
+	const driven = new Set<number>([...cls.pending, ...cls.approved, ...cls.gated, ...(i.stageWork ?? []).map((w) => w.ticket)]);
+	const heldParts = activeHolds
+		.map((h) => {
+			const ts = h.tickets.filter((t) => (!i.planWork && cls.dispatchable.includes(t)) || (h.until === "closed" && driven.has(t)));
+			return ts.length > 0 ? `${name(ts)} — ${h.reason}` : "";
+		})
+		.filter(Boolean);
+	// The #164 line names a dispatch hold only when the WHOLE startable set is held (a
+	// partly-held set with no free slot is the plain capacity settle).
+	const anyAllHold = activeHolds.some((h) => h.until === "closed" && h.tickets.some((t) => driven.has(t)));
+	if (heldParts.length > 0 && (anyAllHold || (cls.dispatchable.length > 0 && clsEff.dispatchable.length === 0))) {
+		segs.push(`held: ${heldParts.join("; ")}`);
+	}
+	const piped = cls.pending.filter((n) => pipeline.has(n));
+	if (piped.length > 0 && clsEff.pending.length === 0) {
+		segs.push(`in gate pipeline: ${name(piped)} — review landed or rides a train record`);
+	}
+	if (cls.waiting.length > 0) {
+		const byNum = new Map(i.issues.map((x) => [x.number, x]));
+		segs.push(
+			`approved, waiting on a dependency that is not approved: ${cls.waiting
+				.map((n) => `#${n} (needs ${name((byNum.get(n)?.deps ?? []).filter((d) => !i.closed.includes(d)))})`)
+				.join(", ")}`,
 		);
 	}
-	if (cls.approved.length > 0) {
-		drive.push(
-			`${cls.approved.length} ticket(s) are dl/approved and await the gate: ${name(cls.approved)}. Keep going: run the batch gate for them (devloop_gate), then merge what is dl/gated.`,
-		);
+	if (segs.length > 0) {
+		return { action: "pass", audit: `devloop stop-gate${eligible.length > 0 ? " AUDIT" : ""}: ${segs.join("; ")} — settling`, liveKeys };
 	}
-	if (cls.gated.length > 0) {
-		drive.push(
-			`${cls.gated.length} ticket(s) are dl/gated and await the merge: ${name(cls.gated)}. Keep going: merge them in gate order (devloop_merge).`,
-		);
-	}
-	if (drive.length > 0) {
-		const fp = driveFingerprint(i, clsEff);
-		if (i.lastDriveFingerprint === fp && (i.driveBlocks ?? 0) >= DRIVE_REPEAT_LIMIT) {
-			return {
-				action: "pass",
-				audit: `devloop stop-gate AUDIT: the drive state has been identical for ${DRIVE_REPEAT_LIMIT + 1} consecutive settles (startable ${name(clsEff.dispatchable) || "—"}; awaiting review ${name(clsEff.pending) || "—"}; awaiting gate ${name(cls.approved) || "—"}; awaiting merge ${name(cls.gated) || "—"}; running ${i.running}/${i.cap}) — releasing after ${DRIVE_REPEAT_LIMIT} identical blocks. Any change to the drive state re-blocks.`,
-			};
-		}
-		return { action: "block", bumpCounter: false, message: drive.join("\n"), fingerprint: fp };
-	}
-	// Every startable/review-pending ticket is held or in the gate pipeline and no other
-	// clause drives (#164 + #176): settle — but name the withheld set ONCE (informational
-	// lines on the console channel, the K-release audit's ride) so the absence of a dispatch
-	// nudge is explained, not silent. The pass shape carries no fingerprint, so the caller's
-	// drive-repeat state clears as usual — the K-repeat backstop is never burned by a
-	// legitimately-held settle.
-	const heldSeg =
-		cls.dispatchable.length > 0 && clsEff.dispatchable.length === 0
-			? `held: ${activeHolds
-					.filter((h) => h.tickets.some((t) => cls.dispatchable.includes(t)))
-					.map((h) => `${name(h.tickets.filter((t) => cls.dispatchable.includes(t)))} — ${h.reason}`)
-					.join("; ")}`
-			: "";
-	const pipeSeg =
-		cls.pending.length > 0 && clsEff.pending.length === 0
-			? `in gate pipeline: ${name(cls.pending)} — review landed or rides a train record`
-			: "";
-	const segs = [heldSeg, pipeSeg].filter(Boolean);
-	if (segs.length > 0) return { action: "pass", audit: `devloop stop-gate: ${segs.join("; ")} — settling` };
-	return { action: "pass" };
+	return { action: "pass", liveKeys };
 }
 
 // --- IO helpers (thin, tested indirectly via the tools) ---
@@ -483,8 +569,8 @@ export function resetCounter(p: string): void {
 	}
 }
 
-/** Per-repo drive-repeat state, stored next to the counter (never committed): line 1 = the
- * fingerprint of the last BLOCKED drive state, line 2 = blocks emitted against it. */
+/** Per-repo drive-repeat state, stored next to the counter (never committed): a JSON object,
+ * clause key → nudges given (ticket #184). */
 export function driveStatePath(repoRoot: string): string {
 	const common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: repoRoot, stdio: "pipe" })
 		.toString()
@@ -492,36 +578,33 @@ export function driveStatePath(repoRoot: string): string {
 	return path.isAbsolute(common) ? path.join(common, "devloop-stop-drive") : path.join(repoRoot, common, "devloop-stop-drive");
 }
 
-export interface DriveRepeat {
-	fp: string;
-	n: number;
-}
-
-export function readDriveState(p: string): DriveRepeat | null {
+/** Read the clause counts. A missing, corrupt or old-format file reads as no counts. */
+export function readClauseBlocks(p: string): Record<string, number> {
 	try {
-		const lines = readFileSync(p, "utf8").trim().split("\n");
-		const n = Number.parseInt(lines[1] ?? "", 10);
-		if ((lines[0] ?? "").length > 0 && Number.isFinite(n) && n > 0) return { fp: lines[0], n };
-		return null;
+		const raw = JSON.parse(readFileSync(p, "utf8")) as unknown;
+		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+		const out: Record<string, number> = {};
+		for (const [k, v] of Object.entries(raw)) if (Number.isInteger(v) && (v as number) > 0) out[k] = v as number;
+		return out;
 	} catch {
-		return null;
+		return {};
 	}
 }
 
-export function writeDriveState(p: string, fp: string, n: number): void {
+/** Write the clause counts; no counts = no file. */
+export function writeClauseBlocks(p: string, counts: Record<string, number>): void {
+	if (Object.keys(counts).length === 0) {
+		resetDriveState(p);
+		return;
+	}
 	mkdirSync(path.dirname(p), { recursive: true });
-	writeFileSync(p, `${fp}\n${n}\n`);
+	writeFileSync(p, `${JSON.stringify(counts)}\n`);
 }
 
-/** Clears the drive-repeat state (best effort; no-op when the file is absent). The gate calls
- * it only on the passed settles that evaluated the drive — the K-cycle release and the settle
- * where no clause drives: a drive state that vanishes and later RETURNS under the same
- * fingerprint must restart the K-cycle from block 1 — the stale (fingerprint, K) must not ride
- * a passed settle (ticket #147 review follow-up). A gaveUp pass (exhausted red-fast-check or
- * dirty clause) gave up BEFORE the drive classification and therefore LEAVES THE STATE INTACT:
- * the identical fingerprint that returns continues the cycle (n=K → release), it does not
- * re-burn the full 3-block cycle (ticket #147 review round 2). A zero count has no file
- * representation (readDriveState requires n > 0), so the clear is an unlink, not a write. */
+/** Clears the drive-repeat state (best effort; no-op when the file is absent). A new
+ * orchestrator session calls it: a new session gets every instruction again. A gaveUp pass
+ * (exhausted red-fast-check or dirty clause) gave up BEFORE the drive was read and LEAVES
+ * THE STATE INTACT. */
 export function resetDriveState(p: string): void {
 	try {
 		unlinkSync(p);

@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, driveFingerprint, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
+import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, clauseKey, parseLoopHolds, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
 import type { IssueInfo, LoopHold } from "../../extension/src/stopgate.ts";
 
 const base = {
@@ -266,58 +266,79 @@ test("pending review: red fast check and dirty tree outrank the loop drive (prio
 // any state change re-blocks (the count restarts).
 // ---------------------------------------------------------------------------
 
-function mustBlock(d: import("../../extension/src/stopgate.ts").StopGateDecision): { message: string; bumpCounter: boolean; fingerprint?: string } {
+function mustBlock(d: import("../../extension/src/stopgate.ts").StopGateDecision): { message: string; bumpCounter: boolean; keys?: string[]; liveKeys?: string[] } {
 	if (d.action !== "block") throw new Error(`expected a block, got: ${JSON.stringify(d)}`);
 	return d;
 }
 
-test("drive repeat breaker: identical drive state blocks 3 times, the 4th settle passes with an audit line", () => {
-	const attempt = (last: string | undefined, blocks: number) =>
-		evaluateStopGate({ ...base, issues: incidentIssues, running: 0, cap: 2, lastDriveFingerprint: last, driveBlocks: blocks });
-	// 1st, 2nd, 3rd identical attempt: block, carrying the same fingerprint.
-	const b1 = mustBlock(attempt(undefined, 0));
-	assert.ok(b1.fingerprint, "a drive block carries its fingerprint");
-	const b2 = mustBlock(attempt(b1.fingerprint, 1));
-	const b3 = mustBlock(attempt(b1.fingerprint, 2));
-	assert.equal(b2.fingerprint, b1.fingerprint, "the unchanged state carries the same fingerprint");
-	assert.equal(b3.fingerprint, b1.fingerprint);
-	// 4th identical attempt: the gate PASSES with an audit line (console, not the counter file).
-	const p4 = attempt(b1.fingerprint, 3);
+/** Apply a block to the stored counts the way the caller (evaluateSettle) does. */
+function bump(counts: Record<string, number>, d: { keys?: string[]; liveKeys?: string[] }): Record<string, number> {
+	const next = Object.fromEntries(Object.entries(counts).filter(([k]) => (d.liveKeys ?? []).includes(k)));
+	for (const k of d.keys ?? []) next[k] = (next[k] ?? 0) + 1;
+	return next;
+}
+
+test("drive repeat breaker: the same clause blocks 3 times, the 4th settle passes with an audit line, and it stays quiet", () => {
+	let counts: Record<string, number> = {};
+	const attempt = () => evaluateStopGate({ ...base, issues: incidentIssues, running: 0, cap: 2, clauseBlocks: counts });
+	for (const n of [1, 2, 3]) {
+		const b = mustBlock(attempt());
+		assert.ok(b.message.includes(`[${n}/3] `), `nudge ${n} shows its count: ${b.message}`);
+		counts = bump(counts, b);
+	}
+	const p4 = attempt();
 	assert.equal(p4.action, "pass");
-	assert.ok(p4.audit, "the release emits an audit line");
-	// The release is sticky while the state stays unchanged: it does not re-block.
-	const p5 = attempt(b1.fingerprint, 3);
-	assert.equal(p5.action, "pass");
-	assert.ok(p5.audit);
+	assert.match(p4.audit!, /quiet after 3 identical nudges/);
+	assert.equal(attempt().action, "pass", "the release is sticky while the clause's tickets stay the same");
 });
 
-test("drive repeat breaker: a changed drive state re-blocks — the count restarts at the new state", () => {
-	const changed = [...incidentIssues, { number: 148, blocked: false, deps: [] }];
-	const attempt = (issues: IssueInfo[], last: string | undefined, blocks: number) =>
-		evaluateStopGate({ ...base, issues, running: 0, cap: 2, lastDriveFingerprint: last, driveBlocks: blocks });
-	const b1 = mustBlock(attempt(incidentIssues, undefined, 0));
-	const b2 = mustBlock(attempt(changed, b1.fingerprint, 3));
-	assert.notEqual(b2.fingerprint, b1.fingerprint, "a different state is a FRESH drive state — it blocks again with a fresh fingerprint");
-	// Returning to the FIRST state (after the interruption) re-blocks too: the stored
-	// fingerprint is the intermediate state's, so the reverted state is new again.
-	const b3 = mustBlock(attempt(incidentIssues, b2.fingerprint, 1));
-	assert.notEqual(b3.fingerprint, b2.fingerprint, "the reverted state re-blocks — the count restarted at the intermediate state");
+test("drive repeat breaker (#184): a quiet clause stays quiet when the running count, the cap or ANOTHER clause changes", () => {
+	const approved: IssueInfo = { number: 238, blocked: false, deps: [], labels: ["dl/approved"], implementer: "done" };
+	const quiet = { [clauseKey("gate", [238])]: DRIVE_REPEAT_LIMIT };
+	// The oneshot shape: a child starts or ends — the gate clause for #238 must not come back.
+	for (const extra of [{ running: 0 }, { running: 1 }, { running: 2, cap: 2 }, { cap: 5 }]) {
+		const d = evaluateStopGate({ ...base, issues: [approved], clauseBlocks: quiet, ...extra });
+		assert.equal(d.action, "pass", `still quiet with ${JSON.stringify(extra)}`);
+	}
+	// Another clause appears: only that clause is in the message.
+	const d = mustBlock(evaluateStopGate({ ...base, issues: [approved, { number: 7, blocked: false, deps: [] }], clauseBlocks: quiet }));
+	assert.match(d.message, /#7/);
+	assert.ok(!d.message.includes("#238"), `the quiet gate clause is not repeated: ${d.message}`);
+	assert.deepEqual(d.keys, [clauseKey("dispatch", [7])]);
+	assert.ok(d.liveKeys!.includes(clauseKey("gate", [238])), "the quiet clause is still live, so its count is kept");
 });
 
-test("drive fingerprint: running, cap and each clause list flip the fingerprint", () => {
-	const gated: IssueInfo = { number: 42, blocked: false, deps: [], labels: ["dl/gated"], implementer: "done" };
-	const pending: IssueInfo = { number: 43, blocked: false, deps: [], labels: ["dl/in-progress"], implementer: "done" };
-	const fp = (extra: Partial<typeof base> = {}, issues: IssueInfo[] = [gated]): string => {
-		const d = evaluateStopGate({ ...base, issues, ...extra });
-		if (d.action !== "block") throw new Error("expected a drive block");
-		assert.ok(d.fingerprint);
-		return d.fingerprint!;
-	};
-	const ref = fp();
-	assert.notEqual(fp({ running: 2 }), ref, "running moves the fingerprint");
-	assert.notEqual(fp({ cap: 4 }), ref, "cap moves the fingerprint");
-	assert.notEqual(fp({}, [pending]), ref, "the pending clause list moves the fingerprint");
-	assert.notEqual(fp({}, [gated, pending]), ref, "adding a clause list moves the fingerprint");
+test("drive repeat breaker: a change of the clause's own tickets nudges again from 1", () => {
+	const a = (n: number): IssueInfo => ({ number: n, blocked: false, deps: [], labels: ["dl/approved"], implementer: "done" });
+	const quiet = { [clauseKey("gate", [238])]: DRIVE_REPEAT_LIMIT };
+	const d = mustBlock(evaluateStopGate({ ...base, issues: [a(238), a(239)], clauseBlocks: quiet }));
+	assert.ok(d.message.includes("[1/3] "), d.message);
+	assert.ok(!d.liveKeys!.includes(clauseKey("gate", [238])), "the old key is gone — the caller drops its count");
+});
+
+test("drive nudge (#184): the message gives the way out and the time", () => {
+	const d = mustBlock(evaluateStopGate({ ...base, issues: [{ number: 7, blocked: false, deps: [] }], now: Date.UTC(2026, 11, 12, 4, 46) }));
+	assert.match(d.message, /loop-holds\.json/);
+	assert.match(d.message, /dl\/blocked/);
+	assert.match(d.message, /do NOT act against your own judgement/);
+	assert.match(d.message, /2026-12-12 04:46 UTC/);
+});
+
+test("gate clause obeys dependencies (#184): an approved ticket on an open, unapproved dependency is not named — the settle line names what it waits on", () => {
+	const a238: IssueInfo = { number: 238, blocked: false, deps: [237], labels: ["dl/approved"], implementer: "done" };
+	const a239: IssueInfo = { number: 239, blocked: false, deps: [238], labels: ["dl/approved"], implementer: "done" };
+	const blocked237: IssueInfo = { number: 237, blocked: true, deps: [], labels: ["dl/blocked"], implementer: "blocked" };
+	const d = evaluateStopGate({ ...base, issues: [blocked237, a238, a239] });
+	assert.equal(d.action, "pass", "the oneshot shape: no gate nudge for #238");
+	assert.match(d.audit!, /#238 \(needs #237\)/);
+	assert.match(d.audit!, /#239 \(needs #238\)/, "the rule follows the chain");
+	assert.deepEqual(classifyDrive([blocked237, a238, a239], [], []).waiting, [238, 239]);
+	// The dependency is itself approved: both ride one train.
+	const a237: IssueInfo = { ...blocked237, blocked: false, labels: ["dl/approved"], implementer: "done" };
+	const both = mustBlock(evaluateStopGate({ ...base, issues: [a237, a238] }));
+	assert.match(both.message, /#237, #238/);
+	// The dependency is closed.
+	assert.match(mustBlock(evaluateStopGate({ ...base, issues: [a238], closed: [237] })).message, /await the gate: #238/);
 });
 
 // ---------------------------------------------------------------------------
@@ -416,7 +437,7 @@ test("declared hold: every startable ticket held -> settle with ONE held info li
 	assert.match(fresh.audit!, /#170/);
 	assert.match(fresh.audit!, /same-hot-file/, "the info line names the declared reason");
 	assert.match(fresh.audit!, /settling/);
-	const deep = evaluateStopGate({ ...base, issues: hotPair, holds: [hold([169, 170], 168)], lastDriveFingerprint: "fp", driveBlocks: 99 });
+	const deep = evaluateStopGate({ ...base, issues: hotPair, holds: [hold([169, 170], 168)], clauseBlocks: { [clauseKey("dispatch", [169, 170])]: 99 } });
 	assert.equal(deep.action, "pass");
 	assert.ok(deep.audit);
 	// NIT (review round 1): the info line names only the STARTABLE held tickets — a hold
@@ -442,17 +463,14 @@ test("declared hold: every startable ticket held -> settle with ONE held info li
 	assert.ok(!/;\s+—|^devloop stop-gate: held:\s+—/.test(disjoint.audit!), `no empty-named segment in the audit: ${disjoint.audit}`);
 });
 
-test("declared hold: the fingerprint sees the withheld set — a stale pre-hold fingerprint never triggers the K-release while a hold is active", () => {
-	// Mutation pin (review round 1 SHOULD FIX 2): the fingerprint must be computed over the
-	// HOLD-ADJUSTED drive class. If it were computed over the unfiltered class, a hold
-	// declared mid-K-cycle would inherit the pre-hold fingerprint and release at block K
-	// while an unheld startable ticket still waits.
+test("declared hold: the clause key sees the withheld set — the count of the pre-hold set never quiets the set that remains", () => {
+	// Mutation pin (review round 1 SHOULD FIX 2): the key must be computed over the
+	// HOLD-ADJUSTED class. If it were computed over the unfiltered class, a hold declared
+	// mid-cycle would inherit the pre-hold count and go quiet while an unheld startable
+	// ticket still waits.
 	const issues = [...hotPair, { number: 8, blocked: false, deps: [] }];
-	const i = { ...base, issues, holds: [hold([169], 168)] };
-	const preHoldCls = classifyDrive(issues, [], [], { on: false, covered: [] });
-	assert.ok(preHoldCls.dispatchable.includes(169) && preHoldCls.dispatchable.includes(8), "precondition: both startable before the hold");
-	const d = evaluateStopGate({ ...i, lastDriveFingerprint: driveFingerprint(i, preHoldCls), driveBlocks: DRIVE_REPEAT_LIMIT });
-	assert.equal(d.action, "block", "the hold changed the drive state — the K-cycle re-blocks instead of releasing on the stale pre-hold fingerprint");
+	const d = evaluateStopGate({ ...base, issues, holds: [hold([169], 168)], clauseBlocks: { [clauseKey("dispatch", [8, 169, 170])]: DRIVE_REPEAT_LIMIT } });
+	assert.equal(d.action, "block", "the hold changed the clause's tickets — it nudges again");
 	assert.match(d.message, /#8/, "the unheld startable still drives");
 });
 
@@ -581,15 +599,10 @@ test("gate pipeline touches only the review clause: a startable ticket still dri
 	assert.match(both.audit!, /gate pipeline/);
 });
 
-test("gate pipeline: the fingerprint sees the suppressed set — a stale pre-suppression fingerprint never triggers the K-release", () => {
-	// Mirror of the #164 mutation pin: the fingerprint must be computed over the
-	// pipeline-adjusted class, so a suppression landing mid-K-cycle cannot inherit the
-	// pre-suppression fingerprint and release at block K while other review work waits.
+test("gate pipeline: the clause key sees the suppressed set — the count of the pre-suppression set never quiets the set that remains", () => {
 	const issues = [delivered(166), delivered(167)];
-	const i = { ...base, issues, gatePipeline: [166] };
-	const prePipeCls = classifyDrive(issues, [], [], { on: false, covered: [] });
-	const d = evaluateStopGate({ ...i, lastDriveFingerprint: driveFingerprint(i, prePipeCls), driveBlocks: DRIVE_REPEAT_LIMIT });
-	assert.equal(d.action, "block", "the suppression changed the drive state — the K-cycle re-blocks");
+	const d = evaluateStopGate({ ...base, issues, gatePipeline: [166], clauseBlocks: { [clauseKey("review", [166, 167])]: DRIVE_REPEAT_LIMIT } });
+	assert.equal(d.action, "block", "the suppression changed the clause's tickets — it nudges again");
 	assert.match(d.message, /#167/);
 });
 
@@ -653,26 +666,43 @@ test("plan work: a drafted plan drives its next step and withholds the startable
 	// nothing owed right now (a plan child runs, or the budget is spent): no drive, still no startable clause
 	const idle = evaluateStopGate({ ...open, planWork: { fp: "1:a" } });
 	assert.equal(idle.action, "pass", JSON.stringify(idle));
-	const cls = classifyDrive([], [], []);
-	assert.notEqual(driveFingerprint({ ...base, planWork: { fp: "1:a" } }, cls), driveFingerprint(base, cls));
-	assert.notEqual(driveFingerprint({ ...base, planWork: { fp: "1:a" } }, cls), driveFingerprint({ ...base, planWork: { fp: "2:b" } }, cls));
+	// plan progress (a new fp) is a new clause key: the repeat breaker re-arms
+	const k = (fp: string) => mustBlock(evaluateStopGate({ ...open, planWork: { next: "x", fp } })).keys;
+	assert.notDeepEqual(k("1:a"), k("2:b"));
 });
 
-test("stage work: absent or empty, the gate and its fingerprint are unchanged", () => {
+test("stage work: absent or empty, the gate passes; a state change is a new clause key", () => {
 	assert.equal(evaluateStopGate({ ...base, stageWork: [] }).action, "pass");
-	const cls = classifyDrive([], [], []);
-	assert.equal(driveFingerprint({ ...base, stageWork: [] }, cls), driveFingerprint(base, cls));
-	assert.notEqual(driveFingerprint({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "pending" }] }, cls), driveFingerprint(base, cls));
-	assert.notEqual(
-		driveFingerprint({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "pending" }] }, cls),
-		driveFingerprint({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "changes" }] }, cls),
-		"a state change is a drive-state change (the repeat breaker re-arms)",
-	);
+	const p = mustBlock(evaluateStopGate({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "pending" }] }));
+	const c = mustBlock(evaluateStopGate({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "changes" }] }));
+	assert.notDeepEqual(p.keys, c.keys, "a state change is a clause change (the repeat breaker re-arms)");
 });
 
-test("stage work: the identical-state repeat breaker still releases", () => {
+test("stage work: the repeat breaker still releases", () => {
 	const inputs = { ...base, stageWork: [{ ticket: 7, stage: "design", state: "pending" as const }] };
-	const fp = driveFingerprint(inputs, classifyDrive([], [], []));
-	const d = evaluateStopGate({ ...inputs, lastDriveFingerprint: fp, driveBlocks: DRIVE_REPEAT_LIMIT });
-	assert.equal(d.action, "pass");
+	const key = mustBlock(evaluateStopGate(inputs)).keys![0];
+	assert.equal(evaluateStopGate({ ...inputs, clauseBlocks: { [key]: DRIVE_REPEAT_LIMIT } }).action, "pass");
+});
+
+test("hold until closed (#184): it withholds from the gate, merge, review and stage clauses, and only a CLOSED blocker ends it", () => {
+	const approved: IssueInfo = { number: 41, blocked: false, deps: [], labels: ["dl/approved"], implementer: "done" };
+	const h: LoopHold = { tickets: [41], reason: "built on #9, which is not approved", heldAt: 1700000000000, blocker: 9, until: "closed" };
+	const held = evaluateStopGate({ ...base, issues: [approved], holds: [h] });
+	assert.equal(held.action, "pass");
+	assert.match(held.audit!, /held: #41 — built on #9/);
+	// The blocker's child entry is terminal: a dispatch hold would end; this one does not.
+	assert.equal(evaluateStopGate({ ...base, issues: [approved], holds: [h], holdBlockersTerminal: [9] }).action, "pass");
+	// The blocker is closed: the hold is over.
+	assert.match(mustBlock(evaluateStopGate({ ...base, issues: [approved], holds: [h], closed: [9] })).message, /#41/);
+	// The other clauses.
+	const gated: IssueInfo = { ...approved, labels: ["dl/gated"] };
+	assert.equal(evaluateStopGate({ ...base, issues: [gated], holds: [h] }).action, "pass");
+	const pending: IssueInfo = { ...approved, labels: ["dl/in-review"] };
+	assert.equal(evaluateStopGate({ ...base, issues: [pending], holds: [h] }).action, "pass");
+	assert.equal(evaluateStopGate({ ...base, stageWork: [{ ticket: 41, stage: "design", state: "changes" }], holds: [h] }).action, "pass");
+	// The registry: "closed" is the only value.
+	const raw = { tickets: [41], reason: "r", heldAt: 1, blocker: 9 };
+	assert.equal(parseLoopHolds([{ ...raw, until: "closed" }])[0].until, "closed");
+	assert.equal(parseLoopHolds([raw])[0].until, undefined);
+	assert.deepEqual(parseLoopHolds([{ ...raw, until: "never" }]), [], "an unknown until value is malformed: the hold is dropped");
 });

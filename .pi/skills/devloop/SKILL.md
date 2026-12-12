@@ -143,6 +143,16 @@ Then dispatch implementers per the normal rules. If the analyst came back `STATU
   expiry runs BEFORE the suppression, so a stale hold never masks a startable ticket) — still,
   CLEAR the entry when the condition ends (rewrite the file; `[]` = no holds). A hold is for
   genuinely-blocked-on work, never for skipping the queue you should be driving.
+  A hold as above stops only the DISPATCH nudge. For a ticket that is past dispatch (the
+  review, stage, gate or merge nudge), add `"until": "closed"` to the entry: it withholds the
+  ticket from every nudge, and it ends only when the blocker ticket is closed.
+- **A nudge that you cannot follow:** each stop-gate line starts with `[n/3]` — how many times the
+  loop gave this same instruction. After 3 it stops asking until the named tickets change. If you
+  cannot do the instruction now, do NOT act against your own judgement to satisfy it (for example:
+  never gate a branch that holds work which is not approved). Record a hold, or set `dl/blocked`
+  with the question for the operator. Give the reason one time, in a few lines, and end the turn.
+  Do not repeat an earlier answer. The gate nudge names an approved ticket only when each of its
+  dependencies is closed, approved or gated; if not, the ticket waits and no nudge names it.
 - After every report, gate or merge, dispatch the next startable ticket in the SAME turn. Continuous
   work is the norm; stopping to narrate is not.
 - **Cycle cleanup (only when `.devloop.json` sets `"factory": "dark"`):** once per loop cycle —

@@ -13,7 +13,7 @@ import { loadConfig, mainRoot, resolveState, type DevloopConfig } from "./src/co
 import { changedVar, resolveSessionPaths } from "./src/sessionpaths.ts";
 import * as liveness from "./src/liveness.ts";
 import { drainWakeInbox } from "./src/wakeinbox.ts";
-import { makeTools, evaluateSettle, formatEditedFile } from "./src/tools.ts";
+import { makeTools, evaluateSettle, formatEditedFile, resetDriveRepeat } from "./src/tools.ts";
 import { probeToolNameGrammar, resolveProvider, toolNamesFromEnv } from "./src/toolnames.ts";
 
 const DEVLOOP_INSTRUCTIONS = `Manage tickets as a pipeline driven by GitHub issue labels: open -> dl/in-progress (a child is working) -> dl/in-review (PR open) -> dl/approved (review VERDICT: APPROVE) -> dl/gated (batch gate green) -> dl/merged (squash-merged; then close the issue). dl/blocked marks tickets needing a human decision. Workflow: dispatch role agents with devloop_dispatch (one ticket per implementer; independent tickets in parallel, up to the slot cap); when reports land, review, then gate ALL dl/approved branches together with devloop_gate (in a deliberate merge order), and merge the green train with devloop_merge (same order). Check progress any time with devloop_status. When the operator asks to pause or stop the loop, call devloop_pause (it interrupts all children, writes HANDOFF.md, and comments the tickets), then settle. On a fresh session, step 0 of the devloop skill reads a HANDOFF.md if present and re-dispatches the interrupted children. Stop only when no open ticket is startable (unblocked with closed or in-flight dependencies) — the stop-gate enforces this for you.`;
@@ -470,6 +470,8 @@ function registerLiveness(pi: ExtensionAPI): void {
 			sessionCfg = loadConfig(cwd) ?? undefined;
 			dir = sessionCfg ? resolveState(cwd) : undefined;
 			if (!dir || !sessionCfg) return;
+			// A new session gets every stop-gate instruction again (ticket #184).
+			resetDriveRepeat(sessionCfg.root);
 			// The session folders (spec 2026-12-10-state-dir-variables §3): resolved ONCE, now,
 			// and recorded in the sidecar. Unresolved ⇒ no record: every devloop tool then
 			// refuses with the same error (the session does not start — fail closed).

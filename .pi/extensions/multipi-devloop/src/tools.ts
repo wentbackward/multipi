@@ -45,8 +45,8 @@ import {
 	writeCounter,
 	resetCounter,
 	driveStatePath,
-	readDriveState,
-	writeDriveState,
+	readClauseBlocks,
+	writeClauseBlocks,
 	resetDriveState,
 	readLoopHolds,
 	readGatePipeline,
@@ -2055,10 +2055,10 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 		// clause, and a done entry with no RUNNING review drives the review clause (the #121/
 		// #124 shapes, now owned by the classification in stopgate.ts).
 		const storeOn = scenariosOn(cfg);
-		// Repeat-breaker state (ticket #147): persisted next to the bounded counter file (it
-		// survives session restarts; any change to the drive state resets the count).
+		// Repeat-breaker state (tickets #147, #184): one count for each drive clause, persisted
+		// next to the bounded counter file. A new orchestrator session clears it.
 		const dpath = driveStatePath(ctx.cfg.root);
-		const dstate = readDriveState(dpath);
+		const dcounts = readClauseBlocks(dpath);
 		// Declared orchestrator holds (ticket #164): the raw registry read (missing/corrupt ⇒
 		// []) plus the expiry facts — every ticket whose dispatch entry is terminal. Expiry is
 		// evaluated inside the gate, BEFORE any suppression (the anti-masking invariant).
@@ -2120,8 +2120,8 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			cap: cfg.heavy.slots,
 			scenariosOn: storeOn,
 			covered: storeOn ? coveredTicketsFromScan(scanStore(ctx.paths.scenariosDir)) : [],
-			lastDriveFingerprint: dstate?.fp,
-			driveBlocks: dstate?.n ?? 0,
+			clauseBlocks: dcounts,
+			now: Date.now(),
 			holds: readLoopHolds(ctx.stateDir),
 			holdBlockersTerminal,
 			// The gate pipeline (ticket #176): APPROVE'd reviews + train-record riders read
@@ -2130,33 +2130,29 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			stageWork,
 			planWork,
 		});
+		// The clause counts that stay: only the keys that exist now (ticket #184). A clause
+		// whose tickets changed has a new key, so its count starts again.
+		const keep = (live: string[]): Record<string, number> => Object.fromEntries(Object.entries(dcounts).filter(([k]) => live.includes(k)));
 		if (decision.action === "pass") {
 			if (decision.gaveUp) {
-				// The exhausted red-fast-check/dirty clause gives up BEFORE classifying the
-				// drive: that settle never evaluated the drive state, so its repeat file
-				// survives — a green return under the identical fingerprint CONTINUES the
-				// K-cycle (n=K → release) instead of re-burning a full 3-block cycle (ticket
-				// #147 review round 2).
+				// The exhausted red-fast-check/dirty clause gives up BEFORE the drive is read:
+				// the clause counts stay as they are.
 				resetCounter(counterPath(ctx.cfg.root));
 			} else {
-				// A passed settle that DID evaluate the drive (the K-cycle release or a
-				// settle where no clause drives) ends the repeat state: a drive state that
-				// vanishes and later returns must restart the K-cycle from block 1, not
-				// inherit a stale (fingerprint, K) — the audit line's "any change re-blocks"
-				// promise (ticket #147 review follow-up). The non-gaveUp pass is the only
-				// path that clears the file.
-				resetDriveState(dpath);
+				writeClauseBlocks(dpath, keep(decision.liveKeys ?? []));
 			}
-			// The K-repeat release audit rides the console — never the bounded-counter file.
+			// The audit line rides the console — never the bounded-counter file.
 			if (decision.audit) console.error(decision.audit);
 			return undefined; // let the agent settle
 		}
 		if (decision.bumpCounter) {
 			const cp = counterPath(ctx.cfg.root);
 			writeCounter(cp, readCounter(cp) + 1);
-		} else if (decision.fingerprint) {
-			// A drive block: advance the repeat state (a fresh fingerprint restarts the count).
-			writeDriveState(dpath, decision.fingerprint, (dstate && dstate.fp === decision.fingerprint ? dstate.n : 0) + 1);
+		} else if (decision.keys) {
+			// A drive block: each clause in the message has one more nudge.
+			const next = keep(decision.liveKeys ?? []);
+			for (const k of decision.keys) next[k] = (next[k] ?? 0) + 1;
+			writeClauseBlocks(dpath, next);
 		}
 		return {
 			entries: [{ type: "custom_message", customType: "devloop-stop-gate", content: decision.message, display: true }],
@@ -2166,6 +2162,16 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 		// A broken gate must never wedge the agent: fail open, report loudly.
 		console.error(`devloop stop-gate error (settling anyway): ${(e as Error).message}`);
 		return undefined;
+	}
+}
+
+/** A new orchestrator session gets every drive instruction again (ticket #184): the
+ * clause counts of the session before it are cleared. Best effort. */
+export function resetDriveRepeat(root: string): void {
+	try {
+		resetDriveState(driveStatePath(root));
+	} catch {
+		/* not a git repository, or no state: nothing to clear */
 	}
 }
 

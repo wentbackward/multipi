@@ -1722,6 +1722,33 @@ test("stop gate: the K-cycle release clears the repeat state — a drive state t
 	} finally { fx.cleanup(); }
 });
 
+test("stop gate (#184): a clause that is quiet after 3 nudges stays quiet when a child of ANOTHER ticket starts and ends", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Approved, cannot be gated now");
+		const other = createIssue(fx, "Another ticket in flight");
+		execFileSync("gh", ["issue", "edit", String(n), "--add-label", "dl/approved"], { cwd: fx.repo, stdio: "pipe" });
+		const running = (pid: number) => ({ [String(other)]: { pid, role: "implementer", branch: `feat/${other}-x`, worktree: "/wt", startedAt: 1000, status: "running" } });
+		plantDispatch(ctx, running(process.pid));
+		for (const k of [1, 2, 3]) {
+			const d = await evaluateSettle(ctx.cwd);
+			assert.ok(d, `settle ${k} nudges`);
+			assert.ok(d!.entries[0].content.includes(`[${k}/3] `) && d!.entries[0].content.includes(`await the gate: #${n}`), d!.entries[0].content);
+		}
+		assert.equal(await evaluateSettle(ctx.cwd), undefined, "the 4th settle passes");
+		// The other child ends (its entry turns terminal: the dispatch clause appears for it).
+		plantDispatch(ctx, running(await deadPid()));
+		const d = await evaluateSettle(ctx.cwd);
+		assert.ok(d, "the other ticket's own clause nudges");
+		assert.ok(!d!.entries[0].content.includes(`#${n}`), `the quiet gate clause does not come back: ${d!.entries[0].content}`);
+		// The other child runs again: nothing nudges, the gate clause is still quiet.
+		plantDispatch(ctx, running(process.pid));
+		assert.equal(await evaluateSettle(ctx.cwd), undefined, "still quiet after the running count changed twice");
+	} finally { fx.cleanup(); }
+});
+
 test("stop gate: an exhausted red-check pass (gaveUp) leaves the drive-repeat state INTACT — a returned identical fingerprint CONTINUES the K-cycle to release instead of re-burning 3 blocks (ticket #147 review round 2)", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
 	setupEnv(fx);

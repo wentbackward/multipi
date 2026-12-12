@@ -6416,6 +6416,23 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
   else
     fail "board expired hold: $(grep -F holds <<<"$HOLD_BOARD_OUT")"
   fi
+  # 5b) ticket #184: a hold `until: closed` stays on the board when the blocker's child
+  # entry is terminal (jq and no-jq readers agree).
+  holdplant done $(( 6 * 3600 * 1000 ))
+  sed -i 's/}]$/,"until":"closed"}]/' "$HOLD_STATE/loop-holds.json"
+  for nj in "" nojq; do
+    holdboard $nj
+    echo "$HOLD_BOARD_OUT" | grep -qE "holds: #$HOLD_N held .*\(blocker #$HOLD_B, until it is closed\)" && \
+      pass "board (#184${nj:+, no jq}): a hold until closed renders with a terminal blocker entry" || \
+      fail "board until-closed hold${nj:+ (no jq)}: $(grep -F -e holds -e Q: <<<"$HOLD_BOARD_OUT" || echo '<none>')"
+  done
+  sed -i 's/"until":"closed"/"until":"never"/' "$HOLD_STATE/loop-holds.json"
+  holdboard
+  if ! echo "$HOLD_BOARD_OUT" | grep -qF "holds:"; then
+    pass "board (#184): a hold with an unknown until value is malformed and does not render"
+  else
+    fail "board malformed until: $(grep -F holds <<<"$HOLD_BOARD_OUT")"
+  fi
   # 6) UNTRACKED blocker (review round 1 MUST FIX 1): a typo'd/deleted blocker, or a PR
   # number written as an issue number, is ABSENT from the open-issue list — and that set
   # is {closed} ∪ {untracked}. The gate expires only on positive closed knowledge, so the

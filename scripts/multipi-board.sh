@@ -249,10 +249,12 @@ hrows() {
       | select((.reason | type) == "string")
       | select((.heldAt | type) == "number" and (.heldAt >= 0))
       | select(.blocker | posint)
+      | select((has("until") | not) or .until == "closed")
       | [((.tickets | map(tostring) | join(","))),
          (.reason | gsub("[\n\r|]"; " ")),
          ((.heldAt | if floor == . then floor else . end) | tostring),
-         (.blocker | tostring)]
+         (.blocker | tostring),
+         (.until // "")]
       | join("|")' "$f" 2>/dev/null
   else
     python3 -I -c 'import json, math, sys
@@ -279,9 +281,12 @@ for e in d:
     b = e.get("blocker")
     if not posint(b):
         continue
+    u = e.get("until", "")
+    if u not in ("", "closed"):
+        continue
     r = r.replace("\n", " ").replace("\r", " ").replace("|", " ")
     hs = str(int(h)) if isinstance(h, int) or h.is_integer() else repr(h)
-    print(",".join(str(x) for x in t) + "|" + r + "|" + hs + "|" + str(b))' "$f" 2>/dev/null
+    print(",".join(str(x) for x in t) + "|" + r + "|" + hs + "|" + str(b) + "|" + u)' "$f" 2>/dev/null
   fi
 }
 
@@ -544,7 +549,7 @@ done
 # machine-verifiable wait (its genuinely-stuck shape expires into the gate's nudge on its
 # own), so this section is visibility, never a gate.
 hf="$DL_STATE/loop-holds.json"
-while IFS='|' read -r htk hrsn hhda hblk; do
+while IFS='|' read -r htk hrsn hhda hblk huntil; do
   [ -n "$htk" ] && [ -n "$hblk" ] || continue
   # Expiry 1: the blocker is CLOSED — only on POSITIVE closed knowledge (the closed-issue
   # list). Absence from the open-issue list is {closed} ∪ {untracked}, and reading it as
@@ -557,8 +562,9 @@ while IFS='|' read -r htk hrsn hhda hblk; do
   fi
   # Expiry 2: the blocker's dispatch entry exists and is terminal (no entry = unverifiable
   # = active). A "running" entry whose pid is dead counts as terminal — the same reclaim
-  # reconcileState persists for the gate (review #164 round 1 nit 2).
-  if [ "$h_expired" -eq 0 ] && [ -f "$df" ]; then
+  # reconcileState persists for the gate (review #164 round 1 nit 2). A hold
+  # `until: closed` (ticket #184) has no expiry 2: only the closed blocker ends it.
+  if [ "$h_expired" -eq 0 ] && [ "$huntil" != closed ] && [ -f "$df" ]; then
     h_bst=$(djf "$df" "$hblk" status)
     if [ -n "$h_bst" ] && [ "$h_bst" != running ]; then
       h_expired=1
@@ -579,7 +585,8 @@ while IFS='|' read -r htk hrsn hhda hblk; do
     [ "$hold_ms" -gt 0 ] && [ "$h_d" -gt "$hold_ms" ] && h_stale=1
     ;;
   esac
-  printf 'holds: %s held %s — %s (blocker #%s)\n' "$h_tl" "$h_age" "${hrsn:--}" "$hblk"
+  h_un=""; [ "$huntil" = closed ] && h_un=", until it is closed"
+  printf 'holds: %s held %s — %s (blocker #%s%s)\n' "$h_tl" "$h_age" "${hrsn:--}" "$hblk" "$h_un"
   [ "$h_stale" -eq 1 ] && printf '  └─ Q: HOLD %s held %s — %s — the blocker #%s is still the right constraint?\n' "$h_tl" "$h_age" "${hrsn:--}" "$hblk"
 done < <(hrows "$hf" || true)
 

@@ -115,8 +115,21 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   `fast_check` failing → one forced continuation with the failure tail; (2) dirty tree (when
   `stop_gate.require_clean_tree`) → one forced continuation; (1) and (2) are bounded by
   `stop_gate.max_blocks` (counter in the git common dir, resets when green). (3) **Loop drive**:
-  a startable ticket (its dependencies done — §13 "Ticket dependencies") exists and an implementer slot is free → one forced continuation —
-  *unbounded*, because that is the loop's job. A delivered (done) branch whose ticket still sits
+  a startable ticket (its dependencies done — §13 "Ticket dependencies") exists and an implementer slot is free → one forced continuation.
+  The drive never uses the `max_blocks` counter. **Repeat limit** (tickets #147, #184): each
+  drive clause (plan, dispatch, review, stage, stage changes, gate, merge) has its own count,
+  keyed by the clause name and its OWN tickets (`<git common dir>/devloop-stop-drive`, a JSON
+  object key → count). A clause gives the same instruction at most 3 times
+  (`DRIVE_REPEAT_LIMIT`); then it is quiet until its tickets change. A change in another
+  clause, in the running count or in the cap does not start the count again. When every clause
+  that could nudge is quiet, the gate passes with one audit line on the console. A new
+  orchestrator session clears the counts. Each nudge line starts with `[n/3]`, and the message
+  ends with the time and the way out: if the orchestrator cannot do the instruction, it
+  records a hold or sets `dl/blocked`, gives the reason one time and ends the turn — it does
+  not act against its own judgement. **The gate clause obeys dependencies** (ticket #184): a
+  `dl/approved` ticket is named only when each dependency is closed, or `dl/gated`, or
+  `dl/approved` and ready by the same rule (a chain is followed); if not, the ticket is in no
+  clause and the settle line says which ticket it waits on. A delivered (done) branch whose ticket still sits
   in the review window with no running review also drives (the late-report drive). With the
   scenario store on, "startable" additionally requires a valid `t<n>-` scenario in the store
   (unreadable store covers nothing — fail-closed). **Declared holds** (ticket #164):
@@ -127,11 +140,14 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   runs BEFORE suppression (the anti-masking invariant): a hold whose blocker ticket is closed
   or whose blocker dispatch entry is terminal expires at gate-read time and its tickets nudge
   again the same turn. Only the dispatch clause is affected — the review/gate/merge clauses
-  own pipeline work and ignore holds. **Review stages** (§8): for a `dl/in-review` ticket whose
+  own pipeline work and ignore such a hold. A hold that carries `"until": "closed"` (ticket
+  #184; any other value makes the entry malformed) withholds its tickets from EVERY drive
+  clause and expires only when the blocker ticket is closed; the board lists it with
+  `until it is closed`. **Review stages** (§8): for a `dl/in-review` ticket whose
   stored review is APPROVE and whose branch is at rest, each REQUIRED stage that is `pending`
   drives ("#n awaiting stage <name>", with the `devloop_dispatch {stage, ticket}` call), and
   one that asked for changes on the current content drives the implementer's fix round
-  instead; both are part of the drive fingerprint. A ticket whose implementer finished AFTER
+  instead; each is its own drive clause. A ticket whose implementer finished AFTER
   its review landed while a stage record says CHANGES has a stale APPROVE: it leaves the gate
   pipeline, so the review clause asks for the re-review first. **Gate pipeline** (ticket #176): a ticket whose latest
   stored review verdict is APPROVE (`reports/review-<n>.md`) or whose branch (`feat/<n>…`)
