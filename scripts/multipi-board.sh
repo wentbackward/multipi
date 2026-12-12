@@ -433,21 +433,15 @@ for i in $idx_other; do
   has_lbl dl/in-progress "$lbls" && cnt_prog=$((cnt_prog + 1))
 done
 
-# bd_question I: the first line of the blocking question of ticket index I. The report
-# lands as the NEWEST comment (it supersedes the body); extraction is the shared
-# dl_blocked_question (lib/common.sh) — the watch's blocked-nudge (ticket #104) uses the
-# same rule, so both operator surfaces show the same question.
+# bd_question I: the first line of the blocking question of ticket index I. The comments
+# are read from the newest to the oldest, then the body (ticket #183); extraction is the
+# shared dl_blocked_question_thread (lib/common.sh) — the watch's blocked-nudge (ticket
+# #104) uses the same rule, so both operator surfaces show the same question.
 bd_question() {
-  local i=$1 n ctext="" cview cc
+  local i=$1 n cview=""
   n=${T_NUM[i]}
-  if [ "$have_gh" -eq 1 ]; then
-    if cview=$(gh issue view "$n" --json comments 2>/dev/null); then
-      cc=$(( $(printf '%s\n' "$cview" | grep -oE '"body"[[:space:]]*:' | wc -l) ))
-      # issue view's top level is an OBJECT (unlike the issue-list array): comments.N.body
-      [ "$cc" -gt 0 ] && ctext=$(json_get "comments.$((cc - 1)).body" <<<"$cview")
-    fi
-  fi
-  dl_blocked_question "${ctext:-${T_BODY[i]}}"
+  [ "$have_gh" -eq 1 ] && cview=$(gh issue view "$n" --json comments 2>/dev/null || true)
+  dl_blocked_question_thread "$cview" "${T_BODY[i]}"
 }
 # bd_branch_for N: the branch of ticket N, from the LOCAL remote refs (no fetch). A
 # candidate is a branch whose slug starts with "<N>[-_.]"; the candidate carrying an

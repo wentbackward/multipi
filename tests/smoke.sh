@@ -5705,6 +5705,21 @@ expect "blocked seam: 08 does not crash the check (invalid octal), rc 0" "0" "$L
   fail "a leading-zero seam honoured 08 as 8 ms and woke a ticket under the 4h default" || \
   pass "blocked: a leading-zero MULTIPI_WATCH_BLOCKED_MS fell back to the default (silently, no crash)"
 
+# (f3b) ticket #183: the question is in an OLDER comment; a newer comment has no question.
+BLGH_Q="$work/blgh-q"; mkdir -p "$BLGH_Q"
+nq=$(bgh_issue "$BLGH_Q" "Question earlier in the thread" "Implementer report; the loop parked.")
+FAKE_GH_DIR="$BLGH_Q" gh issue comment "$nq" --body "## Questions
+Which bucket holds the fixtures?" >/dev/null
+FAKE_GH_DIR="$BLGH_Q" gh issue comment "$nq" --body "Orchestrator note: parked for the operator." >/dev/null
+printf '%s dl/blocked\n' "$LV_BISO" >"$BLGH_Q/timeline/$nq"
+LV_NOW=$((TB + 5 * 86400000))
+lvfresh
+mkstate idle 1000 0 0
+lvwatch FAKE_GH_DIR="$BLGH_Q" GH_REPO=owner/fixture
+expect "blocked (#183): the nudge names the question of an older comment" \
+  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Which bucket holds the fixtures?". Resume or drop it.' \
+  "$(wk_first_msg)"
+
 # (f4) dedupe: at most one wake per ticket per 24h (ledger: the watch log), then re-arm.
 # The three steps SHARE the ledger (no lvfresh between them): wake → +1h skip → +25h re-wake.
 LV_NOW=$((TB2 + 61000))
@@ -6248,6 +6263,32 @@ expect "board rc 1 unchanged with the question moved to a comment" "1" "$BOARD_R
 echo "$BOARD_OUT" | grep -qF "└─ Q: Is the bound of 480 minutes right?" && \
   pass "board: the blocking question prefers the comment over the body" || \
   fail "board Q comment: $(grep -F 'Q:' <<<"$BOARD_OUT")"
+
+# Ticket #183: a LATER comment with no question does not hide the question.
+FAKE_GH_DIR="$BDGH" gh issue comment 1 --body "Orchestrator note: parked until the operator answers." >/dev/null
+board
+echo "$BOARD_OUT" | grep -qF "└─ Q: Is the bound of 480 minutes right?" && \
+  pass "board (#183): a newer comment with no question does not hide the question of an older comment" || \
+  fail "board Q thread: $(grep -F 'Q:' <<<"$BOARD_OUT" || echo '<none>')"
+# The thread reader itself (the board and the watcher share it).
+qthread() { bash -c '. "$1/scripts/lib/common.sh"; dl_blocked_question_thread "$2" "$3"' _ "$plugin" "$1" "$2"; }
+expect "question thread (#183): the body question shows under a newer comment with no question" \
+  "Keep the cache?" \
+  "$(qthread '{"comments":[{"body":"A note. No question here."}]}' "$(printf 'Report.\n\n## Questions\nKeep the cache?')")"
+expect "question thread (#183): two comments with a marker — the newer one wins" \
+  "Second question?" \
+  "$(qthread '{"comments":[{"body":"## Questions\nFirst question?"},{"body":"STATUS: BLOCKED — Second question?"}]}' "Body.")"
+expect "question thread (#183): a newer plain '?' line does not hide an older marked question" \
+  "Which port is correct?" \
+  "$(qthread '{"comments":[{"body":"## Questions\nWhich port is correct?"},{"body":"Any news?"}]}' "Body.")"
+expect "question thread (#183): no marker in any text — the newest line ending in '?' wins" \
+  "Newer plain?" \
+  "$(qthread '{"comments":[{"body":"Older plain?"},{"body":"Newer plain?"}]}' "Body?")"
+expect "question thread (#183): no question in any text" \
+  "(no question found in issue)" \
+  "$(qthread '{"comments":[{"body":"A note."}]}' "A body.")"
+expect "question thread (#183): no comment view (gh down) — the body decides" \
+  "Body question?" "$(qthread '' "Body question?")"
 
 # (g) precedence: blocked AND a red last gate ⇒ rc 2 (the red pipeline shadows the waiting)
 printf 'result=red ts=%s detail=smoke logdir=%s\n' "$GLTS" "$bddir_state/logs" >"$bddir_state/gate-last.txt"

@@ -181,3 +181,5 @@ repository: the state files do not move.
 - The implementer's report file now ends with the line of the PR that the loop opened
   (`PR: opened PR for <branch>: <title>`). The expected-minutes key of the analyst is
   corrected (`nalyst` → `analyst`; the value is the same, 15).
+- The board and the blocked-ticket nudge now find the blocking question in the whole ticket
+  thread. A later comment with no question does not hide it (#183).

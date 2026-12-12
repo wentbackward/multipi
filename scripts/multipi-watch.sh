@@ -334,13 +334,13 @@ bl_check() {
       wlog "$now" "BLOCKED-SKIP n=$num"
       i=$((i + 1)); continue
     fi
-    # The question (newest comment supersedes the body — the board's same rule) and the
+    # The question (comments newest to oldest, then the body — the board's same rule) and the
     # resumable claim (every Depends-on verifiably CLOSED; unverifiable ⇒ never claimed).
     cview=$(gh issue view "$num" --json comments 2>/dev/null || true)
     cc=$(( $(printf '%s\n' "$cview" | grep -oE '"body"[[:space:]]*:' | wc -l) ))
     ctext=""
     [ "$cc" -gt 0 ] && ctext=$(json_get "comments.$((cc - 1)).body" <<<"$cview")
-    q=$(dl_blocked_question "${ctext:-$body}")
+    q=$(dl_blocked_question_thread "$cview" "$body")
     resumed=0
     deps=$({ printf '%s\n' "$ctext"; printf '%s\n' "$body"; } | dl_deps_from_text)
     if [ -n "$deps" ]; then

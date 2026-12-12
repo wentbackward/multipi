@@ -319,27 +319,63 @@ dl_note_file() {
   printf '%s/pr-%s.md\n' "$d" "${1//\//_}"
 }
 
-# dl_blocked_question TEXT -> the blocking-question line of an implementer's BLOCKED
-# report: the first non-empty line of the "## Questions" section, else the
-# "STATUS: BLOCKED — reason" line, else the first line ending in "?", else
-# '(no question found in issue)'. Shared by the operator surfaces (multipi-board.sh's
-# "└─ Q:" line, multipi-watch.sh's blocked-nudge, ticket #104) — one implementation,
-# no drift.
-dl_blocked_question() {
+# The blocking question of a dl/blocked ticket. Shared by the operator surfaces
+# (multipi-board.sh's "└─ Q:" line, multipi-watch.sh's blocked-nudge, ticket #104) — one
+# implementation, no drift.
+#
+# dl_question_marked TEXT -> the question that a MARKER names: the first non-empty line of
+# the "## Questions" section, else the text after "STATUS: BLOCKED". rc 1 (nothing printed)
+# when the text holds no marker.
+dl_question_marked() {
   local q
   q=$(printf '%s\n' "$1" | awk '
     /^## Questions[[:space:]]*$/ {f = 1; next}
     f {sub(/^[[:space:]]+/, ""); if (length($0) > 0) {print; exit}}')
   [ -n "$q" ] && { printf '%s' "$q"; return 0; }
   q=$(printf '%s\n' "$1" | grep -m1 -E '^STATUS:[[:space:]]*BLOCKED' || true)
-  if [ -n "$q" ]; then
-    printf '%s\n' "$q" \
-      | sed -E 's/^STATUS:[[:space:]]*BLOCKED[[:space:]]*[-—–][[:space:]]*//' \
-      | sed -E 's/^STATUS:[[:space:]]*BLOCKED[[:space:]]*//'
-    return 0
-  fi
+  [ -n "$q" ] || return 1
+  printf '%s\n' "$q" \
+    | sed -E 's/^STATUS:[[:space:]]*BLOCKED[[:space:]]*[-—–][[:space:]]*//' \
+    | sed -E 's/^STATUS:[[:space:]]*BLOCKED[[:space:]]*//'
+}
+
+# dl_question_plain TEXT -> the first line ending in "?". rc 1 when there is none.
+dl_question_plain() {
+  local q
   q=$(printf '%s\n' "$1" | grep -m1 -E '\?[[:space:]]*$' || true)
-  [ -n "$q" ] && { printf '%s' "$q"; return 0; }
+  [ -n "$q" ] || return 1
+  printf '%s' "$q"
+}
+
+# dl_blocked_question TEXT -> the question of ONE text: the marker rule, else the plain
+# rule, else '(no question found in issue)'.
+dl_blocked_question() {
+  dl_question_marked "$1" && return 0
+  dl_question_plain "$1" && return 0
+  printf '(no question found in issue)'
+}
+
+# dl_blocked_question_thread VIEWJSON BODY -> the question of a ticket THREAD (ticket #183).
+# VIEWJSON is the output of `gh issue view <n> --json comments` (may be empty); BODY is the
+# ticket body. The texts are read from the newest comment to the oldest, then the body:
+# the newest text with a marker wins; with no marker in any text, the newest text with a
+# line ending in "?" wins. A later comment with no question does not hide the question.
+# At most the 50 newest comments are read.
+dl_blocked_question_thread() {
+  local view=$1 body=$2 cc=0 i lo t
+  local -a texts=()
+  [ -n "$view" ] && cc=$(( $(printf '%s\n' "$view" | grep -oE '"body"[[:space:]]*:' | wc -l) ))
+  lo=$((cc > 50 ? cc - 50 : 0))
+  i=$((cc - 1))
+  while [ "$i" -ge "$lo" ]; do
+    # issue view's top level is an OBJECT (unlike the issue-list array): comments.N.body
+    t=$(json_get "comments.$i.body" <<<"$view")
+    [ -n "$t" ] && texts+=("$t")
+    i=$((i - 1))
+  done
+  texts+=("$body")
+  for t in "${texts[@]}"; do dl_question_marked "$t" && return 0; done
+  for t in "${texts[@]}"; do dl_question_plain "$t" && return 0; done
   printf '(no question found in issue)'
 }
 

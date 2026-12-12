@@ -775,7 +775,11 @@ own rc 2. The named scripts remain fully standalone.
   offline-friendly (gh degrades to a local-only render). rc 0 nothing needs the human · 1 ≥1
   `dl/blocked` (rendered first, with its question) · 2 last gate RED, an over-bound child,
   or a wake-inbox intent past its escalation grace (ticket #163: nothing is consuming) —
-  2 shadows 1 · 4 bad usage / unreadable state. Declared holds (ticket #164) render as
+  2 shadows 1 · 4 bad usage / unreadable state. The blocking question (ticket #183; the
+  watcher's blocked nudge uses the same reader, `dl_blocked_question_thread`) is read from
+  the comments, newest to oldest, then the body: the newest text with a marker (a
+  `## Questions` section or a `STATUS: BLOCKED` line) wins; with no marker in any text, the
+  newest text with a line ending in `?` wins. Declared holds (ticket #164) render as
   `holds: …` lines (ticket, age, reason, blocker) with the gate's expiry rule applied —
   an expired hold (blocker POSITIVELY closed on the tracker, or its dispatch entry
   terminal — a dead-running entry counts as terminal, the reconcileState reclaim) does
