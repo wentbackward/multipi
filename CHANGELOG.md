@@ -178,3 +178,6 @@ repository: the state files do not move.
 - New script: `scripts/ticket-deps.sh <ticket>...` sets the native edges from the body line.
   The orchestrator runs it after it raises tickets. For tickets that exist already, run it
   one time with their numbers.
+- The implementer's report file now ends with the line of the PR that the loop opened
+  (`PR: opened PR for <branch>: <title>`). The expected-minutes key of the analyst is
+  corrected (`nalyst` → `analyst`; the value is the same, 15).

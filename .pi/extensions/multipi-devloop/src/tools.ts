@@ -86,6 +86,16 @@ export interface ToolContext {
 /** DEFAULT when no config resolves at all (spec 2026-11-15 §2: absent ⇒ 45). */
 const DEFAULT_TOOL_TIMEOUT_MINUTES = 45;
 
+/** Soft per-role duration hints for the receipt (a hint, not a timer — the child's silence
+ * watchdog, the board's OVER BOUND tag and devloop_cancel are the real net for a stuck child). */
+const EXPECTED_MINUTES: Record<string, number> = {
+	implementer: 45,
+	"code-reviewer": 15,
+	verifier: 20,
+	analyst: 15,
+	"scenario-writer": 15,
+};
+
 /**
  * Explicit test seam (tools.test.ts single-construction pin): counts buildContext calls.
  * The bound probe and the guarded run historically constructed the context TWICE per
@@ -95,6 +105,9 @@ const DEFAULT_TOOL_TIMEOUT_MINUTES = 45;
 export const testSeams = {
 	/** buildContext invocations (the single-construction pin counts deltas of this). */
 	contextBuilds: 0,
+	/** The per-role duration table: the unit test pins that each built-in role has its OWN
+	 * key (a mistyped key falls back to 15 with no error). Read-only to callers. */
+	expectedMinutes: EXPECTED_MINUTES,
 };
 
 export function buildContext(cwd: string): ToolContext {
@@ -204,16 +217,6 @@ export function noteFilePath(ctx: ToolContext, branch: string): string {
 
 /** Abort controllers for children this session spawned (session-lifetime registry). */
 const controllers = new Map<string, AbortController>();
-
-/** Soft per-role duration hints for the receipt (a hint, not a timer — the child's silence
- * watchdog, the board's OVER BOUND tag and devloop_cancel are the real net for a stuck child). */
-const EXPECTED_MINUTES: Record<string, number> = {
-	implementer: 45,
-	"code-reviewer": 15,
-	verifier: 20,
-	nalyst: 15,
-	"scenario-writer": 15,
-};
 
 /** The child's full report file (the receipt names it; written on completion). */
 export function reportFilePath(ctx: ToolContext, key: string): string {
@@ -351,11 +354,20 @@ async function implementerCompletion(ctx: ToolContext, key: string, entry: Dispa
 	}
 	if (verdict === "done") {
 		try {
-			execFileSync("bash", [path.join(ctx.scriptsDir, "open-pr.sh"), branch], {
+			const prOut = execFileSync("bash", [path.join(ctx.scriptsDir, "open-pr.sh"), branch], {
 				cwd: ctx.cfg.root,
 				env: process.env,
 				stdio: ["ignore", "pipe", "pipe"],
-			});
+			}).toString();
+			// The report file is the record of the run: it names the PR that this step opened
+			// (or found). The line is the script's own, so the two cannot differ.
+			const prLine = prOut.split("\n").find((l) => l.startsWith("opened PR for ") || /^PR for .* exists$/.test(l));
+			if (prLine) {
+				updateState(ctx.stateDir, (st) => {
+					const e = st[key];
+					if (e && e.status !== "running") e.report = `${(e.report ?? "").replace(/\n+$/, "")}\n\nPR: ${prLine}`.replace(/^\n+/, "");
+				});
+			}
 			// The try covers BOTH the PR open and the lifecycle label set; the warn names the
 			// step neutrally (ticket #143 review round 2: a label failure after a successful
 			// PR open must not read as a PR failure).

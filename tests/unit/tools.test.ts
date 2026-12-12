@@ -407,6 +407,31 @@ test("dispatch returns a receipt in bounded time with the child left running (fi
 	}
 });
 
+test("dispatch receipts: each built-in role has its own expected-minutes key", () => {
+	const table = testSeams.expectedMinutes;
+	for (const role of ["implementer", "code-reviewer", "verifier", "analyst", "scenario-writer"]) {
+		assert.ok(Object.prototype.hasOwnProperty.call(table, role), `role '${role}' has its own key (a mistyped key falls back to 15 with no error)`);
+		assert.ok(Number.isFinite(table[role]) && table[role] > 0, `${role}: a positive number`);
+	}
+});
+
+test("implementer completion: the report file names the PR that was opened", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "PR line in report");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		assert.equal((await waitTerminal(ctx, String(n))).status, "done");
+		const p = path.join(ctx.stateDir, "reports", `${n}.md`);
+		for (let i = 0; i < 400 && !existsSync(p); i++) await new Promise((r) => setTimeout(r, 25));
+		const report = readFileSync(p, "utf8");
+		assert.match(report, new RegExp(`PR: opened PR for feat/${n}-pr-line-in: `), report);
+		assert.match(report, /STATUS: DONE/);
+	} finally { fx.cleanup(); }
+});
+
 test("a completed child's report is presented exactly once at the next collection (ledger-pinned, #133)", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
