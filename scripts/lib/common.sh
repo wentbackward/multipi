@@ -283,6 +283,34 @@ dl_gate_dir() {
   fi
 }
 
+# dl_deps_from_text < TEXT -> the dependency numbers of the FIRST reference cluster after
+# each "Depends on" marker (deduped, one per line, order preserved). The marker is read in
+# any case, with an optional colon ("Depends on: #2" — ticket #182). The cluster is the
+# run of "#<n>" refs that follows — separated by whitespace, commas or "and" only; the
+# first other token (a paren, prose, a sentence break) ends it, so
+# "Depends on #2 (see #3 for the related note)" yields #2 ALONE: a parenthetical mention
+# is context, not a dependency, and claiming it risks the false "now resumable". The
+# consumer decides what the list earns: with MORE THAN 10 distinct dependencies the
+# watcher refuses the resumable claim (an unverifiable list — see bl_check). The
+# extension's depsFromBody (extension/src/issues.ts) reads by the same rule.
+dl_deps_from_text() {
+  awk '
+    tolower($0) ~ /depends on/ {
+      s = substr($0, index(tolower($0), "depends on") + 10)
+      if (match(s, /^[[:space:]]*:/)) s = substr(s, RSTART + RLENGTH)
+      for (;;) {
+        if (match(s, /^[[:space:],]+/)) { s = substr(s, RSTART + RLENGTH); continue }
+        if (match(s, /^[Aa][Nn][Dd][[:space:]]+#/)) { s = substr(s, RSTART + RLENGTH - 1); continue }
+        if (match(s, /^#[0-9]+/)) {
+          print substr(s, 2, RLENGTH - 1)
+          s = substr(s, RSTART + RLENGTH)
+          continue
+        }
+        break
+      }
+    }' | awk '!seen[$0]++'
+}
+
 # dl_note_file BRANCH: the PR notes file of a branch (slashes become underscores).
 # rc 1 (nothing printed) when the notes folder does not resolve.
 dl_note_file() {

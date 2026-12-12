@@ -5755,7 +5755,7 @@ expect "blocked resumable: the log flags resumed=1" "1" "$(grep -cF ' BLOCKED n=
 # (f6) mixed deps: one dep still OPEN → NOT claimed (the plain line, resumed=0)
 BLGH_X="$work/blgh-mixed"; mkdir -p "$BLGH_X"
 FAKE_GH_DIR="$BLGH_X" gh issue create "Two dependencies" "Waiting on two tickets.
-Depends on #2, #4
+Depends on: #2, #4
 
 ## Questions
 Can we start either?" >/dev/null

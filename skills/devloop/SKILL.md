@@ -37,8 +37,8 @@ and act on them.
 
 ## 1. Tickets
 
-- One GitHub issue per work item: acceptance criteria as a checklist, `Depends on #n` lines in the
-  body for dependencies, sensible labels. You create issues mechanically (`gh issue create`); the
+- One GitHub issue per work item: acceptance criteria as a checklist, a `Depends on #n` line in the
+  body for dependencies (several: `Depends on #n, #m`), sensible labels. You create issues mechanically (`gh issue create`); the
   CONTENT comes from the analyst (§1.1) or from the user's steer (§8). You do not invent scope
   yourself.
 
@@ -75,9 +75,11 @@ end with a `<!-- multipi:vars … -->` line, copy the `multipi:vars` line from t
 every ticket body, unchanged — the loop reads the ticket's variables from it):
 
 1. `gh issue create` with the planned title and a body carrying the plan's `Why`, the acceptance
-   criteria as `- [ ]` checkboxes, `Depends on #<numbers>` (resolve titles to the numbers as you
-   create, in order), the `Size: S|M` line and the `Visual: yes|no` line. Keep the body verbatim
-   from the plan — no rewriting.
+   criteria as `- [ ]` checkboxes, the dependency line, the `Size: S|M` line and the
+   `Visual: yes|no` line. Keep the body verbatim from the plan — no rewriting — with ONE
+   exception: in the plan's `Depends on: <titles>` line, replace each title with the number of
+   its ticket (resolve as you create, in order): `Depends on: #12, #13`. `Depends on: none`
+   stays as it is.
 2. Collect the new numbers; `gh issue list` to confirm the board matches the plan.
 3. Comment the plan's **Out of scope** list on the FIRST ticket (scope transparency for humans).
 

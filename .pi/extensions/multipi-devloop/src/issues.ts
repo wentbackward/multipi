@@ -45,6 +45,24 @@ export function listOpenIssues(repo: string): Issue[] {
 	return rows.map((r) => ({ number: r.number, title: r.title, labels: (r.labels ?? []).map((l) => l.name), body: r.body ?? "" }));
 }
 
+/**
+ * The ticket numbers a ticket body depends on (ticket #182). After each "Depends on" marker
+ * (any case, an optional colon) comes a cluster of `#<n>` references, separated by white
+ * space, commas or "and": `Depends on #1`, `Depends on: #1, #2`, `Depends on #1 and #2`. The
+ * first other token ends the cluster, so `Depends on #2 (see #3)` gives 2 alone. Deduped, in
+ * order. The watcher's `dl_deps_from_text` (scripts/lib/common.sh) reads by the same rule.
+ */
+export function depsFromBody(body: string): number[] {
+	const out: number[] = [];
+	for (const m of body.matchAll(/depends on\s*:?((?:(?:\s|,|\band\b)*#\d+)*)/gi)) {
+		for (const r of m[1].matchAll(/#(\d+)/g)) {
+			const n = Number(r[1]);
+			if (!out.includes(n)) out.push(n);
+		}
+	}
+	return out;
+}
+
 export function listClosedIssueNumbers(repo: string): number[] {
 	const rows = ghJson(repo, ["issue", "list", "--state", "closed", "--limit", "200", "--json", "number"]) as { number: number }[];
 	return rows.map((r) => r.number);

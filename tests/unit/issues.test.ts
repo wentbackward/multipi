@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { makeFixture } from "../fixtures.ts";
-import { parseGhOutput, setLifecycleLabel, issueLabels, addLabel, removeLabel } from "../../extension/src/issues.ts";
+import { depsFromBody, parseGhOutput, setLifecycleLabel, issueLabels, addLabel, removeLabel } from "../../extension/src/issues.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..", "..");
@@ -126,4 +126,15 @@ test("setLifecycleLabel is tolerant of absent labels: a fresh, unlabelled issue 
 		assert.doesNotThrow(() => setLifecycleLabel("", n, "dl/in-progress"), "no lifecycle label present is the normal first dispatch, not an error");
 		assert.deepEqual(issueLabels("", n), ["dl/in-progress"]);
 	} finally { fx.cleanup(); }
+});
+
+test("depsFromBody (#182): the colon form, lists and 'and' all give the dependencies; other text ends the cluster", () => {
+	assert.deepEqual(depsFromBody("Why.\nDepends on #12\n"), [12]);
+	assert.deepEqual(depsFromBody("Depends on: #237"), [237], "the colon form");
+	assert.deepEqual(depsFromBody("Depends on: #2, #4\nSize: S"), [2, 4]);
+	assert.deepEqual(depsFromBody("depends on #2 #4 and #6"), [2, 4, 6]);
+	assert.deepEqual(depsFromBody("Depends on #2 (see #3 for the related note)"), [2], "a mention in a parenthesis is not a dependency");
+	assert.deepEqual(depsFromBody("Depends on #2\nDepends on: #2, #5"), [2, 5], "deduped, in order");
+	assert.deepEqual(depsFromBody("Depends on: none\nSee #9."), []);
+	assert.deepEqual(depsFromBody("Depends on: Store notes"), [], "a title is not a number");
 });

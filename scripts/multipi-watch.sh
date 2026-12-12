@@ -266,29 +266,7 @@ if xs:
   fi
 }
 
-# deps_from_text < TEXT -> the dependency numbers of the FIRST reference cluster after
-# each "Depends on" marker (deduped, one per line, order preserved). The cluster is the
-# run of "#<n>" refs immediately following the marker — separated by whitespace or
-# commas only; the first non-ref token (a paren, prose, a sentence break) ends it, so
-# "Depends on #2 (see #3 for the related note)" yields #2 ALONE: a parenthetical mention
-# is context, not a dependency, and claiming it risks the false "now resumable". The
-# consumer decides what the list earns: with MORE THAN 10 distinct dependencies the
-# resumable claim must be refused (an unverifiable list — see bl_check).
-deps_from_text() {
-  awk '
-    tolower($0) ~ /depends on/ {
-      s = substr($0, index(tolower($0), "depends on") + 10)
-      for (;;) {
-        if (match(s, /^[[:space:],]+/)) { s = substr(s, RSTART + RLENGTH); continue }
-        if (match(s, /^#[0-9]+/)) {
-          print substr(s, 2, RLENGTH - 1)
-          s = substr(s, RSTART + RLENGTH)
-          continue
-        }
-        break
-      }
-    }' | awk '!seen[$0]++'
-}
+# The dependency numbers of a ticket text: dl_deps_from_text (lib/common.sh).
 
 bl_check() {
   # The blocked-ticket nudge (ticket #104). Called by one_shot ONLY after the core check
@@ -364,7 +342,7 @@ bl_check() {
     [ "$cc" -gt 0 ] && ctext=$(json_get "comments.$((cc - 1)).body" <<<"$cview")
     q=$(dl_blocked_question "${ctext:-$body}")
     resumed=0
-    deps=$({ printf '%s\n' "$ctext"; printf '%s\n' "$body"; } | deps_from_text)
+    deps=$({ printf '%s\n' "$ctext"; printf '%s\n' "$body"; } | dl_deps_from_text)
     if [ -n "$deps" ]; then
       # Refuse-to-claim (ticket #104 gate revision): MORE THAN 10 distinct dependencies
       # cannot all be verified — claiming "now resumable" from a truncated list would be
