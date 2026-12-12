@@ -190,3 +190,8 @@ repository: the state files do not move.
   its tickets (review, stage, gate, merge), and ends only when the blocker ticket is closed.
 - The gate nudge names an approved ticket only when its dependencies are closed, approved or
   gated.
+- New tool `devloop_overrule {ticket, stage?, reason}` (#185): the orchestrator can set aside
+  a `CHANGES REQUIRED` verdict of the code review or of one review stage, when the findings
+  give no path forward or are not critical. The reason goes on the ticket as a comment; the
+  status shows `overruled`. It cannot overrule the batch gate. After the update, run
+  `scripts/install.sh <repo>` so that the installed skill has the rule.

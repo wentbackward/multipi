@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { parseReviewVerdict } from "./brief.ts";
+import { readReviewOverrules, reviewOverruled } from "./stages.ts";
 import { collectStream } from "./streamcap.ts";
 
 export interface IssueInfo {
@@ -294,6 +295,7 @@ export function readGatePipeline(stateDir: string, reportsDir: string = path.joi
 		for (const n of xs) tickets.add(n);
 	};
 	// The review-report ledger: one file per review, keyed by the ticket.
+	const overrules = readReviewOverrules(stateDir);
 	let reports: string[];
 	try {
 		reports = readdirSync(reportsDir);
@@ -310,7 +312,8 @@ export function readGatePipeline(stateDir: string, reportsDir: string = path.joi
 			continue;
 		}
 		if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(body)) continue; // binary garbage: not a report
-		if (parseReviewVerdict(body) === "APPROVE") tickets.add(Number(m[1]));
+		// An overruled review (ticket #185) counts as passed, like an APPROVE.
+		if (parseReviewVerdict(body) === "APPROVE" || reviewOverruled(stateDir, Number(m[1]), body, overrules)) tickets.add(Number(m[1]));
 	}
 	// The train records: last-gate artifact (any result) + the green train file.
 	try {
@@ -466,7 +469,7 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 		clauses.push({
 			key: clauseKey("stage-changes", stageChanges.map((w) => `${w.ticket}.${w.stage}`)),
 			emit: true,
-			text: `${stageChanges.length} required stage(s) asked for changes: ${stageChanges.map((w) => `#${w.ticket} (stage ${w.stage})`).join(", ")}. Keep going: re-dispatch the implementer for each ticket (the stage findings are its mission), then the code-reviewer, then the stage again.`,
+			text: `${stageChanges.length} required stage(s) asked for changes: ${stageChanges.map((w) => `#${w.ticket} (stage ${w.stage})`).join(", ")}. Keep going: re-dispatch the implementer for each ticket (the stage findings are its mission), then the code-reviewer, then the stage again. If the findings give no path forward, or are not critical, overrule the stage: devloop_overrule {ticket, stage, reason}.`,
 		});
 	}
 	if (clsEff.approved.length > 0) {

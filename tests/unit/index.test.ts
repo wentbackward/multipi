@@ -70,7 +70,7 @@ function loadChild(role: string | undefined, repo: string) {
 /** A unique, real directory standing in for the scenario store. */
 const storePath = (): string => mkdtempSync(path.join(tmpdir(), "multipi-guard-store-"));
 
-test("extension registers 6 tools, the full orchestrator hook set and the /devloop-agents command", () => {
+test("extension registers 7 tools, the full orchestrator hook set and the /devloop-agents command", () => {
 	const savedChild = process.env.MULTIPI_CHILD;
 	const savedRole = process.env.MULTIPI_CHILD_ROLE;
 	const savedHome = process.env.MULTIPI_HOME;
@@ -82,8 +82,9 @@ test("extension registers 6 tools, the full orchestrator hook set and the /devlo
 	try {
 		const { pi, tools, hooks, commands } = fakePi();
 		devloopExtension(pi);
-		assert.equal(tools.length, 6);
+		assert.equal(tools.length, 7);
 		assert.ok(tools.includes("devloop_pause"));
+		assert.ok(tools.includes("devloop_overrule"));
 		assert.ok(tools.includes("devloop_dispatch"));
 		// P2: the orchestrator gains the policy tool_call hook and a policy session_start seat
 		// on top of the pre-existing four (the UI session_start remains); P3's shim-PATH arm

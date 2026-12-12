@@ -65,7 +65,7 @@ test("SPEC.md's tools section lists exactly the registered control-plane tools",
 		[...REGISTERED_TOOL_NAMES].sort(),
 		"a renamed/added control-plane tool must appear in SPEC.md in the same change",
 	);
-	assert.equal(named.length, 6, "ground truth: six control-plane tools");
+	assert.equal(named.length, 7, "ground truth: seven control-plane tools");
 });
 
 // --- loop labels: SPEC.md ↔ code ----------------------------------------------

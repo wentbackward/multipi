@@ -79,6 +79,7 @@ clean worktrees whose branch is already gone from the remote.
 | `devloop_gate` | `{branches}` — stack on latest base in the gate worktree, run every configured check once. green / red / conflict(branch) / error. |
 | `devloop_merge` | `{branches}` — replay, verify tree == gated tree, squash each PR in order, delete branches. Refusals are informative, never silent. |
 | `devloop_status` | In-flight children, open tickets with `dl/` labels, capacity, last green gate. |
+| `devloop_overrule` | `{ticket, stage?, reason}` — the orchestrator sets aside a `CHANGES REQUIRED` verdict of the code review or of one review stage. The reason goes on the ticket; the result reads `overruled`. It cannot overrule the gate. |
 
 ## Hooks
 

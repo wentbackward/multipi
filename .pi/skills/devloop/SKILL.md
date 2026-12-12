@@ -184,6 +184,25 @@ On the child's report (the report tail under "Late reports", once per child):
 
 ## 4. Review loop (every branch, before the gate)
 
+**You judge the reviewers (ticket #185).** A reviewer gives a verdict; you decide what the loop
+does with it. `devloop_overrule {ticket, reason}` sets aside a `CHANGES REQUIRED` code review;
+`devloop_overrule {ticket, stage: "<name>", reason}` sets aside a `CHANGES` stage result. The
+reason goes on the ticket as a comment, and the result reads `overruled`.
+- Overrule when there is NO PATH FORWARD: the verdict has no finding to fix; the findings are
+  about content of a different ticket (a branch built on its dependency); the stage could not
+  judge (for example: no pictures for a ticket with no visual work); the same finding comes
+  back after a correct fix.
+- Overrule when the findings are NOT CRITICAL and the reviewer keeps asking: names, style,
+  taste. Park them in the reason; the work goes on.
+- Do NOT overrule a finding about correctness, security or lost data. Do NOT overrule to save
+  time, or before you read the report. Do not overrule a verdict that does not exist: run the
+  review first.
+- Overrule early. Do not use the review rounds on a verdict that you already know is wrong;
+  after `max_rounds` the ticket goes to `dl/blocked` and waits for a human.
+- After an overrule: if the stage set the ticket `dl/blocked`, set it back to `dl/in-review`.
+  Then continue as after an APPROVE (the stages, then `dl/approved`).
+- You cannot overrule the batch gate, the scenario stage or the plan loop.
+
 `devloop_dispatch {role: "code-reviewer", ticket: <n>}` reviews the ticket's branch independently of
 the implementer. Never skip it; never merge on the implementer's self-review.
 
@@ -251,7 +270,7 @@ stage, once the code review is APPROVE:
   brief states the stage findings as its mission, and the collect checks of §4 apply (head
   moved, findings cited). After the fix round dispatch the code-reviewer again, THEN the
   stages; a stage whose files did not change answers `already approved`.
-- Label `dl/approved` only when every REQUIRED stage reads `approve` or `skipped`. The gate
+- Label `dl/approved` only when every REQUIRED stage reads `approve`, `overruled` or `skipped`. The gate
   enforces it: `devloop_gate` refuses with `stage-pending` and names the branch and the stages.
 - A stage in `text mode — no vision model` judged without seeing images: say so when you
   report the ticket.

@@ -1589,9 +1589,9 @@ echo "$out" | grep -q "stages\[0\].prepare holds a {{name}} placeholder, but thi
 # PROBLEM naming provider, name and grammar, counted in the ready line.
 out=$(bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
 expect "doctor stays ready with a passing tool-name probe" "0" "$rc"
-echo "$out" | grep -qF "ok      provider tool-name grammar (6 tools)" &&
+echo "$out" | grep -qF "ok      provider tool-name grammar (7 tools)" &&
   pass "doctor reports the passing tool-name grammar probe" ||
-  fail "no ok tool-name grammar line (want: 'ok      provider tool-name grammar (6 tools)')"
+  fail "no ok tool-name grammar line (want: 'ok      provider tool-name grammar (7 tools)')"
 
 # A strict-grammar provider with passing names stays ready, naming the provider.
 out=$(MULTIPI_PROVIDER=openai bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
@@ -6890,7 +6890,7 @@ const pi = { registered: [], handlers: {}, commands: [], registerTool(t) { this.
 const mod = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/index.ts");
 if (typeof mod.default !== "function") { console.error("extension default export is not a factory"); process.exit(1); }
 mod.default(pi);
-const want = ["devloop_dispatch", "devloop_cancel", "devloop_pause", "devloop_gate", "devloop_merge", "devloop_status"].join(",");
+const want = ["devloop_dispatch", "devloop_cancel", "devloop_pause", "devloop_gate", "devloop_merge", "devloop_status", "devloop_overrule"].join(",");
 if (pi.registered.join(",") !== want) { console.error("registered tools:", pi.registered.join(",")); process.exit(1); }
 for (const ev of ["agent_before_settle", "tool_result", "session_start", "session_tree"]) {
   if (typeof pi.handlers[ev] !== "function") { console.error("missing hook:", ev); process.exit(1); }

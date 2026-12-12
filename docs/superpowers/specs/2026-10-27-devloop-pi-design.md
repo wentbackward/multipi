@@ -49,7 +49,7 @@ Three layers, each independently testable:
 
 ### 2.2 Extension (`.pi/extensions/devloop/`, TypeScript)
 
-Six tools, sharing the `devloop_` name prefix:
+Seven tools, sharing the `devloop_` name prefix:
 
 | Tool | Parameters | Behaviour |
 |---|---|---|
@@ -59,6 +59,7 @@ Six tools, sharing the `devloop_` name prefix:
 | `devloop_gate` | `{branches: string[]}` (merge order) | Wraps `scripts/gate-train.sh`. Stacks the approved branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`). Structured result: `{status: "green"|"red"|"conflict", branch?, failures[{check, summary}], logs: <path>}`. Script exit codes: 0 green, 1 red (incl. `gate_setup` failure, log kept), 2 usage/config, 3 rebase conflict (branch named in output). |
 | `devloop_merge` | `{branches: string[]}` (same order as the gate) | Wraps `scripts/merge-train.sh`. Replays each branch on the current base, verifies the replayed tree is *exactly* the gated tree, pushes, opens the PR from the notes file, squash-merges, deletes the branch. Structured per-branch outcome + exit-code meaning surfaced to the model. Script exit codes: 0 all merged, 2 usage/config, 3 replay conflict, 4 tree differs from the gated one (re-gate), 5 notes file missing, 6 branch changed since the gate, 7 PR not merged / gh failed, 8 not gated green. |
 | `devloop_status` | — | Derived snapshot, for restart-recovery and user reporting: open issues with phase labels, worktrees, in-flight dispatches (from the state file), last gate result. Everything is derivable from GitHub + git + state file; nothing is stored that cannot be reconstructed. |
+| `devloop_overrule` | `{ticket, stage?, reason}` | The orchestrator sets aside a `CHANGES REQUIRED` verdict of the code review, or of one review stage, with a recorded reason (ticket #185; the current contract is in `docs/SPEC.md` §3). |
 
 Two hooks:
 

@@ -52,7 +52,7 @@ Three layers, each independently testable, plus the operator console:
 | Layer | Where | Job |
 |---|---|---|
 | Skills | `skills/` (installed to `.pi/skills/`) | `devloop` — the orchestrator workflow (ticketing, scheduling, review, gate, merge, verify, stop conditions); `devloop-setup` — bootstrap a project. |
-| Extension | `extension/` (installed to `.pi/extensions/multipi-devloop/`) | TypeScript, erasable-only syntax, `tsc --noEmit`, no build step (Node 24 type stripping). Registers the six control-plane tools and the hooks (§3, §4). Only `tools.ts` and `index.ts` import pi types; every `src/` module they delegate to is pure node (testable without pi). |
+| Extension | `extension/` (installed to `.pi/extensions/multipi-devloop/`) | TypeScript, erasable-only syntax, `tsc --noEmit`, no build step (Node 24 type stripping). Registers the seven control-plane tools and the hooks (§3, §4). Only `tools.ts` and `index.ts` import pi types; every `src/` module they delegate to is pure node (testable without pi). |
 | Scripts | `scripts/` (bash 4+, `set -u`, shellcheck-clean) | The deterministic hands: heavy queue, gate/merge trains, cleanup, scenario stage, doctor, install, operator console, policy shims. Exit codes are pinned contracts (§12). |
 | Roles | `agents/` (installed to `.pi/agents/`) | System-prompt files per role (frontmatter: `name`, `description`, `tools`, optional `model`, and for project roles `contract` / `cwd` / `inputs`, §8); the project layer shadows the bundled copy and may add roles. |
 | Console | `scripts/multipi` (dispatcher) + `scripts/multipi-*.sh` | Operator surfaces: status, board, interrupt, watch daemon, doctor (§11). |
@@ -67,7 +67,7 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
 
 - Issue tracker: tickets, labels (the phase), comments (the audit trail).
 - `$MULTIPI_HOME/<repo>/` (default `~/.multipi/<repo>`, seam `MULTIPI_HOME`): `dispatch.json`
-  (dispatch-state entries), `reports/<key>.md` (child report files — the default place; `reports_dir` can move the folder, as `notes_dir` moves the notes, §6 "Session folders"), `stages.json` (the review-stage records, §8), `plan.json` (the plan record, §8 "The plan loop"), `roles-base/` (the project role files as committed on the base
+  (dispatch-state entries), `reports/<key>.md` (child report files — the default place; `reports_dir` can move the folder, as `notes_dir` moves the notes, §6 "Session folders"), `stages.json` (the review-stage records, §8), `review-overrules.json` (the overruled code reviews, §3), `plan.json` (the plan record, §8 "The plan loop"), `roles-base/` (the project role files as committed on the base
   branch — a cache, rewritten at every role discovery), `watch-stall.json`
   (the watchdog's zero-progress streak counter: last observed artifact mtime + tick count —
   ticket #157; lost or corrupt ⇒ the baseline restarts), `loop-holds.json` (the DECLARED
@@ -90,7 +90,7 @@ that needs the network is a design smell, not a flake.
 
 ## 3. Control-plane tools
 
-Six tools, underscored names (no dots: the OpenAI function-name grammar rejects a dot —
+Seven tools, underscored names (no dots: the OpenAI function-name grammar rejects a dot —
 see `docs/LEARNINGS.md`, Kimi). The names live in one place —
 `TOOL_NAMES`/`REGISTERED_TOOL_NAMES` in `extension/src/toolnames.ts` — shared by the
 registration, the bounded-run labels, the provider grammar probe and the pins below.
@@ -103,6 +103,7 @@ registration, the bounded-run labels, the provider grammar probe and the pins be
 | `devloop_gate` | `{branches: string[]}` (merge order) | Local refusal first — `stage-pending`: a branch whose REQUIRED review stage is not satisfied for its current content (§8) is named with its stages, and nothing runs (no script, no check, no remote call of the gate). Then wraps `scripts/gate-train.sh`: stacks the branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`), then the scenario stage (store on). Result: green / red (failing tail) / conflict (branch named) / error. |
 | `devloop_merge` | `{branches: string[]}` (same order as the gate) | Wraps `scripts/merge-train.sh`: replays each branch on the current base, asserts the replayed tree is exactly the gated tree, opens the PR from the notes file, squash-merges, deletes branches and worktrees (clean ones). Refusals: replay-conflict / tree-differs / notes-missing / branch-changed / pr-not-merged / not-gated-green. |
 | `devloop_status` | `{scope?: "focused"|"full"}` (default `"focused"`) | Derived snapshot for recovery and reporting: in-flight children, late reports (terminals since the last status, acked into the ledger), open tickets with `dl/` labels, dependencies, polish depth, last green gate record. Reclaims orphaned children (dead pid → `crashed`, slot freed) as it runs. The children TABLE renders per `scope` (ticket #167): `focused` (default) keeps current work only — in-flight children, anomalous terminals (`crashed`/`interrupted`/`blocked`, any age) and terminals within the last 48 h (legacy entries measure from `startedAt`) — with a note naming the hidden count; `full` renders the complete children history. An unknown scope is an error result (never a silent guess); every other section is identical, and the `dispatch.json` read path is untouched by either. |
+| `devloop_overrule` | `{ticket, stage?, reason}` | The orchestrator sets aside a `CHANGES REQUIRED` verdict of a reviewer (ticket #185): the code review (no `stage`) or one `review` stage. Refusals (error results, nothing changes): a reason under 20 characters; a running implementer, code review or stage child of the ticket; no stored review, a review with no verdict, an `APPROVE`; an unknown stage; a stage whose state is not `changes` for the current content (so a verdict that does not exist cannot be overruled); a ticket comment that cannot be written. Effect: one ticket comment (`devloop: OVERRULED — …` with the reason and the path of the report that was set aside), then the record — a stage record gets the result `OVERRULED` and the reason (same fingerprint: a content change makes the stage `pending` again); a code review gets an entry in `<state>/review-overrules.json` bound to the sha256 of the stored report (a new review report ends it; a `VERDICT: OVERRULED` line that a child writes in its own report is no verdict). An overruled review counts as passed wherever the stored verdict is read (the implementer mission, the stop gate, the gate pipeline); an overruled stage is satisfied (§8). The tool sets no label, and it cannot overrule the batch gate, the scenario stage or the plan loop. |
 
 Every `devloop_*` call is bounded by `orchestrator.tool_timeout_minutes` (default 45 min;
 `MULTIPI_TOOL_TIMEOUT_MS` overrides, 0 disables): on expiry the call RESOLVES with a
@@ -534,12 +535,15 @@ label). The role's contract must be `verdict` or `score` (a `score` role needs t
    record goes to `<state>/stages.json` (`<name>-<ticket>` → result, round, judged sha,
    fingerprint, report path). An interrupted, crashed or `no-status` child changes no record.
 
-A required stage is SATISFIED for a branch when its record is `APPROVE` for the branch's
-current fingerprint, or the stage is skipped. Enforcement: `devloop_gate` refuses with
+A required stage is SATISFIED for a branch when its record is `APPROVE` or `OVERRULED` for
+the branch's current fingerprint, or the stage is skipped. `OVERRULED` is the orchestrator's
+decision to set a `CHANGES` result aside (`devloop_overrule`, §3): to judge a reviewer's
+verdict is the orchestrator's job — it overrules when the findings give no path forward or
+are not critical, never for a correctness or security finding. Enforcement: `devloop_gate` refuses with
 `stage-pending` (§3); the stop gate names "#n awaiting stage <name>" with the dispatch call,
 or — when the stage asked for changes on the current content — sends the implementer back
 (§4); `devloop_status` lists each in-review ticket's stages as `pending`, `running`,
-`approve`, `changes (round n/max)` or `skipped`. A `CHANGES` result is the re-dispatched
+`approve`, `changes (round n/max)`, `overruled (was changes, round n/max)` or `skipped`. A `CHANGES` result is the re-dispatched
 implementer's mission exactly like an outstanding review verdict (the #172 brief names the
 stage report); after the fix round the code review runs again, then each stage whose
 fingerprint changed. Budget: at `max_rounds` consecutive CHANGES rounds a required stage sets

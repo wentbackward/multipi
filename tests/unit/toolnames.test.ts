@@ -32,7 +32,7 @@ test("grammar: the #99 failure modes fail — dot, leading digit, leading unders
 
 // --- the name list is the extension's single source, not a second copy -----------
 
-test("registered names: exactly the six control-plane tools, all inside the grammar", () => {
+test("registered names: exactly the seven control-plane tools, all inside the grammar", () => {
 	assert.deepEqual(Object.values(TOOL_NAMES), [
 		"devloop_dispatch",
 		"devloop_cancel",
@@ -40,8 +40,9 @@ test("registered names: exactly the six control-plane tools, all inside the gram
 		"devloop_gate",
 		"devloop_merge",
 		"devloop_status",
+		"devloop_overrule",
 	]);
-	assert.equal(REGISTERED_TOOL_NAMES.length, 6, "one name per control-plane tool");
+	assert.equal(REGISTERED_TOOL_NAMES.length, 7, "one name per control-plane tool");
 	for (const n of REGISTERED_TOOL_NAMES) {
 		assert.ok(TOOL_NAME_GRAMMAR.test(n), `registered name ${JSON.stringify(n)} drifted out of the portable character set`);
 	}
@@ -102,7 +103,7 @@ test("toolNamesFromEnv: a colon-separated override replaces the list verbatim", 
 
 test("probe: healthy registered names report zero bad under a strict provider", () => {
 	const r = probeToolNameGrammar(REGISTERED_TOOL_NAMES, "openai");
-	assert.deepEqual(r, { provider: "openai", strict: true, count: 6, bad: [] });
+	assert.deepEqual(r, { provider: "openai", strict: true, count: 7, bad: [] });
 });
 
 test("probe: bad names are flagged IN INPUT ORDER and every instance of a duplicate counts", () => {

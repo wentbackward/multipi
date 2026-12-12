@@ -11,7 +11,7 @@ import type { StageSpec } from "./config.ts";
 import { updateJsonFile } from "./state.ts";
 
 /** The outcome a stage record stores. */
-export type StageResult = "APPROVE" | "CHANGES" | "skipped";
+export type StageResult = "APPROVE" | "CHANGES" | "skipped" | "OVERRULED";
 
 export interface StageRecord {
 	stage: string;
@@ -30,6 +30,8 @@ export interface StageRecord {
 	textMode?: boolean;
 	/** True once a NON-required stage reached max_rounds and its findings were parked. */
 	parked?: boolean;
+	/** The orchestrator's reason, when it overruled a CHANGES result (ticket #185). */
+	reason?: string;
 	/** Epoch ms of the record. */
 	at: number;
 }
@@ -129,7 +131,7 @@ export function labelsApply(stage: Pick<StageSpec, "labels">, ticketLabels: read
 }
 
 /** The state of one stage for one branch, as the status shows it. */
-export type StageState = "skipped" | "approve" | "pending" | "changes" | "running";
+export type StageState = "skipped" | "approve" | "pending" | "changes" | "running" | "overruled";
 
 /**
  * Decide a stage's state from its record and the branch's CURRENT fingerprint.
@@ -137,6 +139,8 @@ export type StageState = "skipped" | "approve" | "pending" | "changes" | "runnin
  *  - a child in flight → running
  *  - APPROVE for the current fingerprint → approve
  *  - CHANGES for the current fingerprint → changes (the implementer owes a fix)
+ *  - OVERRULED for the current fingerprint → overruled (the orchestrator set the CHANGES
+ *    aside, ticket #185; a content change makes the stage pending again)
  *  - anything else (no record, or the judged content changed) → pending
  */
 export function stageState(o: { applies: boolean; fingerprint: string; record?: StageRecord; running?: boolean }): StageState {
@@ -145,14 +149,60 @@ export function stageState(o: { applies: boolean; fingerprint: string; record?: 
 	if (o.record && o.record.fingerprint === o.fingerprint) {
 		if (o.record.result === "APPROVE") return "approve";
 		if (o.record.result === "CHANGES") return "changes";
+		if (o.record.result === "OVERRULED") return "overruled";
 	}
 	return "pending";
 }
 
-/** A stage is satisfied for a branch when it is approved for the current content, or skipped (§3.1). */
-export const stageSatisfied = (s: StageState): boolean => s === "approve" || s === "skipped";
+/** A stage is satisfied for a branch when it is approved or overruled for the current content, or skipped (§3.1). */
+export const stageSatisfied = (s: StageState): boolean => s === "approve" || s === "skipped" || s === "overruled";
 
 /** The configured stages of one hook point, in config order. */
 export function stagesAt(stages: readonly StageSpec[], at: StageSpec["at"]): StageSpec[] {
 	return stages.filter((s) => s.at === at);
+}
+
+// ---------------------------------------------------------------------------
+// Overrule of the code review (ticket #185). The record lives in the state dir,
+// not in the report: a child writes its own report text, so a marker there could
+// be forged. The record is bound to the report it set aside by the report's hash;
+// a new review writes a new report and the overrule ends.
+// ---------------------------------------------------------------------------
+
+export interface ReviewOverrule {
+	ticket: number;
+	/** sha256 of the stored review report that was set aside. */
+	reportHash: string;
+	reason: string;
+	at: number;
+}
+
+export const REVIEW_OVERRULES_FILE = "review-overrules.json";
+
+/** The shortest reason an overrule accepts (a word is not a reason). */
+export const OVERRULE_REASON_MIN = 20;
+
+export const reportHash = (report: string): string => createHash("sha256").update(report).digest("hex");
+
+/** All review overrules; a missing or corrupt file reads as none. */
+export function readReviewOverrules(stateDir: string): Record<string, ReviewOverrule> {
+	try {
+		const o: unknown = JSON.parse(readFileSync(path.join(stateDir, REVIEW_OVERRULES_FILE), "utf8"));
+		return typeof o === "object" && o !== null && !Array.isArray(o) ? (o as Record<string, ReviewOverrule>) : {};
+	} catch {
+		return {};
+	}
+}
+
+/** Store one review overrule (locked read-modify-write). */
+export function putReviewOverrule(stateDir: string, rec: ReviewOverrule): void {
+	updateJsonFile<ReviewOverrule, void>(stateDir, REVIEW_OVERRULES_FILE, (all) => {
+		all[String(rec.ticket)] = rec;
+	});
+}
+
+/** True when the orchestrator overruled exactly this stored review report of the ticket. */
+export function reviewOverruled(stateDir: string, ticket: number, report: string, all: Record<string, ReviewOverrule> = readReviewOverrules(stateDir)): boolean {
+	const rec = all[String(ticket)];
+	return !!rec && typeof rec.reportHash === "string" && rec.reportHash === reportHash(report);
 }

@@ -56,7 +56,7 @@ test("the permission policy spec is no longer titled '(draft for operator review
 	assert.ok(POLICY_TEXT.split("\n")[0].startsWith("# multipi permission policy"), "the title must keep its subject");
 });
 
-// --- item 2: six tools, cross-locked against makeTools() ----------------------
+// --- item 2: seven tools, cross-locked against makeTools() ----------------------
 
 test("the §2.2 count sentence and tools table list exactly the registered control-plane tools (cross-locked against makeTools())", () => {
 	const table = tableToolNames();
@@ -65,9 +65,9 @@ test("the §2.2 count sentence and tools table list exactly the registered contr
 		[...table].sort(),
 		"the §2.2 tools table must contain exactly the names makeTools() registers — a missing row (or a stale one) is drift",
 	);
-	assert.equal(CODE_TOOL_NAMES.length, 6, "ground truth: six control-plane tools");
+	assert.equal(CODE_TOOL_NAMES.length, 7, "ground truth: seven control-plane tools");
 	assert.ok(!DESIGN_TEXT.includes("Five tools"), "the stale 'Five tools' count must be gone");
-	assert.ok(sec2_2().includes("Six tools"), "the count sentence must carry the corrected count");
+	assert.ok(sec2_2().includes("Seven tools"), "the count sentence must carry the corrected count");
 });
 
 // --- item 3: the cap is heavy.slots, not a literal 3/4 ------------------------

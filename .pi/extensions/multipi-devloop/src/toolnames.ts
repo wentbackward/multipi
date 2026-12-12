@@ -38,6 +38,7 @@ export const TOOL_NAMES = {
 	gate: "devloop_gate",
 	merge: "devloop_merge",
 	status: "devloop_status",
+	overrule: "devloop_overrule",
 } as const;
 
 /** The same list as a flat readonly array (what the probe iterates). */

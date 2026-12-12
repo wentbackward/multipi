@@ -8,7 +8,7 @@ batched check gate per train of ready branches, and ordered squash merges. GitHu
 the tickets; labels are the loop state; the deterministic scripts + extension tools are the hands.
 
 `docs/SPEC.md` is the LIVING SPEC — the rebuild source of truth: the complete current-state
-description of the system (architecture, the six tools, the label state machine, the config
+description of the system (architecture, the seven tools, the label state machine, the config
 schema, the child protocol, the permission model, the liveness surface, the dark factory, the
 guard), sufficient to rebuild it from scratch. It is kept true by the freshness check
 (`tests/unit/spec-freshness.test.ts`): if your change alters a contract surface (tool, label,
