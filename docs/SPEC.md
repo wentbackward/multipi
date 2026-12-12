@@ -57,8 +57,9 @@ Three layers, each independently testable, plus the operator console:
 | Roles | `agents/` (installed to `.pi/agents/`) | System-prompt files per role (frontmatter: `name`, `description`, `tools`, optional `model`, and for project roles `contract` / `cwd` / `inputs`, §8); the project layer shadows the bundled copy and may add roles. |
 | Console | `scripts/multipi` (dispatcher) + `scripts/multipi-*.sh` | Operator surfaces: status, board, interrupt, watch daemon, doctor (§11). |
 
-Install layout: `scripts/install.sh <repo>` copies scripts/, the extension (self-contained, with
-its own `agents/` fallback copy), roles and skills into the target's `.pi/` tree; targets become
+Install layout: `scripts/install.sh <repo>` copies scripts/ into the target's `scripts/`, and the
+extension (self-contained, with its own `agents/` fallback copy), roles and skills into the
+target's `.pi/` tree; targets become
 self-contained and re-install is a sync. In THIS repo the installed `.pi/` copies are
 byte-identical mirrors of their sources, pinned by `tests/unit/installsync.test.ts`.
 
@@ -79,7 +80,9 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
   `worktrees/<repo>/` (issue worktrees `<dir>/issue-<n>` + the gate worktree), `scenarios/`
   (scenario store, dark mode).
 - Repo git common dir: `devloop-stop-count` (stop-gate counter, never committed).
-- Runtime dir (`$XDG_RUNTIME_DIR/multipi-heavy-slots`): machine-wide heavy-job slot locks.
+- Runtime dir (`${MULTIPI_LOCK_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/multipi-heavy-slots}`): machine-wide
+  heavy-job slot locks. `MULTIPI_LOCK_DIR` replaces the whole directory; with no
+  `XDG_RUNTIME_DIR`, `TMPDIR` or `/tmp` is the parent.
 
 Testing: fully offline — `make check` (tsc + unit tests, smoke, hygiene, shellcheck) runs with
 no network and no real GitHub; `tests/fake-gh` and `tests/fake-pi` are the stand-ins. A test
@@ -260,7 +263,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `review.max_followup_depth` | number | `2` | per-ticket should-fix re-dispatch rounds before the tail is accepted (must-fix rounds never count) |
 | `cleanup` | object | — | worktree-collection settings (shell-side) |
 | `cleanup.stale_days` | number | `14` | read by `scripts/cleanup-worktrees.sh` (shared `cfg` reader) — the STALE bucket's idle window |
-| `deploy` | string | (unset) | deploy command (used only when a ticket ships a job and the user is away) |
+| `deploy` | string | (unset) | deploy command. The config accepts it; no script or tool reads it at this time |
 | `roles` | object | `{}` | per-role overrides, keyed by role name (bundled or project); a malformed block is `{}`, a non-object entry is dropped |
 | `roles.<name>.model` | string | (unset) | the role's `--model`; wins over the role file's `model:`, which wins over the parent session's model (§7) |
 | `roles.<name>.thinking` | string | (unset) | passed to the child as `--thinking` |
@@ -814,8 +817,8 @@ BOTH places plus this table (the freshness check scans it).
 
 ## 13. Environment seams
 
-Every `MULTIPI_*` variable is a documented seam; never introduce undocumented ones. Authoritative
-detail lives in AGENTS.md; the table is the inventory (child = set for one-shot children,
+Every `MULTIPI_*` variable is a documented seam; never introduce undocumented ones. This table
+is the authoritative inventory; AGENTS.md adds detail for some of the seams (child = set for one-shot children,
 operator = set for the operator's own sessions/checks):
 
 | Seam | Who | Meaning |
