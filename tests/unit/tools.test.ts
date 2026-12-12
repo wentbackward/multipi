@@ -694,6 +694,27 @@ test("stop gate: startable ticket + free slot blocks without touching the bounde
 	} finally { fx.cleanup(); }
 });
 
+test("stop gate (#182): a ticket held by `Depends on: #n` (colon form) or by a native blocked-by edge is not startable", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const base = createIssue(fx, "Foundation");
+		const prose = createIssue(fx, "Held by the body line", `Depends on: #${base}`);
+		const edge = createIssue(fx, "Held by the edge", "the text names no number");
+		mkdirSync(path.join(fx.dir, "gh", "blocked-by"), { recursive: true });
+		writeFileSync(path.join(fx.dir, "gh", "blocked-by", String(edge)), `${base}\n`);
+		const d = await evaluateSettle(ctx.cwd);
+		assert.ok(d);
+		const nudge = d!.entries[0].content;
+		assert.match(nudge, /1 ticket\(s\) are startable/, nudge);
+		assert.ok(nudge.includes(`#${base}`) && !nudge.includes(`#${prose}`) && !nudge.includes(`#${edge}`), nudge);
+		const status = textOf(await call(ctx, "devloop_status", { scope: "full" }));
+		assert.match(status, new RegExp(`\\| #?${prose} \\|[^\\n]*#${base}\\b`), status);
+		assert.match(status, new RegExp(`\\| #?${edge} \\|[^\\n]*#${base}\\b`), "the status table shows the edge as a dependency");
+	} finally { fx.cleanup(); }
+});
+
 test("stop gate: all clean and nothing startable -> settle (undefined)", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
 	setupEnv(fx);

@@ -33,7 +33,7 @@ import { decideScore, parseScore } from "./score.ts";
 import { baseRef, branchRef, labelsApply, putStageRecord, readStageRecords, stageEntryKey, stageFingerprint, stageKey, stageSatisfied, stageState, stagesAt, type Fingerprint, type StageRecord, type StageState } from "./stages.ts";
 import { freshDir, listFiles, materializeTrusted, runPrepare } from "./stageprep.ts";
 import { resolveRoleModel, selectRoleModel, TEXT_MODE_MARK, type RegistryModel } from "./modelselect.ts";
-import { depsFromBody, listOpenIssues, listClosedIssueNumbers, setLifecycleLabel, latestComment, issueComments, addComment, type Issue } from "./issues.ts";
+import { ticketDeps, listOpenIssues, listClosedIssueNumbers, setLifecycleLabel, latestComment, issueComments, addComment, type Issue } from "./issues.ts";
 import { countShouldFixRounds, acceptTailDue } from "./polish.ts";
 import { scanStore, coveredTicketsFromScan } from "./scenarios.ts";
 import {
@@ -2080,6 +2080,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 				}
 			}
 		}
+		const depsOf = ticketDeps(ctx.repoSlug);
 		const decision = evaluateStopGate({
 			fastCheckPassed: fc.passed,
 			fastCheckTail: fc.tail,
@@ -2092,7 +2093,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 				return {
 					number: i.number,
 					blocked: i.labels.includes("dl/blocked"),
-					deps: depsFromBody(i.body),
+					deps: depsOf(i),
 					labels: i.labels,
 					implementer: impl?.role === "implementer" ? impl.status : undefined,
 					reviewRunning: state[`review-${i.number}`]?.status === "running",
@@ -2326,6 +2327,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					.map(([k, e]) => `| #${k} | ${e.role} | ${e.branch ?? "-"} | ${e.status}${e.textMode ? ` (${TEXT_MODE_MARK})` : ""} | ${new Date(e.startedAt).toISOString().slice(0, 16).replace("T", " ")} |`)
 					.join("\n");
 				const openIssues = listOpenIssues(ctx.repoSlug);
+				const depsOf = ticketDeps(ctx.repoSlug);
 				// Review stages (spec 2026-12-09 §3.2 rule 3): per in-review ticket, each applicable
 				// stage and its state. The section exists only when a review stage is configured.
 				const stageRows: string[] = [];
@@ -2347,7 +2349,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					.map((i) => {
 						const labels = i.labels.filter((l) => l.startsWith("dl/"));
 						const labelNames = labels.join(", ") || "-";
-						const deps = depsFromBody(i.body).map((d) => `#${d}`).join(" ");
+						const deps = depsOf(i).map((d) => `#${d}`).join(" ");
 						// Polish depth (ticket #105): only a ticket in the review window can accrue
 						// should-fix rounds; a tracker blip there degrades to "-" (status never fails
 						// on an auxiliary probe) and an at-cap depth is flagged for the accept-tail branch.

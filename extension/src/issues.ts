@@ -63,6 +63,120 @@ export function depsFromBody(body: string): number[] {
 	return out;
 }
 
+/** The GraphQL texts of the native dependency edges: the mutation and the list query. */
+const ADD_BLOCKED_BY = "mutation($issue:ID!,$blocker:ID!){addBlockedBy(input:{issueId:$issue,blockingIssueId:$blocker}){issue{number}}}";
+const BLOCKED_BY_QUERY = "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){issues(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id number blockedBy(first:50){nodes{number state repository{nameWithOwner}}}}}}}";
+
+interface EdgeRow {
+	/** The GraphQL node id (the mutation needs it). */
+	id: string;
+	/** Every same-repository ticket that blocks this one, open or closed. */
+	blockers: number[];
+	/** The OPEN ones of `blockers`. */
+	open: number[];
+}
+
+function ghGraphql(fields: string[]): unknown {
+	const args = ["api", "graphql", ...fields.flatMap((f) => ["-f", f])];
+	return JSON.parse(execFileSync("gh", args, { env: process.env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 * 1024 * 1024 }).toString());
+}
+
+/** Every open ticket with its node id and its "blocked by" edges. Throws when the tracker
+ * cannot say (no slug, a `gh` without the field, a failed call). At most 5 pages (500 tickets). */
+function fetchEdges(repo: string): Map<number, EdgeRow> {
+	const [owner, name] = repo.split("/");
+	if (!owner || !name) throw new Error("no repository slug");
+	const out = new Map<number, EdgeRow>();
+	let cursor: string | undefined;
+	for (let page = 0; page < 5; page++) {
+		const res = ghGraphql([`query=${BLOCKED_BY_QUERY}`, `owner=${owner}`, `name=${name}`, ...(cursor ? [`cursor=${cursor}`] : [])]);
+		const issues = (res as { data?: { repository?: { issues?: { pageInfo?: { hasNextPage?: boolean; endCursor?: string }; nodes?: Array<{ id: string; number: number; blockedBy?: { nodes?: Array<{ number: number; state?: string; repository?: { nameWithOwner?: string } }> } }> } } } }).data?.repository?.issues;
+		if (!issues || !Array.isArray(issues.nodes)) throw new Error("the tracker gave no dependency data");
+		for (const i of issues.nodes) {
+			const same = (i.blockedBy?.nodes ?? []).filter((b) => (b.repository?.nameWithOwner ?? repo).toLowerCase() === repo.toLowerCase());
+			out.set(i.number, { id: i.id, blockers: same.map((b) => b.number), open: same.filter((b) => b.state === "OPEN").map((b) => b.number) });
+		}
+		if (!issues.pageInfo?.hasNextPage || !issues.pageInfo.endCursor) break;
+		cursor = issues.pageInfo.endCursor;
+	}
+	return out;
+}
+
+/**
+ * GitHub's native dependencies (ticket #182): for each open ticket, the numbers of the OPEN
+ * tickets of the same repository that block it (the "blocked by" edges). Returns null when
+ * the tracker cannot say, and the caller then reads the body text alone.
+ */
+export function listBlockedBy(repo: string): Map<number, number[]> | null {
+	try {
+		const out = new Map<number, number[]>();
+		for (const [n, row] of fetchEdges(repo)) if (row.open.length > 0) out.set(n, row.open);
+		return out;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Set the native "blocked by" edges of tickets from the `Depends on` line of their bodies
+ * (ticket #182; the hand behind scripts/ticket-deps.sh). For each ticket: every dependency
+ * that is an OPEN ticket and has no edge yet gets one. A closed or unknown dependency needs
+ * no edge. Never removes an edge. `ok` is false when the tracker could not be read or a
+ * ticket or an edge failed; `lines` say what happened, one per ticket.
+ */
+export function syncBlockedBy(repo: string, tickets: number[]): { ok: boolean; lines: string[] } {
+	let edges: Map<number, EdgeRow>;
+	let open: Issue[];
+	try {
+		edges = fetchEdges(repo);
+		open = listOpenIssues(repo);
+	} catch (e) {
+		return { ok: false, lines: [`cannot read the dependencies of ${repo || "(no repository)"}: ${(e as Error).message.split("\n")[0]}`] };
+	}
+	let ok = true;
+	const lines: string[] = [];
+	for (const n of tickets) {
+		const issue = open.find((i) => i.number === n);
+		const row = edges.get(n);
+		if (!issue || !row) {
+			ok = false;
+			lines.push(`#${n}: not an open ticket`);
+			continue;
+		}
+		const deps = depsFromBody(issue.body).filter((d) => d !== n);
+		const added: number[] = [], kept: number[] = [], skipped: number[] = [], failed: number[] = [];
+		for (const d of deps) {
+			const blocker = edges.get(d);
+			if (row.blockers.includes(d)) kept.push(d);
+			else if (!blocker) skipped.push(d);
+			else {
+				try {
+					ghGraphql([`query=${ADD_BLOCKED_BY}`, `issue=${row.id}`, `blocker=${blocker.id}`]);
+					added.push(d);
+				} catch {
+					failed.push(d);
+				}
+			}
+		}
+		if (failed.length > 0) ok = false;
+		const part = (label: string, xs: number[]) => (xs.length > 0 ? [`${label} ${xs.map((x) => `#${x}`).join(" ")}`] : []);
+		const parts = [...part("added", added), ...part("already set", kept), ...part("not open (no edge needed)", skipped), ...part("FAILED", failed)];
+		lines.push(`#${n}: ${deps.length === 0 ? "no dependency in the body" : parts.join(" · ")}`);
+	}
+	return { ok, lines };
+}
+
+/**
+ * The dependencies of every open ticket, from BOTH sources (ticket #182): the native
+ * "blocked by" edges and the `Depends on` line of the body. A ticket is held when either
+ * names a ticket that is not done — a missing edge or a slip in the text cannot make a
+ * blocked ticket startable. Returns a reader for one ticket.
+ */
+export function ticketDeps(repo: string): (issue: Issue) => number[] {
+	const edges = listBlockedBy(repo);
+	return (issue) => [...new Set([...depsFromBody(issue.body), ...(edges?.get(issue.number) ?? [])])];
+}
+
 export function listClosedIssueNumbers(repo: string): number[] {
 	const rows = ghJson(repo, ["issue", "list", "--state", "closed", "--limit", "200", "--json", "number"]) as { number: number }[];
 	return rows.map((r) => r.number);

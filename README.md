@@ -90,7 +90,7 @@ clean worktrees whose branch is already gone from the remote.
 
 - `scripts/` — the deterministic core: `multipi` (the operator's single entry point, see
   below), `heavy.sh` (machine-wide slot queue with ports and a memory cap), `gate-train.sh`,
-  `merge-train.sh`, `open-pr.sh`, `paths.sh`, `doctor.sh`, `install.sh`. Pinned exit-code
+  `merge-train.sh`, `open-pr.sh`, `ticket-deps.sh`, `paths.sh`, `doctor.sh`, `install.sh`. Pinned exit-code
   contracts in each header and in the spec.
 - `extension/` — the pi extension: pure-node domain modules (`config`, `state`, `brief`,
   `child`, `roles`, `stopgate`, `formatter`, `gate`, `merge`, `issues`) and a thin

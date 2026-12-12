@@ -6947,5 +6947,24 @@ printf '{"base_branch":"main","checks":[{"name":"unit","command":"true","heavy":
 expect "reports-dir defaults to <state>/reports" "$sdstate/reports" "$(sd_paths reports-dir)"
 expect "notes-dir default is unchanged" "$sdstate/notes" "$(sd_paths notes-dir)"
 
+# --- native ticket dependencies (ticket #182) ---------------------------------------
+TDGH="$work/tdgh"; mkdir -p "$TDGH"
+td() { (cd "$sdrepo" && MULTIPI_HOME="$sdhome" FAKE_GH_DIR="$TDGH" GH_REPO=owner/fixture bash "$plugin/scripts/ticket-deps.sh" "$@" 2>"$work/td.err"); }
+FAKE_GH_DIR="$TDGH" gh issue create "Foundation" "the first ticket" >/dev/null
+FAKE_GH_DIR="$TDGH" gh issue create "Second" "Depends on: #1" >/dev/null
+FAKE_GH_DIR="$TDGH" gh issue create "Third" "Depends on: #1, #2" >/dev/null
+out=$(td 2 3); rc=$?
+expect "ticket-deps: rc 0" "0" "$rc"
+expect "ticket-deps: one line per ticket, the edges added" "#2: added #1
+#3: added #1 #2" "$out"
+expect "ticket-deps: the edges are in the tracker" "1 2" "$(tr '\n' ' ' <"$TDGH/blocked-by/3" | sed 's/ $//')"
+out=$(td 3); rc=$?
+expect "ticket-deps: a second run adds nothing" "0|#3: already set #1 #2" "$rc|$out"
+td 9 >/dev/null; expect "ticket-deps: a ticket that is not open is rc 7" "7" "$?"
+td >/dev/null; expect "ticket-deps: no ticket is rc 2" "2" "$?"
+td x >/dev/null; expect "ticket-deps: a non-number is rc 2" "2" "$?"
+(cd "$sdrepo" && MULTIPI_HOME="$sdhome" FAKE_GH_DIR="$TDGH" FAKE_GH_FAIL_GRAPHQL=1 GH_REPO=owner/fixture bash "$plugin/scripts/ticket-deps.sh" 2 >/dev/null 2>&1)
+expect "ticket-deps: a tracker without the dependency data is rc 7" "7" "$?"
+
 echo "smoke: $passed passed, $failed failed (work dir $work)"
 [ "$failed" -eq 0 ]

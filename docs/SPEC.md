@@ -112,7 +112,7 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   `fast_check` failing → one forced continuation with the failure tail; (2) dirty tree (when
   `stop_gate.require_clean_tree`) → one forced continuation; (1) and (2) are bounded by
   `stop_gate.max_blocks` (counter in the git common dir, resets when green). (3) **Loop drive**:
-  a startable ticket exists and an implementer slot is free → one forced continuation —
+  a startable ticket (its dependencies done — §13 "Ticket dependencies") exists and an implementer slot is free → one forced continuation —
   *unbounded*, because that is the loop's job. A delivered (done) branch whose ticket still sits
   in the review window with no running review also drives (the late-report drive). With the
   scenario store on, "startable" additionally requires a valid `t<n>-` scenario in the store
@@ -855,6 +855,24 @@ The smoke launcher's own seams are test-only, not operator contracts: `MULTIPI_T
 trusted-programs forgery probe — answered with rc 126), `MULTIPI_PLUGIN_DIR` (the module-path
 override for the smoke's node one-shots) and `MULTIPI_SLOT` (heavy.sh's per-slot export, read
 back by the smoke).
+
+**Ticket dependencies** (ticket #182). A ticket is "startable" only when every ticket it
+depends on is done. The stop-gate and the `devloop_status` table read the dependencies from
+TWO sources and use both: GitHub's native "blocked by" edges (one GraphQL call for all open
+tickets; only OPEN blockers of the same repository count) and the `Depends on` line of the
+body. A ticket is held when either source names a ticket that is not done, so a missing edge
+or a slip in the text cannot make a blocked ticket startable. When the tracker cannot give
+the edges (an old `gh`, a server without the field, a failed call), the body line alone
+decides. The body line is read by one rule in two places that must agree — `depsFromBody`
+(`issues.ts`) and `dl_deps_from_text` (`scripts/lib/common.sh`, the watcher's resumable
+check): the marker "Depends on" in any case, an optional colon, then `#<n>` references
+separated by white space, commas or "and"; the first other token ends the list
+(`Depends on #2 (see #3)` is 2 alone). `scripts/ticket-deps.sh <ticket>...` SETS the edges
+from the body line (the orchestrator runs it after it raises tickets): each dependency that
+is an open ticket and has no edge gets one; it never removes an edge. Exit: 0 done · 2 usage,
+not a loop repository, or the repository is unknown (set `GH_REPO`) · 7 the tracker failed
+(a ticket is not open, an edge was refused, no dependency data). Its work is the pure-node
+entry `node <extension src>/deps-cli.ts sync <ticket>...` (exit 0 · 4 usage · 7).
 
 **Path helper.** `scripts/paths.sh notes <branch> | notes-dir | reports-dir | logs | gate |
 state | config | root` prints the absolute paths of the repository, so prompts and notes use

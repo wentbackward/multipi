@@ -35,6 +35,9 @@
 #   issue create (--title T [--body B]|<title> [body])   prints issue URL (both forms:
 #     the FLAG form is the real CLI's contract (positionals are rejected by `gh`);
 #     the positional form is kept for the shell-driven smoke lines)
+#   api graphql -f query=… -f owner=… -f name=…        the native dependency list (#182):
+#     every OPEN issue with id `I_<n>` and its blockedBy edges (blocked-by/<n>)
+#   api graphql -f query=…addBlockedBy… -f issue=I_<n> -f blocker=I_<m>   adds one edge
 #   issue list --state open|closed --json <fields>
 #     the REQUESTED fields are honoured: of number/title/labels/body, only the
 #     ones named in --json are emitted (unknown fields are ignored), so a body
@@ -129,6 +132,65 @@ case "${1:-}" in
       shift
     done
     case "$ref" in
+      graphql)
+        # Native issue dependencies (ticket #182). Two shapes, told apart by the query text:
+        # the list query (every OPEN issue with its id `I_<n>` and its blockedBy edges) and
+        # the addBlockedBy mutation (variables `issue` / `blocker`, both `I_<n>`). Edges
+        # live in blocked-by/<n>, one blocker number per line. FAKE_GH_FAIL_GRAPHQL=1 fails
+        # every graphql call (a gh or a server without the field).
+        if [ "${FAKE_GH_FAIL_GRAPHQL:-}" = 1 ]; then
+          echo "fake gh: simulated failure (api graphql)" >&2; exit 1
+        fi
+        shift
+        g_query="" g_owner="" g_name="" g_issue="" g_blocker=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            -f | -F)
+              case "${2:-}" in
+                query=*) g_query=${2#query=} ;;
+                owner=*) g_owner=${2#owner=} ;;
+                name=*) g_name=${2#name=} ;;
+                issue=*) g_issue=${2#issue=} ;;
+                blocker=*) g_blocker=${2#blocker=} ;;
+              esac
+              shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        mkdir -p "$dir/blocked-by"
+        case "$g_query" in
+          *addBlockedBy*)
+            gi=${g_issue#I_} gb=${g_blocker#I_}
+            if [ ! -f "$dir/issues/$gi" ] || { [ ! -f "$dir/issues/$gb" ] && [ ! -f "$dir/issues-closed/$gb" ]; }; then
+              echo "fake gh: addBlockedBy: unknown issue id" >&2; exit 1
+            fi
+            if grep -qx "$gb" "$dir/blocked-by/$gi" 2>/dev/null; then
+              echo "fake gh: addBlockedBy: the edge exists" >&2; exit 1
+            fi
+            printf '%s\n' "$gb" >>"$dir/blocked-by/$gi"
+            printf '{"data":{"addBlockedBy":{"issue":{"number":%s}}}}\n' "$gi"
+            ;;
+          *blockedBy*)
+            nodes="" sep=""
+            for f in $(find "$dir/issues" -maxdepth 1 -type f -printf '%f\n' | sort -n); do
+              bl="" bsep=""
+              if [ -f "$dir/blocked-by/$f" ]; then
+                while read -r b; do
+                  [ -n "$b" ] || continue
+                  bstate=CLOSED
+                  [ -f "$dir/issues/$b" ] && bstate=OPEN
+                  bl="$bl$bsep{\"number\":$b,\"state\":\"$bstate\",\"repository\":{\"nameWithOwner\":\"$(jesc "$g_owner/$g_name")\"}}"
+                  bsep=","
+                done <"$dir/blocked-by/$f"
+              fi
+              nodes="$nodes$sep{\"id\":\"I_$f\",\"number\":$f,\"blockedBy\":{\"nodes\":[$bl]}}"
+              sep=","
+            done
+            printf '{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[%s]}}}}\n' "$nodes"
+            ;;
+          *) echo "fake gh: unsupported graphql query" >&2; exit 1 ;;
+        esac
+        ;;
       repos/*/issues/*/timeline)
         rest=${ref#*/issues/}
         n=${rest%%/*}

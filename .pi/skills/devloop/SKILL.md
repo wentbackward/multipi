@@ -80,7 +80,9 @@ every ticket body, unchanged — the loop reads the ticket's variables from it):
    exception: in the plan's `Depends on: <titles>` line, replace each title with the number of
    its ticket (resolve as you create, in order): `Depends on: #12, #13`. `Depends on: none`
    stays as it is.
-2. Collect the new numbers; `gh issue list` to confirm the board matches the plan.
+2. Collect the new numbers; `gh issue list` to confirm the board matches the plan. Then set the
+   tracker's native dependencies from the body lines: `scripts/ticket-deps.sh <every new number>`
+   (rc 0 = done; rc 7 = the tracker refused — the body lines still hold the tickets, continue).
 3. Comment the plan's **Out of scope** list on the FIRST ticket (scope transparency for humans).
 
 Then dispatch implementers per the normal rules. If the analyst came back `STATUS: BLOCKED`

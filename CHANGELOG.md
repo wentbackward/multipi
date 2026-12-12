@@ -168,3 +168,13 @@ repository: the state files do not move.
 - Reverted: "a new plan never starts on an old plan file". The loop no longer moves a plan
   file into `<state>/archive/`. In a real run this rule moved a corrected plan away three
   times in a row. If you have files in `<state>/archive/*/notes/`, they are your old plans.
+
+### Ticket dependencies: a tolerant reader and GitHub's native edges (#182)
+
+- `Depends on: #12, #13` (with a colon) is now read as a dependency. Before, only
+  `Depends on #12` was read, and tickets with the colon form showed as startable.
+- The stop-gate and `devloop_status` also read GitHub's native "blocked by" edges. A ticket
+  is held when the edges or the body line name a ticket that is not done.
+- New script: `scripts/ticket-deps.sh <ticket>...` sets the native edges from the body line.
+  The orchestrator runs it after it raises tickets. For tickets that exist already, run it
+  one time with their numbers.
