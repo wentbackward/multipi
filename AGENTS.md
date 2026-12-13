@@ -137,8 +137,8 @@ bootstrap another project, the **`devloop-setup` skill**.
   A blocked-ticket nudge (ticket #104, `MULTIPI_WATCH_BLOCKED_MS`, default 4h; malformed
   ⇒ silent default) additionally wakes an open `dl/blocked` ticket past the age — at most
   once per ticket per 24h, naming the ticket and its first question line, with explicit
-  "now resumable" wording when every `Depends on #k` is verifiably CLOSED — and skips
-  silently when gh is down.
+  "now resumable" wording when every `Depends on #k` is verifiably MERGED (closed +
+  `dl/merged`, #186) — and skips silently when gh is down.
   A session that vanished mid-tool was very likely OOM-killed: the rc 3 line says so and
   points at `journalctl --since <start> | grep oom-kill` (the confirmed root cause of the
   "No result provided" deaths). `scripts/multipi-board.sh` is the one-glance dashboard
@@ -257,8 +257,9 @@ is a seam; never introduce undocumented ones.
   thresholds). An open `dl/blocked` ticket past the age is woken at most once per
   ticket per 24h (ledger: the watch log): `BLOCKED (multipi-watch): #n has awaited a
   human decision for <age> — "<question>". Resume or drop it.` — with "Its
-  dependencies are all closed — now resumable." when every `Depends on #k` is
-  verifiably CLOSED. Blocked age = the newest dl/blocked timeline label event,
+  dependencies are all merged — now resumable." when every `Depends on #k` is
+  verifiably MERGED (closed + `dl/merged`; closed alone is the hand-closed shape and
+  never claims, #186). Blocked age = the newest dl/blocked timeline label event,
   else the issue's updatedAt (log-flagged `approx=1`, the documented
   approximation). Skipped silently when gh is unavailable; the one-shot rc table
   is untouched (DECISIONS.md 2026-11-20, #104).

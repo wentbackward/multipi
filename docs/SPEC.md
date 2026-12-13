@@ -749,7 +749,8 @@ own rc 2. The named scripts remain fully standalone.
   baseline); the one-shot rc table is untouched; a child that turned terminal in `dispatch.json` with an uncollected report → one `REPORT
   LANDED` intent queued per report; an open `dl/blocked` ticket past 4 h (`MULTIPI_WATCH_BLOCKED_MS`)
   → at most one nudge per ticket per 24 h, naming the ticket and its question, with
-  "now resumable" wording only when every `Depends on #k` is verifiably CLOSED. Deduped: one
+  "now resumable" wording only when every `Depends on #k` is verifiably MERGED (closed +
+  `dl/merged`, #186 — closed alone is the hand-closed shape and never claims). Deduped: one
   wake per tool-seq AND per 3600 s on the wall axis; blocked and report ledgers are the watch
   log itself. Targeting (ticket #153, retargeted by #163): every wake resolves its target
   FRESH per check — the sessions
