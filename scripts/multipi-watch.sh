@@ -361,8 +361,11 @@ bl_check() {
           dview=$(gh issue view "$d" --json state,labels 2>/dev/null) || true
           st=$(json_get state <<<"$dview")
           [ "$st" = CLOSED ] || { resumed=0; break; }
+          # The join (tr) matches the sibling extraction above: a multi-line dlabs would
+          # never match the spaced case pattern — and a merged dep carrying its area label
+          # too is the loop's NORMAL shape (review round 1, #186).
           dlabs=$(grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]*"' <<<"$dview" \
-            | sed -E 's/^"name"[[:space:]]*:[[:space:]]*"//; s/"$//')
+            | sed -E 's/^"name"[[:space:]]*:[[:space:]]*"//; s/"$//' | tr '\n' ' ')
           case " $dlabs " in
             *" dl/merged "*) : ;;
             *) resumed=0; break ;;
