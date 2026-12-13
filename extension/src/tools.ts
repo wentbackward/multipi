@@ -33,7 +33,7 @@ import { decideScore, parseScore } from "./score.ts";
 import { OVERRULE_REASON_MIN, putReviewOverrule, reportHash, reviewOverruled, baseRef, branchRef, labelsApply, putStageRecord, readStageRecords, stageEntryKey, stageFingerprint, stageKey, stageSatisfied, stageState, stagesAt, type Fingerprint, type StageRecord, type StageState } from "./stages.ts";
 import { freshDir, listFiles, materializeTrusted, runPrepare } from "./stageprep.ts";
 import { resolveRoleModel, selectRoleModel, TEXT_MODE_MARK, type RegistryModel } from "./modelselect.ts";
-import { ticketDeps, listOpenIssues, listClosedIssueNumbers, setLifecycleLabel, latestComment, issueComments, addComment, type Issue } from "./issues.ts";
+import { ticketDeps, listOpenIssues, listClosedIssues, setLifecycleLabel, latestComment, issueComments, addComment, type Issue } from "./issues.ts";
 import { countShouldFixRounds, acceptTailDue } from "./polish.ts";
 import { scanStore, coveredTicketsFromScan } from "./scenarios.ts";
 import {
@@ -2106,7 +2106,11 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 	try {
 		const ctx = buildContext(cwd);
 		const cfg = ctx.cfg;
-		const [fc, issues, closed] = await Promise.all([runFastCheck(cfg.fastCheck ?? null, ctx.cfg.root), listOpenIssues(ctx.repoSlug), listClosedIssueNumbers(ctx.repoSlug)]);
+		const [fc, issues, closedIssues] = await Promise.all([runFastCheck(cfg.fastCheck ?? null, ctx.cfg.root), listOpenIssues(ctx.repoSlug), listClosedIssues(ctx.repoSlug)]);
+		// The merged-dependency rule (ticket #186): done = closed + dl/merged. The raw closed
+		// list stays for the hold-expiry axis; the drive classification reads `merged`.
+		const closed = closedIssues.map((i) => i.number);
+		const merged = closedIssues.filter((i) => i.labels.includes("dl/merged")).map((i) => i.number);
 		// Reclaimed (persisted) state: a child that died out from under a bounded dispatch is
 		// crashed here, not phantom-running — its slot and its ticket free for the drive below.
 		const { state } = reconcileState(ctx.stateDir);
@@ -2178,6 +2182,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 				};
 			}),
 			closed,
+			merged,
 			inFlight: Object.entries(state)
 				.filter(([, e]) => e.status === "running" && e.role === "implementer")
 				.map(([k]) => Number(k))

@@ -31,12 +31,13 @@ export interface StopGateInputs {
 	currentBlocks: number;
 	/** Open issues (closed ones excluded by the caller). */
 	issues: IssueInfo[];
-	/** Numbers of closed issues (dependency satisfaction). */
+	/** Numbers of closed issues — the HOLD-EXPIRY axis only (#164: a hold expires when its
+	 * blocker is closed). Dependency satisfaction does NOT read this list: done = merged. */
 	closed: number[];
-	/** Subset of `closed` carrying `dl/merged` — the merged-dependency rule (ticket #186):
-	 * a dependency counts as done only when MERGED. Optional until the wiring lands; an
-	 * absent value reads as no merged dependency (the fail-closed direction). */
-	merged?: number[];
+	/** Subset of `closed` carrying `dl/merged` — the merged-dependency rule (ticket #186,
+	 * spec §6): a dependency counts as done only when MERGED (closed + `dl/merged`), or its
+	 * implementer is in flight (the stacking allowance, unchanged). */
+	merged: number[];
 	/** Numbers of issues with a child running (also satisfy dependencies, for loop drive). */
 	inFlight: number[];
 	/** Children currently running. */
@@ -101,8 +102,9 @@ export interface DriveClasses {
 	pending: number[];
 	/** dl/approved not yet dl/gated, every dependency gate-ready — owned by the gate clause. */
 	approved: number[];
-	/** dl/approved, but a dependency is open and not itself gate-ready (ticket #184): the
-	 * branch is built on work that is not approved, so no clause drives it. */
+	/** dl/approved, but a dependency is open (or closed without `dl/merged`) and not itself
+	 * gate-ready (ticket #184): the branch is built on work that is not approved, so no
+	 * clause drives it. */
 	waiting: number[];
 	/** dl/gated — owned by the merge clause. */
 	gated: number[];
@@ -167,20 +169,26 @@ export type StopGateDecision =
  *                                               anomaly must not re-dispatch the implementer)
  *   otherwise (no entry, or terminal entry)   → dispatch clause (re-dispatch/resume),
  *                                               deps + scenario coverage gating stays HERE ONLY
+ *
+ * The merged-dependency rule (ticket #186): a dependency counts as done only when its ticket
+ * is MERGED (`merged`: closed AND carrying `dl/merged`) or its implementer is in flight
+ * (`inFlight`, the stacking allowance) — a ticket closed by hand without the label holds its
+ * dependents exactly like an open one. The gate chain (#184) reads the same set: `ready`
+ * starts from `merged` (plus the gated/approved chain), never from the raw closed list.
  */
 export function classifyDrive(
 	issues: IssueInfo[],
-	closed: number[],
+	merged: number[],
 	inFlight: number[],
 	store: StoreCoverage = { on: false, covered: [] },
 ): DriveClasses {
-	const done = new Set([...closed, ...inFlight]);
+	const done = new Set([...merged, ...inFlight]);
 	const covered = new Set(store.covered);
 	const cls: DriveClasses = { dispatchable: [], pending: [], approved: [], gated: [], waiting: [] };
-	// Gate-ready (ticket #184): closed, or gated, or approved with every dependency
-	// gate-ready (a chain is followed to its end). An approved ticket on a dependency that
-	// is not gate-ready cannot go to the gate: its branch holds work that is not approved.
-	const ready = new Set(closed);
+	// Gate-ready (ticket #184, merged-only per #186): merged, or gated, or approved with every
+	// dependency gate-ready (a chain is followed to its end). An approved ticket on a dependency
+	// that is not gate-ready cannot go to the gate: its branch holds work that is not approved.
+	const ready = new Set(merged);
 	const live = issues.filter((i) => !i.blocked);
 	for (const i of live) if ((i.labels ?? []).includes("dl/gated")) ready.add(i.number);
 	for (let grew = true; grew; ) {
@@ -216,11 +224,11 @@ export function classifyDrive(
 /** Backwards-compatible count of the dispatch class (spec §4 wording; the gate uses classifyDrive). */
 export function countStartable(
 	issues: IssueInfo[],
-	closed: number[],
+	merged: number[],
 	inFlight: number[] = [],
 	store: StoreCoverage = { on: false, covered: [] },
 ): number {
-	return classifyDrive(issues, closed, inFlight, store).dispatchable.length;
+	return classifyDrive(issues, merged, inFlight, store).dispatchable.length;
 }
 
 /**
@@ -400,7 +408,7 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 				"The main-branch working tree has UNCOMMITTED CHANGES. Stage, commit (or discard), then settle.",
 		};
 	}
-	const cls = classifyDrive(i.issues, i.closed, i.inFlight, {
+	const cls = classifyDrive(i.issues, i.merged, i.inFlight, {
 		on: i.scenariosOn === true,
 		covered: i.covered ?? [],
 	});
@@ -450,7 +458,7 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 		clauses.push({
 			key: clauseKey("dispatch", clsEff.dispatchable),
 			emit: i.running < i.cap,
-			text: `${clsEff.dispatchable.length} ticket(s) are startable (unblocked, dependencies closed) and a dispatch slot is free (running ${i.running}/${i.cap}): ${name(clsEff.dispatchable)}. Keep going: dispatch them with devloop_dispatch, gate and merge what is dl/gated.`,
+			text: `${clsEff.dispatchable.length} ticket(s) are startable (unblocked, dependencies merged) and a dispatch slot is free (running ${i.running}/${i.cap}): ${name(clsEff.dispatchable)}. Keep going: dispatch them with devloop_dispatch, gate and merge what is dl/gated.`,
 		});
 	}
 	if (clsEff.pending.length > 0) {
@@ -529,9 +537,10 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	}
 	if (cls.waiting.length > 0) {
 		const byNum = new Map(i.issues.map((x) => [x.number, x]));
+		const mergedSet = new Set(i.merged);
 		segs.push(
 			`approved, waiting on a dependency that is not approved: ${cls.waiting
-				.map((n) => `#${n} (needs ${name((byNum.get(n)?.deps ?? []).filter((d) => !i.closed.includes(d)))})`)
+				.map((n) => `#${n} (needs ${name((byNum.get(n)?.deps ?? []).filter((d) => !mergedSet.has(d)))})`)
 				.join(", ")}`,
 		);
 	}
