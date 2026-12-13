@@ -666,6 +666,33 @@ test("dispatch(implementer) proceeds local-first: the merged-train record answer
 	} finally { fx.cleanup(); }
 });
 
+test("dispatch(implementer) proceeds local-first: the follow-ups ledger answers a dependency the tracker cannot (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The pending-bookkeeping window: the merge happened, the label/close failed, the next
+		// status has not run yet. The tracker cannot answer #99 (the issue does not exist), the
+		// dispatch state holds no entry — only the follow-ups ledger says merged (SPEC §6).
+		const t = createIssue(fx, "Dependent work", "Depends on #99");
+		mkdirSync(ctx.stateDir, { recursive: true });
+		writeFileSync(
+			path.join(ctx.stateDir, "merge-followups.json"),
+			JSON.stringify({ "99": { branch: "feat/99-ledger", mergedAt: Date.now() } }),
+		);
+		// The calls log is truncated first — creating the ticket above DID talk to the tracker;
+		// from here the ledger alone must answer #99 (local-first: never reach the tracker).
+		const callsPath = path.join(fx.dir, "gh", "calls.log");
+		writeFileSync(callsPath, "");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: t });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		assert.match(textOf(res), new RegExp(`DISPATCHED implementer #${t}`));
+		await waitTerminal(ctx, String(t));
+		const calls = readFileSync(callsPath, "utf8");
+		assert.ok(!calls.includes("issue view 99"), "local-first: the tracker was never asked about #99");
+	} finally { fx.cleanup(); }
+});
+
 test("merge labels and closes each merged branch's ticket — the tool books the merge itself (#186)", async () => {
 	const fx = makeFixture(dispatchCfg());
 	setupEnv(fx);
