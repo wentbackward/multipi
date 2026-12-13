@@ -380,8 +380,10 @@ variable on an unresolved placeholder; no session-record semantics (the `paths` 
 is unchanged). The doctor checks the docs surface only when `docs.prd` is set: a missing
 PRD file is a PROBLEM naming the file, an unparseable ledger a PROBLEM naming the line, and
 an absent ledger the note "ledger not seeded yet" (the normal phase-0 state), never a
-PROBLEM. The writers (`scripts/ledger.sh`: seed/tickets/tick/add), the gate's ledger check
-and the `ledger-row-union` rebase rule, the plan loop's `## Ledger` section and the
+PROBLEM. A resolver that cannot run at all — any failure other than its named rc 2 (a broken
+extension copy, a node crash) — is a note carrying the reason, the factory posture, never a
+PROBLEM, and a dormant config stays silent even then. The writers (`scripts/ledger.sh`:
+seed/tickets/tick/add), the gate's ledger check and the `ledger-row-union` rebase rule, the plan loop's `## Ledger` section and the
 `devloop_status` ledger section arrive with their own tickets (spec §3–§7).
 
 **Session folders** (spec 2026-12-10-state-dir-variables). `notes_dir` and `reports_dir`
