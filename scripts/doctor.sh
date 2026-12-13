@@ -412,7 +412,7 @@ if (cfg) {
   };
   walk(rawCfg, "");
   for (const key of literal) {
-    if (key === "notes_dir" || key === "reports_dir" || key === "plan.design_direction" || /^stages\[\d+\]\.(paths|trusted_paths)\[\d+\]$/.test(key) || key.startsWith("vars.")) continue;
+    if (key === "notes_dir" || key === "reports_dir" || key === "plan.design_direction" || /^stages\[\d+\]\.(paths|trusted_paths)\[\d+\]$/.test(key) || key === "docs.prd" || /^docs\.prd\[\d+\]$/.test(key) || key === "docs.ledger" || key.startsWith("vars.")) continue;
     console.log("note\t" + key + " holds a {{name}} placeholder, but this key does not expand variables: the text is literal" + (/\.prepare$/.test(key) ? " (a prepare command reads the MULTIPI_VAR_<NAME> exports)" : ""));
   }
   const wantImage = roles.filter((r) => r.inputs === "image");
@@ -443,6 +443,62 @@ if (cfg) {
         esac
       done <<<"$roles_out"
     fi
+  fi
+fi
+
+# --- docs (spec ledger §1/§8, ticket #187): the PRD files and the ledger ---------------
+# Checked ONLY when docs.prd is set (dormant otherwise — spec 2026-12-12 §1). Resolution
+# goes through the ONE resolver (vars-cli path, the current project values) BEFORE the
+# exists/parse checks; the ledger is parsed by dl_ledger_parse (lib/common.sh — the same
+# parser the gate reads). Severity per defect class: a missing docs.prd file is a PROBLEM
+# naming the file; the ledger ABSENT is the not-seeded note, never a PROBLEM (the normal
+# phase-0/first-slice state); a ledger present but unparseable is a PROBLEM naming the line.
+# A resolver that cannot RUN (any failure other than its named rc 2 — a broken extension
+# copy under a foreign manifest, a node crash) is the factory posture: a note carrying the
+# reason, never a PROBLEM — and only when docs.prd is set (a dormant config has no docs
+# surface to report on). rc 2 is the resolver ANSWERING with a named defect (an unresolved
+# placeholder, no config found): that stays a PROBLEM.
+if [ -n "$DL_ROOT" ] && [ -f "$DL_CONFIG" ]; then
+  docs_src=$(dl_ext_src) || docs_src=""
+  docs_cfg=$(cfg docs.prd "")
+  docs_set=no
+  if [ -n "$docs_cfg" ] && [ "$docs_cfg" != "[]" ]; then docs_set=yes; fi
+  if [ -n "$docs_src" ] && command -v node >/dev/null 2>&1; then
+    docs_err=$(mktemp)
+    # EXIT trap owns the temp file until the normal path resets it (the factory pattern).
+    trap 'rm -f "$docs_err"' EXIT
+    docs_prd=$(cd "$DL_ROOT" && node "$docs_src/vars-cli.ts" path docs.prd 2>"$docs_err"); docs_rc=$?
+    docs_ledger=""; docs_lrc=0
+    if [ "$docs_rc" -eq 0 ] && [ -n "$docs_prd" ]; then
+      docs_ledger=$(cd "$DL_ROOT" && node "$docs_src/vars-cli.ts" path docs.ledger 2>"$docs_err"); docs_lrc=$?
+    fi
+    if [ "$docs_rc" -eq 2 ] || [ "$docs_lrc" -eq 2 ]; then
+      problem "$(head -n 1 "$docs_err" | sed 's/^multipi: //')"
+    elif [ "$docs_rc" -ne 0 ] || [ "$docs_lrc" -ne 0 ]; then
+      # The resolver itself failed: the factory posture (a note, never a PROBLEM), and
+      # only when docs.prd is set — a dormant config stays silent.
+      if [ "$docs_set" = yes ]; then
+        optional "docs report unavailable (resolver failed: $(head -n 1 "$docs_err"))"
+      fi
+    elif [ -n "$docs_prd" ]; then
+      while IFS= read -r pf; do
+        [ -n "$pf" ] || continue
+        if [ -f "$pf" ]; then ok "docs.prd: $pf"; else problem "docs.prd: the file is missing: $pf"; fi
+      done <<<"$docs_prd"
+      if [ ! -f "$docs_ledger" ]; then
+        optional "ledger not seeded yet: $docs_ledger"
+      elif docs_out=$(dl_ledger_parse "$docs_ledger" 2>"$docs_err"); then
+        ok "ledger $docs_ledger ($(grep -c '^section' <<<"$docs_out") sections, $(grep -c '^row' <<<"$docs_out") rows)"
+      else
+        problem "docs.ledger: $(head -n 1 "$docs_err" | sed 's/^multipi: ledger: //')"
+      fi
+    fi
+    rm -f "$docs_err"
+    trap - EXIT
+  elif [ "$docs_set" = yes ]; then
+    # docs.prd is set but the report cannot run — say so (a dormant config stays silent).
+    if [ -z "$docs_src" ]; then optional "docs report unavailable (extension source not found)"
+    else optional "docs report skipped (node not found)"; fi
   fi
 fi
 

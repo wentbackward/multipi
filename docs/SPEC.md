@@ -307,6 +307,9 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `plan.review` | bool | `true` | run the built-in `ticket-review` and `plan-review` stages (role `plan-reviewer`); `false` leaves the plan lint only |
 | `plan.max_rounds` | number | `15` | the BACKSTOP: analyst rounds of one plan before the loop stops and asks the user (a value below 1 reads as the default). The main control is the no-progress stop (§8 "The plan loop"). The built-in stages `ticket-review` and `plan-review` carry the same default `max_rounds` |
 | `plan.design_direction` | string | unset | repo path of the design direction file; set = the design rules of the plan lint apply, and the briefs name the file once it is on the base branch; expands variables ("Variables" below) |
+| `docs` | object | `{}` | the spec-ledger feature (spec 2026-12-12 §1): the PRD file(s) and the ledger file |
+| `docs.prd` | path \| path[] | (unset) | the PRD or spec files — the intent; read-only to the loop; expands variables; unset leaves the whole feature dormant ("The docs keys" below) |
+| `docs.ledger` | path | `docs/PROGRESS.md` when `docs.prd` is set | the ledger file — one markdown row per requirement; expands variables; the default applies only when `docs.prd` is set |
 | `vars` | object | `{}` | project variables for the path keys that expand `{{name}}` ("Variables" below); read from the MAIN repo root; an entry with an invalid or reserved name, or a wrong shape, is dropped with a console warning |
 | `vars.<name>` | string \| object | — | a fixed value, or `{ "file": … }`; `name` matches `[a-z][a-z0-9_]*`; `spec` is reserved |
 | `vars.<name>.file` | string | — | a repo path (relative to the MAIN repo root, inside it): the value is the file's first line, trimmed |
@@ -322,7 +325,8 @@ matching `[a-z][a-z0-9_]*`; a single-brace glob (`*.{html,css}`) and `${name}` a
   `[A-Za-z0-9][A-Za-z0-9._-]*` (one path segment). A value that does not match, a missing
   file, and a file outside the repo leave the variable UNSET, with a console warning that
   names the variable and never the value. A variable is never the output of a command.
-- **Keys that expand** (a closed list): `plan.design_direction`, `stages[].paths`,
+- **Keys that expand** (a closed list): `plan.design_direction`, `docs.prd`, `docs.ledger`,
+  `stages[].paths`,
   `stages[].trusted_paths`. `stages[].prepare` is NOT rewritten: each value is exported to
   the command as `MULTIPI_VAR_<NAME>` (§13). Every other key is literal. No gate key expands
   variables (`checks`, `gate_setup`, `scenarios.*`, `policy.*`, `heavy.*`, `merge.*`,
@@ -333,7 +337,9 @@ matching `[a-z][a-z0-9_]*`; a single-brace glob (`*.{html,css}`) and `${name}` a
   `plan.design_direction` the plan lint fails with "cannot resolve `{{name}}`" and no brief
   names a design path; for `paths` / `trusted_paths` the stage dispatch is an error result
   that names the stage and the variable, and the stage stays unsatisfied (the gate refuses
-  with `stage-pending`); for `prepare` the variable is not exported.
+  with `stage-pending`); for `docs.prd` / `docs.ledger` every resolving surface (the
+  `vars-cli.ts path` entry, the doctor, the later gate ledger check) fails naming the key
+  and the variable; for `prepare` the variable is not exported.
 - **Resolve once, stamp on the ticket.** On an analyst dispatch the tool resolves every
   variable and puts one line in the brief, which every ticket of the plan must carry
   verbatim: `<!-- multipi:vars sandbox=inkling-2-mini-r2 spec=2048 -->` (names in
@@ -348,6 +354,37 @@ matching `[a-z][a-z0-9_]*`; a single-brace glob (`*.{html,css}`) and `${name}` a
   uses no variable: no stamp, no lint rule, no change to any fingerprint.
 - `devloop_status` shows `Variables: <name>=<value> …` (the current project values); the
   doctor lists them and checks the names, the files and the placeholders.
+
+**The docs keys** (spec 2026-12-12-spec-ledger §1–§2, ticket #187). `docs.prd` names the
+PRD file(s) — the intent, read-only to the loop; enhancements go into the ledger, never the
+PRD. `docs.ledger` names the ledger: one markdown file listing every PRD requirement with
+its state — the PRD's `##`/`###` sections, one row per requirement (`- [ ] <requirement>`
+the gap, `- [ ] <requirement> — #<n>` ticketed, `- [x] <requirement> — #<n>` merged), plus a
+`## Out of scope` section of plain bullets; an enhancement row starts with `(new)`. The
+format is parsed IDENTICALLY by `parseLedger` (`extension/src/ledger.ts`) and
+`dl_ledger_parse` (`scripts/lib/common.sh` — the gate and the doctor read through it); one
+fixture (`tests/fixtures/ledger-example.md`, the spec §2 example verbatim plus one `###`
+subsection) pins the two sides, the agreement rule `depsFromBody` / `dl_deps_from_text`
+follow. Both parsers strip every U+FEFF (BOM) before classification — a hand-edited ledger
+saved with a BOM parses exactly like the same file without one — and a row's ticket is the
+digit string AS WRITTEN (`#012` stays `012`, an oversized id keeps every digit): neither
+side coerces numerically, so the two parsers cannot disagree on the number. The TS resolver
+is `resolveDocsPaths` (`extension/src/config.ts`): stamp-first where
+a ticket context exists (the ticket's `multipi:vars` values win; the current project values
+are the unstamped fallback — never merged), current project values otherwise; relative
+paths resolve against the repo root and print absolute. The shell side is
+`node <extension src>/vars-cli.ts path docs.prd|docs.ledger`: one resolved path per line
+(array order for a multi-entry `docs.prd`), nothing when `docs.prd` is unset (dormant — an
+explicit `docs.ledger` without `docs.prd` stays undefined too), rc 2 naming the key and the
+variable on an unresolved placeholder; no session-record semantics (the `paths` subcommand
+is unchanged). The doctor checks the docs surface only when `docs.prd` is set: a missing
+PRD file is a PROBLEM naming the file, an unparseable ledger a PROBLEM naming the line, and
+an absent ledger the note "ledger not seeded yet" (the normal phase-0 state), never a
+PROBLEM. A resolver that cannot run at all — any failure other than its named rc 2 (a broken
+extension copy, a node crash) — is a note carrying the reason, the factory posture, never a
+PROBLEM, and a dormant config stays silent even then. The writers (`scripts/ledger.sh`:
+seed/tickets/tick/add), the gate's ledger check and the `ledger-row-union` rebase rule, the plan loop's `## Ledger` section and the
+`devloop_status` ledger section arrive with their own tickets (spec §3–§7).
 
 **Session folders** (spec 2026-12-10-state-dir-variables). `notes_dir` and `reports_dir`
 expand project variables, so each product (or each model run) has its own notes and reports:
