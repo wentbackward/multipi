@@ -491,13 +491,25 @@ num_canon() {
   printf '%s' "$1" | sed -E 's/^0+([0-9])/\1/'
 }
 
-# ledger_owner_branch -> the LAST train branch whose range touched the ledger (the
-# branch a ledger failure names); nothing when no branch in the train touched it.
+# ledger_owner_branch -> the topmost train branch whose OWN stacked range touched the
+# ledger (the branch a ledger failure names — the one most recently responsible for the
+# ledger's current shape); nothing when no branch in the train touched it. Stacking replays
+# each branch onto the previous train head, so a branch's FULL range from the base also
+# contains every branch below it: a topmost-first full-range scan always blamed the TOPMOST
+# branch whenever ANY branch touched the ledger (review-189 MUST FIX — an innocent bystander
+# was named for a lower branch's edit). The owner is decided per-branch range:
+# train-<below>..train-<self>, base..train-<bottom> for the lowest, scanned topmost first.
 ledger_owner_branch() {
-  local b i=${#stacked[@]}
-  while [ "$i" -gt 0 ]; do
-    b=${stacked[$((i - 1))]}
-    if [ -n "$(git rev-list "$DL_REMOTE/$DL_BASE..train-$b" -- "$LEDGER_REL" 2>/dev/null | head -n 1)" ]; then
+  local b prev i
+  i=$((${#stacked[@]} - 1))
+  while [ "$i" -ge 0 ]; do
+    b=${stacked[$i]}
+    if [ "$i" -eq 0 ]; then
+      prev="$DL_REMOTE/$DL_BASE"
+    else
+      prev="train-${stacked[$((i - 1))]}"
+    fi
+    if [ -n "$(git rev-list "$prev..train-$b" -- "$LEDGER_REL" 2>/dev/null | head -n 1)" ]; then
       printf '%s\n' "$b"
       return 0
     fi
