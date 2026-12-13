@@ -7713,7 +7713,9 @@ echo "$out" | grep -qE "ledger: line [0-9]+" &&
 # other section): docs.prd SET, so every gate run carries the built-in `ledger` step. The
 # legs drive the whole contract: the green path (a truthful ledger is rc 0 — an always-red
 # implementation fails here), checks (b)/(c)/(d), the (c) evasion guard (a REWORDED base-[x]
-# row unticked — keyed by ticket number, review-189), the parse failure, the unset-config skip
+# row unticked — keyed by ticket number, review-189), the stacked-train attribution (the branch
+# OWNING the ledger edit is named — the lower one, never the topmost stacked bystander,
+# review-189), the parse failure, the unset-config skip
 # (the skip line in BOTH the gate output and $logs/train-ledger.log, located through the
 # logdir= field of gate-last.txt), the both-sides-absent red, the deletion red, the
 # unresolvable-placeholder red (rc 1 — the gate's exit table is unchanged, NOT a config
@@ -7860,6 +7862,30 @@ echo "$out" | grep -qF "Delta feature, reopened and reworded" &&
 echo "$out" | grep -qF "feat/15-sigma" &&
   pass "gate-ledger: the (c) reword failure names the branch" ||
   fail "the (c) reword failure does not name the branch: $out"
+
+# --- attribution: a STACKED train blames the branch that OWNS the ledger edit -------------
+# (review-189 MUST FIX: stacking replays each branch onto the previous train head, so a
+# branch's FULL range from the base contains every branch below it — a topmost-first
+# full-range scan always blamed the TOPMOST branch whenever any branch touched the ledger.
+# The lower branch edits the ledger, the upper branch does not; the (c) red must name the
+# LOWER one, the branch most recently responsible for the ledger's shape.)
+glbranch feat/16-theta
+sed -i 's/^- \[x\] Delta feature is done — #11$/- [ ] Delta feature is done — #11/' "$GP/docs/PROGRESS.md"
+git -C "$GP" commit -q -am "feat: untick delta — a regression (Refs #16)" && git -C "$GP" push -q -u origin feat/16-theta
+glbranch feat/17-iota
+echo "a line" >>"$GP/src.txt"
+git -C "$GP" commit -q -am "feat: unrelated work (Refs #17)" && git -C "$GP" push -q -u origin feat/17-iota
+out=$(glg "" feat/16-theta feat/17-iota); rc=$?
+expect "gate-ledger: an untick by a lower stacked branch is TRAIN RED" "1" "$rc"
+echo "$out" | grep -qF "Delta feature is done" &&
+  pass "gate-ledger: the attribution failure names the row" ||
+  fail "the attribution failure does not name the row: $out"
+echo "$out" | grep -qF "(branch feat/16-theta)" &&
+  pass "gate-ledger: the stacked-train red names the branch that owns the ledger edit" ||
+  fail "the stacked-train red does not name the owning (lower) branch: $out"
+echo "$out" | grep -qF "(branch feat/17-iota)" &&
+  fail "gate-ledger: the stacked-train red blames the innocent topmost branch" ||
+  pass "gate-ledger: the innocent upper branch is not blamed"
 
 # --- (d): a ticked row whose ticket is neither in the train nor merged reddens ------------
 glbranch feat/30-delta
