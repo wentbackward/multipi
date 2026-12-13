@@ -63,6 +63,8 @@
 # ([{...},{...}], or [] when empty), not one object per line.
 # Failure seams for fail-open tests (off unless set to 1): FAKE_GH_FAIL_ISSUE_LIST
 # and FAKE_GH_FAIL_PR_LIST make the matching subcommand fail like a transient 502.
+# FAKE_GH_FAIL_ADD_LABEL=<n> fails `issue edit <n> --add-label` on issue <n> (the
+# merge-bookkeeping injected-failure leg, ticket #186).
 #
 # JSON strings escape backslash and double quote; the issue BODY in
 # `issue list --json` spans the remainder of the issue file, and its newlines
@@ -444,6 +446,10 @@ case "${1:-} ${2:-}" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --add-label)
+          # Failure seam (ticket #186): the merge bookkeeping's injected label failure.
+          if [ -n "${FAKE_GH_FAIL_ADD_LABEL:-}" ] && [ "$n" = "${FAKE_GH_FAIL_ADD_LABEL}" ]; then
+            echo "fake gh: simulated label failure (#$n)" >&2; exit 1
+          fi
           # Real CLI dedupes: re-adding a carried label is a no-op (duplicate lines in
           # labels/<n> would poison every label read downstream).
           if ! grep -qxF "$2" "$dir/labels/$n" 2>/dev/null; then
