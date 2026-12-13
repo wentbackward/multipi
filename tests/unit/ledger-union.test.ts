@@ -65,6 +65,20 @@ test("tick-vs-numbering on one row composes: the tick and the renumbering both l
 	assert.ok(text.includes("## Out of scope"), "the untouched section rides");
 });
 
+test("a row carrying trailing whitespace composes like the canonical row (tick-vs-renumber)", () => {
+	// review-189 SHOULD FIX: dl_ledger_parse trims every line before classifying it, so
+	// `- [ ] Alpha feature — #61  ` IS a ticketed row #61 to the check — but rowOf matched
+	// the ticket suffix against the RAW line and read the row as text carrying the suffix,
+	// so this composable edit refused with a misleading reword/deletion reason. The union
+	// must read the file the way the check reads it.
+	const base = BASE.replace("- [ ] Alpha feature — #61", "- [ ] Alpha feature — #61   ");
+	const ours = base.replace("- [ ] Alpha feature — #61   ", "- [ ] Alpha feature — #62");
+	const theirs = base.replace("- [ ] Alpha feature — #61   ", "- [x] Alpha feature — #61");
+	const text = okText(ledgerUnion(base, ours, theirs));
+	assert.ok(text.includes("- [x] Alpha feature — #62"), `the tick and the renumbering must both land: ${text}`);
+	assert.ok(!text.includes("- [ ] Alpha feature"), `the superseded unticked row must not survive: ${text}`);
+});
+
 test("parallel ticks on adjacent rows survive together", () => {
 	// The regression: the union drops one side's tick on a neighbouring row.
 	const ours = swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #61");
