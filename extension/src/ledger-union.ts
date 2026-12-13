@@ -67,9 +67,12 @@ interface LedgerRow {
 	ticket: string | null;
 }
 
-/** The ticket suffix of a ticketed/merged row: ` — #<n>` at the end of the line
- * (the same shape parseLedger's TICKET_SUFFIX pins). */
-const TICKET_SUFFIX = /\s+—\s+#[0-9]+$/;
+/** The ticket suffix of a ticketed/merged row: ` — #<n>` at the end of the line (the
+ * same shape parseLedger's TICKET_SUFFIX pins), with OPTIONAL TRAILING WHITESPACE after
+ * the number — dl_ledger_parse trims every line before classifying it, so `— #11  ` IS
+ * `— #11` to the check, and the union must read the file the same way (review-189
+ * SHOULD FIX: a raw-line suffix match blinded the union on trailing-space rows). */
+const TICKET_SUFFIX = /\s+—\s+#([0-9]+)\s*$/;
 
 /** Recognize a row line (the minimal parseLedger subset). A malformed row (no text, a
  * merged row without its ticket) or any non-row line is null — OPAQUE: it matches only by
@@ -81,7 +84,9 @@ function rowOf(line: string): LedgerRow | null {
 	let ticket: string | null = null;
 	const m = TICKET_SUFFIX.exec(body);
 	if (m) {
-		ticket = body.slice(m.index).replace(/^[^#]*#/, "");
+		// The capture group carries the number alone — trailing whitespace after it is
+		// trim-posture, never part of the ticket.
+		ticket = m[1];
 		body = body.slice(0, m.index);
 	}
 	const text = body.trim();
