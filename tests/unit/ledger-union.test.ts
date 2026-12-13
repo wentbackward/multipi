@@ -98,6 +98,40 @@ test("insertions from both sides survive (ours first) and the row edit applies",
 	);
 });
 
+test("both sides insert a row at the same position: both new rows survive (the stable-span gap)", () => {
+	// The review-189 MUST FIX #1 reproduced shape 1: the file-level walk emitted a
+	// stably-matched base line and LEAPT past the ours/theirs lines sitting between
+	// the previous stable line and this one without opening a region — an add/add at
+	// one position lost BOTH sides' new rows and reported ok. Regression prevented:
+	// two parallel branches each append their ticket's row before `## Out of scope`
+	// (the most common parallel-row-edit shape) → main permanently loses both rows.
+	const ours = BASE.replace("## Out of scope", "- [ ] Our row at the boundary — #91\n## Out of scope");
+	const theirs = BASE.replace("## Out of scope", "- [ ] Their row at the boundary — #92\n## Out of scope");
+	const text = okText(ledgerUnion(BASE, ours, theirs));
+	assert.ok(text.includes("- [ ] Our row at the boundary — #91"), `our inserted row must survive: ${text}`);
+	assert.ok(text.includes("- [ ] Their row at the boundary — #92"), `their inserted row must survive: ${text}`);
+	assert.ok(
+		text.indexOf("Our row at the boundary") < text.indexOf("Their row at the boundary"),
+		"the lower branch's insertion comes first",
+	);
+	assert.ok(text.includes("- [ ] Beta feature"), "the rest of the ledger rides");
+});
+
+test("both sides append a row at the end of the file: both new rows survive (the trailing gap)", () => {
+	// The review-189 MUST FIX #1 reproduced shape 2 (the tail): the same leap past an
+	// insertion gap, at the end of the file — the loop finishes with no region open and
+	// the trailing ours/theirs lines never reach any flush. Same regression, same fix.
+	const ours = `${BASE}- [ ] Tail row from ours — #93\n`;
+	const theirs = `${BASE}- [ ] Tail row from theirs — #94\n`;
+	const text = okText(ledgerUnion(BASE, ours, theirs));
+	assert.ok(text.includes("- [ ] Tail row from ours — #93"), `our appended row must survive: ${text}`);
+	assert.ok(text.includes("- [ ] Tail row from theirs — #94"), `their appended row must survive: ${text}`);
+	assert.ok(
+		text.indexOf("Tail row from ours") < text.indexOf("Tail row from theirs"),
+		"the lower branch's append comes first",
+	);
+});
+
 test("the same deletion on both sides drops the row (no resurrection, no false conflict)", () => {
 	// The regression: a row both sides removed comes back, or the agreement refuses.
 	const ours = swap("- [ ] Alpha feature — #61\n", "");
