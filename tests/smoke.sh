@@ -7426,7 +7426,7 @@ led() { # led [CFG] ARGS... — ledger.sh in the fixture (cfg "" = none; stderr 
   [ -n "$cfg" ] && env_args+=(MULTIPI_CONFIG="$cfg")
   (cd "$LP" && env "${env_args[@]+"${env_args[@]}"}" bash "$plugin/scripts/ledger.sh" "$@") 2>&1
 }
-lheads() { git -C "$LP" ls-remote --heads origin | awk '{print $2}' | sort; }
+lheads() { git -C "$LP" ls-remote --heads origin | awk '{print $2}' | sed 's|^refs/heads/||' | sort; }
 ledge() { git -C "$LP" fetch -q origin && git -C "$LP" show "origin/$1:docs/PROGRESS.md"; }
 jlen() { python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$1"; }
 
@@ -7475,15 +7475,15 @@ printf '# Plan — no ledger\n\n## Ticket: Build caves\nWhy: x.\nAcceptance crit
 # --- usage: every bad-argument shape is rc 2 ---------------------------------------
 out=$(led); rc=$?
 expect "ledger: no subcommand is rc 2" "2" "$rc"
-out=$(led bogus); rc=$?
+out=$(led "" bogus); rc=$?
 expect "ledger: an unknown subcommand is rc 2" "2" "$rc"
-out=$(led seed); rc=$?
+out=$(led "" seed); rc=$?
 expect "ledger: seed without a plan file is rc 2" "2" "$rc"
-out=$(led tick x); rc=$?
+out=$(led "" tick x); rc=$?
 expect "ledger: tick with a non-number is rc 2" "2" "$rc"
-out=$(led add "some text"); rc=$?
+out=$(led "" add "some text"); rc=$?
 expect "ledger: add without --under is rc 2" "2" "$rc"
-out=$(led add "some text" --under "S" extra); rc=$?
+out=$(led "" add "some text" --under "S" extra); rc=$?
 expect "ledger: add with a trailing argument is rc 2" "2" "$rc"
 
 # --- docs.prd unset: rc 2 on seed/tickets/tick, NEVER on add -----------------------
@@ -7495,13 +7495,13 @@ out=$(led "$DORMANT" tick 1); rc=$?
 expect "ledger: tick with docs.prd unset is rc 2" "2" "$rc"
 
 # --- seed config errors ------------------------------------------------------------
-out=$(led seed "$work/ledger-nope.md"); rc=$?
+out=$(led "" seed "$work/ledger-nope.md"); rc=$?
 expect "ledger: seed with a missing plan file is rc 2" "2" "$rc"
-out=$(led seed "$work/ledger-plan-noled.md"); rc=$?
+out=$(led "" seed "$work/ledger-plan-noled.md"); rc=$?
 expect "ledger: a seed plan with no ## Ledger section is rc 2" "2" "$rc"
 
 # --- seed #1: the branch on origin with exactly the seeded ledger + the notes file ---
-out=$(led seed "$work/ledger-plan.md"); rc=$?
+out=$(led "" seed "$work/ledger-plan.md"); rc=$?
 expect "ledger: seed writes the branch (rc 0)" "0" "$rc"
 echo "$(lheads)" | grep -qxF "dl/ledger-prd-md-1" &&
   pass "ledger: the seeded branch exists on origin as dl/ledger-prd-md-1" || fail "no -1 branch on origin: $(lheads)"
@@ -7526,7 +7526,7 @@ NOTE="$work/home/ledger-proj/notes/pr-dl_ledger-prd-md-1.md"
   pass "ledger: the seed writes the branch's PR notes file" || fail "no notes file at $NOTE"
 
 # --- seed round derivation ----------------------------------------------------------
-out=$(led seed "$work/ledger-plan.md"); rc=$?
+out=$(led "" seed "$work/ledger-plan.md"); rc=$?
 expect "ledger: a second seed derives the next round (rc 0)" "0" "$rc"
 echo "$(lheads)" | grep -qF "dl/ledger-prd-md-2" &&
   pass "ledger: the second branch is dl/ledger-prd-md-2 on origin" || fail "no -2 branch: $(lheads)"
@@ -7534,24 +7534,29 @@ echo "$(lheads)" | grep -qF "dl/ledger-prd-md-2" &&
 # branches survive (a temp-worktree run leaves them behind) — the next round must count
 # BOTH sides and land past the local maximum.
 git -C "$LP" push -q origin :dl/ledger-prd-md-1 :dl/ledger-prd-md-2
-out=$(led seed "$work/ledger-plan.md"); rc=$?
+out=$(led "" seed "$work/ledger-plan.md"); rc=$?
 expect "ledger: a residual LOCAL branch forces the next round past it (rc 0)" "0" "$rc"
 echo "$(lheads)" | grep -qxF "dl/ledger-prd-md-3" &&
   pass "ledger: the third branch is dl/ledger-prd-md-3 on origin (local -1/-2 counted)" || fail "no -3 branch: $(lheads)"
 
 # --- add: the pending queue, the refusals, and the ride on the next seed ------------
 PENDING="$work/home/ledger-proj/ledger-pending.json"
-out=$(led add "Sort the inventory by type" --under "Inventory"); rc=$?
+out=$(led "" add "Sort the inventory by type" --under "Inventory"); rc=$?
 expect "ledger: add queues a row (rc 0)" "0" "$rc"
 [ -f "$PENDING" ] && grep -qF "Sort the inventory by type" "$PENDING" &&
   pass "ledger: the pending file holds the queued row" || fail "no pending row in $PENDING"
-out=$(led add "Deep cave ambience" --under "Fresh Caveats"); rc=$?
+out=$(led "" add "Sort the inventory by type" --under "Inventory"); rc=$?
+expect "ledger: a retried add is a no-op (rc 0)" "0" "$rc"
+echo "$out" | grep -qF "already queued" &&
+  pass "ledger: the retried add says already queued" || fail "no already-queued note: $out"
+expect "ledger: the retried add did not duplicate the queue" "1" "$(jlen "$PENDING")"
+out=$(led "" add "Deep cave ambience" --under "Fresh Caveats"); rc=$?
 expect "ledger: add before any seed queues a section absent everywhere (rc 0)" "0" "$rc"
 PENDING_BEFORE=$(cat "$PENDING")
-out=$(led add "Sneaky" --under "Out of scope"); rc=$?
+out=$(led "" add "Sneaky" --under "Out of scope"); rc=$?
 expect "ledger: add refuses --under \"Out of scope\" with rc 2" "2" "$rc"
 expect "ledger: the refused add left the pending file untouched" "$PENDING_BEFORE" "$(cat "$PENDING")"
-out=$(led seed "$work/ledger-plan.md"); rc=$?
+out=$(led "" seed "$work/ledger-plan.md"); rc=$?
 expect "ledger: seed with pending rows rides them (rc 0)" "0" "$rc"
 SEED2=$(cat <<'EOF'
 # Progress — docs/PRD.md
@@ -7578,7 +7583,7 @@ expect "ledger: the seed cleared the pending file" "0" "$(jlen "$PENDING")"
 # --- the ledger lands on main; seed on an identical base is rc 1 --------------------
 git -C "$LP" merge -q --ff-only dl/ledger-prd-md-1 && git -C "$LP" push -q origin main
 SNAP=$(lheads)
-out=$(led seed "$work/ledger-plan.md"); rc=$?
+out=$(led "" seed "$work/ledger-plan.md"); rc=$?
 expect "ledger: seed yielding a ledger byte-identical to the base is rc 1" "1" "$rc"
 expect "ledger: the rc-1 seed wrote no branch" "$SNAP" "$(lheads)"
 # Hand-edit main's ledger: one already-numbered gap row, one already-ticked row —
@@ -7589,7 +7594,7 @@ git add -A && git commit -q -m "chore: ledger fixture — numbered and ticked ro
 
 # --- tickets: rc 2 on a value matching no row, BEFORE any branch is written ---------
 BEFORE=$(lheads)
-out=$(led tickets "$work/ledger-plan-bad.md"); rc=$?
+out=$(led "" tickets "$work/ledger-plan-bad.md"); rc=$?
 expect "ledger: a Ledger value matching no base row is rc 2" "2" "$rc"
 echo "$out" | grep -qF "No such row anywhere" &&
   pass "ledger: the rc 2 names the offending value" || fail "the value is not named: $out"
@@ -7598,7 +7603,7 @@ expect "ledger: the rc-2 tickets run wrote no branch" "$BEFORE" "$(lheads)"
 # --- tickets: the happy shape --------------------------------------------------------
 n1=$(FAKE_GH_DIR="$LG" gh issue create "Build caves" "the gap" | sed 's|.*/issues/||')
 n2=$(FAKE_GH_DIR="$LG" gh issue create "Carve lakes" "the gap" | sed 's|.*/issues/||')
-out=$(led tickets "$work/ledger-plan.md"); rc=$?
+out=$(led "" tickets "$work/ledger-plan.md"); rc=$?
 expect "ledger: tickets numbers the rows (rc 0)" "0" "$rc"
 TICKETED=$(cat <<EOF
 # Progress — docs/PRD.md
@@ -7621,14 +7626,14 @@ git -C "$LP" merge -q --ff-only dl/ledger-prd-md-5 && git -C "$LP" push -q origi
 
 # --- tickets rc 1: every named row is already numbered or ticked --------------------
 BEFORE=$(lheads)
-out=$(led tickets "$work/ledger-plan.md"); rc=$?
+out=$(led "" tickets "$work/ledger-plan.md"); rc=$?
 expect "ledger: tickets where every named row is numbered/ticked is rc 1" "1" "$rc"
 expect "ledger: the rc-1 tickets run wrote no branch" "$BEFORE" "$(lheads)"
 
 # --- add against an existing base ledger: the section check fires --------------------
-out=$(led add "Late enhancement" --under "Nonexistent Section"); rc=$?
+out=$(led "" add "Late enhancement" --under "Nonexistent Section"); rc=$?
 expect "ledger: --under naming a section absent from an existing base ledger is rc 2" "2" "$rc"
-out=$(led add "Late enhancement" --under "World generation"); rc=$?
+out=$(led "" add "Late enhancement" --under "World generation"); rc=$?
 expect "ledger: --under naming a section of the base ledger queues (rc 0)" "0" "$rc"
 
 # --- add honors no docs.prd requirement: it queues normally with it unset ------------
@@ -7638,7 +7643,7 @@ expect "ledger: add with docs.prd unset queues normally (rc 0)" "0" "$rc"
 # --- tick: the implementer's flip, the working tree and nothing else -----------------
 LEDGER="$LP/docs/PROGRESS.md"
 head_sha=$(git -C "$LP" rev-parse HEAD)
-out=$(led tick "$n1"); rc=$?
+out=$(led "" tick "$n1"); rc=$?
 expect "ledger: tick flips the rows carrying — #$n1 (rc 0)" "0" "$rc"
 grep -q "^- \[x\] Caves appear below layer 10 — #$n1\$" "$LEDGER" &&
   pass "ledger: the ticked row is [x] with its ticket" || fail "tick did not flip the row"
@@ -7650,14 +7655,14 @@ git -C "$LP" rev-parse HEAD | grep -qF "$head_sha" &&
   pass "ledger: tick edits the working tree only (no commit, no branch)" ||
   fail "tick changed more than the working tree: $(git -C "$LP" status --porcelain)"
 ck_before=$(cksum "$LEDGER")
-out=$(led tick 999); rc=$?
+out=$(led "" tick 999); rc=$?
 ck_after=$(cksum "$LEDGER")
 expect "ledger: tick with no row for the number is rc 1" "1" "$rc"
 expect "ledger: the rc-1 tick changed nothing" "$ck_before" "$ck_after"
-out=$(led tick "$n1"); rc=$?
+out=$(led "" tick "$n1"); rc=$?
 expect "ledger: tick again after the flip is rc 1 (nothing left to write)" "1" "$rc"
 printf 'just prose\n' >>"$LEDGER"
-out=$(led tick "$n2"); rc=$?
+out=$(led "" tick "$n2"); rc=$?
 expect "ledger: tick on a corrupt working-tree ledger is rc 3" "3" "$rc"
 echo "$out" | grep -qE "ledger: line [0-9]+" &&
   pass "ledger: the rc-3 tick names the offending line" || fail "no line named: $out"
@@ -7666,7 +7671,7 @@ git -C "$LP" checkout -- docs/PROGRESS.md
 # --- seed rc 3: the corrupt ledger on the BASE, the line named -----------------------
 printf 'just prose\n' >>"$LP/docs/PROGRESS.md"
 git -C "$LP" add -A && git -C "$LP" commit -q -m "chore: corrupt the ledger (fixture)" && git -C "$LP" push -q origin main
-out=$(led seed "$work/ledger-plan.md"); rc=$?
+out=$(led "" seed "$work/ledger-plan.md"); rc=$?
 expect "ledger: seed on a corrupt base ledger is rc 3" "3" "$rc"
 echo "$out" | grep -qE "ledger: line [0-9]+" &&
   pass "ledger: the rc-3 seed names the offending line" || fail "no line named: $out"
