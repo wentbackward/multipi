@@ -86,6 +86,19 @@ An invalid value falls back to its default with a console warning, as for the ot
    red check that names the file and the line. It is not heavy.
 3. **Not in commits or PR bodies.** The PR body comes from the notes file, and the notes file
    is checked by the gate only when it is in `prose.paths` (it is not, by default).
+4. **Dispatch** (`devloop_dispatch` of an implementer): the ticket body. The plan lint sees
+   only the tickets of a plan. Tickets from the user's steer, from verifier anomalies and
+   from a person do not pass through it, but every ticket passes through dispatch. A finding
+   is a WARNING in the dispatch result (the count and the first 5 findings). The dispatch is
+   NOT refused: the tickets opened before the lint existed must still run.
+5. **Doctor** (`doctor.sh`): one information line, `info prose: …`. It names each file in
+   `prose.paths` with its share of sentences over the limit, and the count of open tickets
+   with findings. It is not a PROBLEM and it does not change the ready count: long text does
+   not stop the loop. It shows the trend, so the operator can raise a one-time cleanup
+   ticket for a file that stays bad.
+
+**Evidence (2026-12-13).** The operator asked an agent to explain ticket #199 in plain
+language. The plain version was much clearer than the ticket.
 
 ## 5. The style block and report budgets
 
@@ -201,6 +214,7 @@ Then only `decision.sh` changes; the role prompts do not.
 - Seam `MULTIPI_DECISION_NOW` (§13).
 - Gate checks `prose` and `decisions` (§14). Plan-lint rule (§8).
 - `devloop_status` report display and the `decisions: compact` line (§3).
+- The dispatch result's prose warning (§3) and the doctor `info prose` line.
 
 ## 9. Suggested tickets (for the analyst)
 
@@ -215,3 +229,5 @@ Then only `decision.sh` changes; the role prompts do not.
 8. Port `docs-archive.sh journal`, the `decisions: compact` trigger, and the compaction part
    of the `decisions` check. Depends on 7.
 9. First compaction of this repository's `docs/DECISIONS.md`. Depends on 8.
+10. The dispatch prose warning. Depends on 1.
+11. The doctor `info prose` line. Depends on 1.
