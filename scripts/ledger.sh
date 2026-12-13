@@ -73,6 +73,14 @@
 # A planned ticket title matching NO open issue leaves its rows unnumbered with a
 # warning: the rc-2 trigger for that shape is owned by the "Number ledger rows from the
 # seed plan" ticket, not by this one.
+#
+# The open-issue query behind `tickets` is ONE `gh issue list` call capped at
+# MULTIPI_LEDGER_ISSUE_LIMIT (canonical decimal positive integer, default 2000;
+# malformed or non-positive ⇒ the silent default — a threshold seam never refuses, the
+# MULTIPI_BOARD_HOLD_MS posture; a leading zero is non-canonical, never read as octal).
+# The cap is never silent (review round 1 of #188): a list that REACHES the cap warns,
+# naming the seam — an issue past the cap can never be matched, and without the warning
+# its rows would stay unnumbered behind the ordinary per-ticket mismatch warning.
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -84,6 +92,14 @@ LEDGER_PUSHED=0
 CAND_LINES=()
 declare -A FLIPS=()
 declare -A ISSUE_BY_TITLE=()
+
+# The open-issue-list ceiling of `tickets` (the seam: MULTIPI_LEDGER_ISSUE_LIMIT —
+# canonical decimal positive integer; '' / non-digit / leading-zero / "0" all read as
+# the silent default). See the header's cap paragraph.
+DL_LEDGER_ISSUE_LIMIT=${MULTIPI_LEDGER_ISSUE_LIMIT:-}
+case "$DL_LEDGER_ISSUE_LIMIT" in
+  '' | *[!0-9]* | 0*) DL_LEDGER_ISSUE_LIMIT=2000 ;;
+esac
 
 ledger_usage() {
   echo 'usage: ledger.sh seed <plan-file> | tickets <plan-file> | tick <n> | add "<text>" --under "<section>"' >&2
@@ -611,7 +627,7 @@ cmd_tickets() {
   # issue leaves its rows unnumbered with a warning — the rc-2 trigger for that shape
   # is owned by the "Number ledger rows from the seed plan" ticket.
   local nums
-  nums=$(gh issue list --state open --json number,title --limit 500 2>/dev/null)
+  nums=$(gh issue list --state open --json number,title --limit "$DL_LEDGER_ISSUE_LIMIT" 2>/dev/null)
   if [ -n "$nums" ]; then
     local ncnt ncount jnum jtitle cur
     ncnt=$(printf '%s\n' "$nums" | grep -oE '"number"[[:space:]]*:' | wc -l)
@@ -624,6 +640,11 @@ cmd_tickets() {
       cur=${ISSUE_BY_TITLE[$jtitle]-}
       if [ -z "$cur" ] || [ "$ncount" -lt "$cur" ]; then ISSUE_BY_TITLE[$jtitle]=$ncount; fi
     done
+    # The ceiling is never silent: a list that REACHED the cap may hide open issues,
+    # and a planned ticket whose issue sits past it would otherwise stay unnumbered
+    # behind the ordinary per-ticket mismatch warning (review round 1 of #188).
+    [ "$ncnt" -lt "$DL_LEDGER_ISSUE_LIMIT" ] ||
+      dl_warn "the open-issue list reached its ceiling of $DL_LEDGER_ISSUE_LIMIT — issues past it can never be matched (raise MULTIPI_LEDGER_ISSUE_LIMIT or close finished issues)"
   else
     dl_warn "the tracker is unreachable — the rows stay unnumbered"
   fi
