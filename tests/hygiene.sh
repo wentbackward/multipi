@@ -124,18 +124,24 @@ expect "every shebang script directly in scripts/ is executable in git (real rep
                    || fail "script-mode check printed on the real repo: $mode_out"
 
 # Fixture repo proves the check itself: exclusions, offender naming, recovery.
+# Every staging add pins core.fileMode=true ON THE COMMAND LINE — the only form
+# that beats every ambient config layer (system/global/local config AND the
+# GIT_CONFIG_* env injection, which demonstrably DEFEATS a local `git config`
+# pin) — so the fixture's indexed modes never depend on the machine's git
+# config: a core.fileMode=false host must not be able to turn these legs red
+# (#201 review). check_script_modes only READS the index, so it needs no pin.
 fix="$work/moderepo"
 mkdir -p "$fix/scripts/lib"
 git -C "$fix" init -q
 printf '#!/usr/bin/env bash\necho ok\n' >"$fix/scripts/exec-ok.sh"; chmod 755 "$fix/scripts/exec-ok.sh"
 printf '#!/usr/bin/env bash\n# sourced library — scripts/lib/ is out of scope even with a shebang\n' >"$fix/scripts/lib/helper.sh"
 printf 'plain notes, no shebang\n' >"$fix/scripts/NOTES.txt"
-git -C "$fix" add -A
+git -C "$fix" -c core.fileMode=true add -A
 mode_out=$(check_script_modes "$fix" 2>&1); mode_rc=$?
 expect "script-mode check passes a clean fixture repo (755 direct, shebang in lib/, no-shebang)" "0" "$mode_rc"
 
 printf '#!/usr/bin/env bash\necho trapped\n' >"$fix/scripts/trapped.sh" # stays 644
-git -C "$fix" add scripts/trapped.sh
+git -C "$fix" -c core.fileMode=true add scripts/trapped.sh
 mode_out=$(check_script_modes "$fix" 2>&1); mode_rc=$?
 expect "script-mode check fails a shebang file stored 100644 directly in scripts/" "1" "$mode_rc"
 case "$mode_out" in
@@ -143,7 +149,7 @@ case "$mode_out" in
   *) fail "script-mode failure did not name the file (got: $mode_out)" ;;
 esac
 
-chmod 755 "$fix/scripts/trapped.sh"; git -C "$fix" add scripts/trapped.sh
+chmod 755 "$fix/scripts/trapped.sh"; git -C "$fix" -c core.fileMode=true add scripts/trapped.sh
 mode_rc=$(check_script_modes "$fix" >/dev/null 2>&1; echo $?)
 expect "script-mode check recovers once the git mode is fixed" "0" "$mode_rc"
 
