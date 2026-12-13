@@ -193,3 +193,27 @@ test("#181 noProgress: the same lint set or the same CHANGES set three rounds in
 	const green: PlanRecord = { ...base, lint: [] };
 	assert.equal(noProgress({ ...green, owed: { round: 1, streak: 2, lint: [], changes: [] } }, owes(green)), null, "a plan that owes nothing is not stuck");
 });
+
+// ---- ticket #190: `Depends on` may name an open ticket #<n> -------------------
+
+test("#190 lint: a `Depends on #<n>` entry passes with the open set, fails naming the number without it, and passes structurally when the tracker was unreadable", () => {
+	const planText = (deps: string) => ["# Plan", "", ticket("Store notes"), ticket("Slice", "", deps), "## Out of scope", "- x", ""].join("\n");
+	const plan = parsePlan(planText("#190"));
+	assert.deepEqual(plan.tickets[1].dependsOn, ["#190"]);
+	// 1: the number is in the open set → the dependency is satisfied, the plan is green
+	assert.deepEqual(lintPlan(plan, { openIssues: new Set([190, 7]) }), [], "the number is open on the tracker");
+	// 2: neither an earlier ticket of the plan nor open → the error names the number
+	const errs = lintPlan(plan, { openIssues: new Set([7]) });
+	assert.equal(errs.length, 1);
+	assert.match(errs[0], /ticket "Slice": `Depends on` names #190/);
+	// 3: the tracker was unreadable at lint time → `#n` passes structurally
+	assert.deepEqual(lintPlan(plan, { openIssues: null }), [], "an unreadable tracker accepts #n structurally");
+	// edges: no open set supplied, or an empty one, fails closed; a # that is not a number stays a title miss
+	assert.match(lintPlan(plan).join("\n"), /names #190/, "no open set supplied fails closed");
+	assert.match(lintPlan(plan, { openIssues: new Set() }).join("\n"), /names #190/, "an empty open set fails closed");
+	assert.match(lintPlan(parsePlan(planText("#x1"))).join("\n"), /names "#x1", which is no earlier ticket/, "a # that is not a number stays a title miss");
+	// an earlier title and an open number mix in one line, in any order
+	assert.deepEqual(lintPlan(parsePlan(planText("Store notes, #190")), { openIssues: new Set([190]) }), []);
+	assert.deepEqual(lintPlan(parsePlan(planText("#190; Store notes")), { openIssues: new Set([190]) }), []);
+});
+
