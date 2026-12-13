@@ -60,8 +60,9 @@
 #     age is older than MULTIPI_WATCH_BLOCKED_MS (default 14400000 = 4h) → an informational
 #     line in the watch log AND (where a live session exists to target) a wake:
 #     BLOCKED (multipi-watch): #<n> has awaited a human decision for <age> — "<question>".
-#     Resume or drop it.   (When every "Depends on #k" on the ticket is verifiably CLOSED,
-#     "Its dependencies are all closed — now resumable." is inserted before the last
+#     Resume or drop it.   (When every "Depends on #k" on the ticket is verifiably MERGED
+#     — CLOSED AND carrying dl/merged, the merge bookkeeping's fact, ticket #186 —
+#     "Its dependencies are all merged — now resumable." is inserted before the last
 #     sentence.) Blocked age = the created_at of the newest dl/blocked label event on the
 #     issue's timeline (gh api --paginate --slurp — the newest event can sit past the
 #     first page of a chatty ticket; slurped into one array, the max() survives);
@@ -299,7 +300,7 @@ bl_check() {
   gh auth status >/dev/null 2>&1 || return 0
   local rows
   rows=$(gh issue list --state open --label dl/blocked --json number,title,labels,body,updatedAt --limit 500 2>/dev/null) || return 0
-  local ncount i num labs body upd tl iso approx t age last cview cc ctext q st deps ndeps d resumed=0 msg
+  local ncount i num labs body upd tl iso approx t age last cview cc ctext q st deps ndeps d dview dlabs resumed=0 msg
   ncount=$(( $(printf '%s\n' "$rows" | grep -oE '"number"[[:space:]]*:' | wc -l) ))
   i=0
   while [ "$i" -lt "$ncount" ]; do
@@ -335,7 +336,8 @@ bl_check() {
       i=$((i + 1)); continue
     fi
     # The question (comments newest to oldest, then the body — the board's same rule) and the
-    # resumable claim (every Depends-on verifiably CLOSED; unverifiable ⇒ never claimed).
+    # resumable claim (every Depends-on verifiably MERGED — CLOSED + dl/merged, #186;
+    # unverifiable ⇒ never claimed).
     cview=$(gh issue view "$num" --json comments 2>/dev/null || true)
     cc=$(( $(printf '%s\n' "$cview" | grep -oE '"body"[[:space:]]*:' | wc -l) ))
     ctext=""
@@ -353,13 +355,26 @@ bl_check() {
       if [ "$ndeps" -le 10 ]; then
         resumed=1
         for d in $deps; do
-          st=$(gh issue view "$d" --json state 2>/dev/null | json_get state)
+          # (#186) done = MERGED: the dependency must be CLOSED and carry dl/merged.
+          # Closed alone is the hand-closed shape and never earns the claim — the
+          # unverifiable-⇒-never-claim posture of #104, unchanged.
+          dview=$(gh issue view "$d" --json state,labels 2>/dev/null) || true
+          st=$(json_get state <<<"$dview")
           [ "$st" = CLOSED ] || { resumed=0; break; }
+          # The join (tr) matches the sibling extraction above: a multi-line dlabs would
+          # never match the spaced case pattern — and a merged dep carrying its area label
+          # too is the loop's NORMAL shape (review round 1, #186).
+          dlabs=$(grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]*"' <<<"$dview" \
+            | sed -E 's/^"name"[[:space:]]*:[[:space:]]*"//; s/"$//' | tr '\n' ' ')
+          case " $dlabs " in
+            *" dl/merged "*) : ;;
+            *) resumed=0; break ;;
+          esac
         done
       fi
     fi
     msg="BLOCKED (multipi-watch): #$num has awaited a human decision for $(lv_human_dur "$age") — \"$q\"."
-    [ "$resumed" = 1 ] && msg="$msg Its dependencies are all closed — now resumable."
+    [ "$resumed" = 1 ] && msg="$msg Its dependencies are all merged — now resumable."
     msg="$msg Resume or drop it."
     resolve_target "$pid"
     # The nudge QUEUES an intent (ticket #163): delivered by whichever live session's

@@ -177,9 +177,40 @@ export function ticketDeps(repo: string): (issue: Issue) => number[] {
 	return (issue) => [...new Set([...depsFromBody(issue.body), ...(edges?.get(issue.number) ?? [])])];
 }
 
-export function listClosedIssueNumbers(repo: string): number[] {
-	const rows = ghJson(repo, ["issue", "list", "--state", "closed", "--limit", "200", "--json", "number"]) as { number: number }[];
-	return rows.map((r) => r.number);
+/** A closed issue with its labels — the merged-dependency rule (ticket #186) reads
+ * `dl/merged` from here: done = CLOSED + the label. */
+export interface ClosedIssue {
+	number: number;
+	labels: string[];
+}
+
+/** The closed issues with their labels (one list query). The hold-expiry axis reads the
+ * NUMBERS; the dependency rule reads the `dl/merged` labels (ticket #186). */
+export function listClosedIssues(repo: string): ClosedIssue[] {
+	const rows = ghJson(repo, ["issue", "list", "--state", "closed", "--limit", "200", "--json", "number,labels"]) as {
+		number: number;
+		labels: { name: string }[];
+	}[];
+	return rows.map((r) => ({ number: r.number, labels: (r.labels ?? []).map((l) => l.name) }));
+}
+
+/**
+ * The state of ONE issue for the dependency check (ticket #186): open, or closed with/without
+ * `dl/merged`. `null` when the tracker cannot answer (the issue does not exist, `gh` failed)
+ * — the caller fails closed, never guesses. One view call: state and labels in the same query.
+ */
+export function issueDepState(repo: string, number: number): { closed: boolean; merged: boolean } | null {
+	try {
+		const rows = ghJson(repo, ["issue", "view", String(number), "--json", "state,labels"]) as {
+			state?: string;
+			labels?: { name: string }[];
+		}[];
+		const row = rows[0];
+		if (!row || !row.state) return null;
+		return { closed: row.state === "CLOSED", merged: (row.labels ?? []).some((l) => l.name === "dl/merged") };
+	} catch {
+		return null;
+	}
 }
 
 /** Latest issue comment (review findings ride here), or "". Truncated to maxChars. */

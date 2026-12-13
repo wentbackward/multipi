@@ -537,6 +537,251 @@ test("merge tool surfaces refusal reasons verbatim (not gated green)", async () 
 	} finally { fx.cleanup(); }
 });
 
+// ---------------------------------------------------------------------------
+// The merged-dependency rule (ticket #186): done = closed + dl/merged (or the
+// dependency's implementer in flight). dispatch refuses with `deps-unmerged`
+// before any side effect; devloop_merge books the tickets itself (label +
+// close, retried by devloop_status on failure); the status table marks merged
+// dependencies.
+// ---------------------------------------------------------------------------
+
+const ghRaw = (fx: ReturnType<typeof makeFixture>, ...args: string[]) => execFileSync("gh", args, { cwd: fx.repo, stdio: "pipe" }).toString();
+
+const dispatchCfg = () => JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], fast_check: "true" });
+
+test("dispatch(implementer) refuses deps-unmerged on a closed-not-merged dependency — before any side effect (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const dep = createIssue(fx, "Foundation");
+		const t = createIssue(fx, "Dependent work", `Depends on #${dep}`);
+		// The hand-closed shape: CLOSED but WITHOUT dl/merged.
+		ghRaw(fx, "issue", "close", String(dep));
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: t });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), /deps-unmerged/);
+		assert.ok(textOf(res).includes(`#${dep} (closed, not merged)`), textOf(res));
+		// The refusal precedes every side effect: no dl/in-progress label, no worktree.
+		assert.ok(!existsSync(path.join(fx.dir, "gh", "labels", String(t))), "the refusal precedes the label");
+		assert.ok(!existsSync(path.join(fx.dir, "home", "proj", "worktrees", "proj", `issue-${t}`)), "the refusal precedes the worktree");
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(implementer) refuses deps-unmerged naming an open dependency (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const dep = createIssue(fx, "Foundation");
+		const t = createIssue(fx, "Dependent work", `Depends on #${dep}`);
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: t });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), /deps-unmerged/);
+		assert.ok(textOf(res).includes(`#${dep} (open)`), textOf(res));
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(implementer) proceeds when the dependency is merged — closed + dl/merged (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const dep = createIssue(fx, "Foundation");
+		const t = createIssue(fx, "Dependent work", `Depends on #${dep}`);
+		ghRaw(fx, "issue", "close", String(dep));
+		ghRaw(fx, "issue", "edit", String(dep), "--add-label", "dl/merged");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: t });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		assert.match(textOf(res), new RegExp(`DISPATCHED implementer #${t}`));
+		await waitTerminal(ctx, String(t));
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(implementer) proceeds while the dependency's implementer is in flight — the stacking allowance is unchanged (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	const child = spawn("sleep", ["60"]);
+	const depPid = child.pid!; // spawn has landed: the pid is set (a failed spawn throws above)
+	try {
+		const ctx = ctxWithAgents(fx);
+		const dep = createIssue(fx, "Foundation");
+		const t = createIssue(fx, "Dependent work", `Depends on #${dep}`);
+		// The dependency's own implementer entry is running (a live pid survives the reap).
+		writeState(ctx.stateDir, {
+			[String(dep)]: { pid: depPid, role: "implementer", branch: `feat/${dep}-foundation`, worktree: "/wt", startedAt: Date.now(), status: "running" },
+		});
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: t });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, String(t));
+	} finally {
+		child.kill();
+		fx.cleanup();
+	}
+});
+
+test("dispatch(implementer) refuses fail-closed when neither the tracker nor the dispatch state can answer a dependency (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// #99 does not exist on the tracker and the dispatch state holds no entry for it.
+		const t = createIssue(fx, "Dependent work", "Depends on #99");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: t });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), /deps-unmerged/);
+		assert.ok(textOf(res).includes("#99"), textOf(res));
+		assert.match(textOf(res), /could not answer/);
+		assert.match(textOf(res), /fail-closed/);
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(implementer) proceeds local-first: the merged-train record answers a dependency the tracker cannot (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const t = createIssue(fx, "Dependent work", "Depends on #99");
+		// The dispatch state knows the dependency's branch (entry terminal, branch kept);
+		// the tracker cannot answer #99 at all (the issue does not exist).
+		writeState(ctx.stateDir, {
+			"99": { pid: 0, role: "implementer", branch: "feat/99-local", worktree: "/wt", startedAt: Date.now() - 120_000, status: "running" },
+		});
+		// A PENDING train record answers nothing: the refusal stands (neither source says merged).
+		writeFileSync(path.join(ctx.stateDir, "train-green.txt"), "feat/99-local abc123 def456 pending\n");
+		const refused = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: t });
+		assert.equal(refused.isError, true);
+		assert.match(textOf(refused), /deps-unmerged/);
+		// The record flips to MERGED (merge-train.sh writes that field after the PR is verified):
+		// the dispatch state answers, and the tracker is never consulted for #99. The calls log
+		// is truncated first — the refused attempt above DID ask the tracker (and got nothing).
+		const callsPath = path.join(fx.dir, "gh", "calls.log");
+		writeFileSync(callsPath, "");
+		writeFileSync(path.join(ctx.stateDir, "train-green.txt"), "feat/99-local abc123 def456 merged\n");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: t });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, String(t));
+		const calls = readFileSync(callsPath, "utf8");
+		assert.ok(!calls.includes("issue view 99"), "local-first: the tracker was never asked about #99");
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(implementer) proceeds local-first: the follow-ups ledger answers a dependency the tracker cannot (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The pending-bookkeeping window: the merge happened, the label/close failed, the next
+		// status has not run yet. The tracker cannot answer #99 (the issue does not exist), the
+		// dispatch state holds no entry — only the follow-ups ledger says merged (SPEC §6).
+		const t = createIssue(fx, "Dependent work", "Depends on #99");
+		mkdirSync(ctx.stateDir, { recursive: true });
+		writeFileSync(
+			path.join(ctx.stateDir, "merge-followups.json"),
+			JSON.stringify({ "99": { branch: "feat/99-ledger", mergedAt: Date.now() } }),
+		);
+		// The calls log is truncated first — creating the ticket above DID talk to the tracker;
+		// from here the ledger alone must answer #99 (local-first: never reach the tracker).
+		const callsPath = path.join(fx.dir, "gh", "calls.log");
+		writeFileSync(callsPath, "");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: t });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		assert.match(textOf(res), new RegExp(`DISPATCHED implementer #${t}`));
+		await waitTerminal(ctx, String(t));
+		const calls = readFileSync(callsPath, "utf8");
+		assert.ok(!calls.includes("issue view 99"), "local-first: the tracker was never asked about #99");
+	} finally { fx.cleanup(); }
+});
+
+test("merge labels and closes each merged branch's ticket — the tool books the merge itself (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n1 = createIssue(fx, "First ticket");
+		const n2 = createIssue(fx, "Second ticket");
+		pushBranch(fx, "feat/1-a", "a.txt");
+		pushBranch(fx, "feat/2-b", "b.txt");
+		const gateRes = await call(ctx, "devloop_gate", { branches: ["feat/1-a", "feat/2-b"] });
+		assert.equal(gateRes.isError ?? false, false, textOf(gateRes));
+		notesFor(fx, "feat/1-a");
+		notesFor(fx, "feat/2-b");
+		const mergeRes = await call(ctx, "devloop_merge", { branches: ["feat/1-a", "feat/2-b"] });
+		assert.equal(mergeRes.isError ?? false, false, textOf(mergeRes));
+		assert.match(textOf(mergeRes), /MERGED feat\/1-a, feat\/2-b/);
+		assert.ok(!textOf(mergeRes).includes("mark the tickets"), "the result no longer instructs manual bookkeeping");
+		assert.match(textOf(mergeRes), /closed and labelled dl\/merged/);
+		// Both issues: closed AND carrying dl/merged (and no other lifecycle label).
+		for (const n of [n1, n2]) {
+			assert.ok(existsSync(path.join(fx.dir, "gh", "issues-closed", String(n))), `#${n} is closed`);
+			assert.ok(!existsSync(path.join(fx.dir, "gh", "issues", String(n))), `#${n} left the open set`);
+			const labels = existsSync(path.join(fx.dir, "gh", "labels", String(n)))
+				? readFileSync(path.join(fx.dir, "gh", "labels", String(n)), "utf8").trim().split("\n")
+				: [];
+			assert.deepEqual(labels, ["dl/merged"], `#${n} ends carrying dl/merged only`);
+		}
+		// Nothing pending: no follow-up ledger.
+		assert.ok(!existsSync(path.join(ctx.stateDir, "merge-followups.json")), "a clean bookkeeping leaves no ledger");
+	} finally { fx.cleanup(); }
+});
+
+test("an injected label failure surfaces in the merge result and completes on the next status (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Bookkeeping ticket");
+		pushBranch(fx, "feat/1-a", "a.txt");
+		const gateRes = await call(ctx, "devloop_gate", { branches: ["feat/1-a"] });
+		assert.equal(gateRes.isError ?? false, false, textOf(gateRes));
+		notesFor(fx, "feat/1-a");
+		process.env.FAKE_GH_FAIL_ADD_LABEL = String(n);
+		let mergeRes;
+		try {
+			mergeRes = await call(ctx, "devloop_merge", { branches: ["feat/1-a"] });
+		} finally {
+			delete process.env.FAKE_GH_FAIL_ADD_LABEL;
+		}
+		// The merge outcome is UNCHANGED by the bookkeeping failure...
+		assert.equal(mergeRes.isError ?? false, false, textOf(mergeRes));
+		assert.match(textOf(mergeRes), /MERGED feat\/1-a/);
+		// ...but the failure is reported, and the pending bookkeeping is ledgred.
+		assert.match(textOf(mergeRes), new RegExp(`MERGE FOLLOW-UP #${n}`));
+		assert.match(textOf(mergeRes), /devloop_status retries/);
+		assert.ok(existsSync(path.join(fx.dir, "gh", "issues-closed", String(n))), "the close half succeeded");
+		assert.ok(!existsSync(path.join(fx.dir, "gh", "labels", String(n))), "the label half failed");
+		const ledger = JSON.parse(readFileSync(path.join(ctx.stateDir, "merge-followups.json"), "utf8")) as Record<string, unknown>;
+		assert.ok(ledger[String(n)], "the follow-up is ledgred for the retry");
+		// The NEXT STATUS retries the pending bookkeeping and completes it.
+		const st = await call(ctx, "devloop_status", {});
+		assert.equal(st.isError ?? false, false, textOf(st));
+		assert.match(textOf(st), /## Merge follow-ups/);
+		assert.match(textOf(st), /retried by devloop_status/);
+		assert.ok(readFileSync(path.join(fx.dir, "gh", "labels", String(n)), "utf8").includes("dl/merged"), "the label landed on the retry");
+		assert.ok(!existsSync(path.join(ctx.stateDir, "merge-followups.json")), "the completed bookkeeping leaves the ledger");
+	} finally { fx.cleanup(); }
+});
+
+test("status renders a merged dependency with the done marker and an unmerged one without (#186)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const merged = createIssue(fx, "Merged foundation"); // #1
+		const open = createIssue(fx, "Open foundation"); // #2
+		const a = createIssue(fx, "On merged foundation", `Depends on #${merged}`); // #3
+		const b = createIssue(fx, "On open foundation", `Depends on #${open}`); // #4
+		ghRaw(fx, "issue", "close", String(merged));
+		ghRaw(fx, "issue", "edit", String(merged), "--add-label", "dl/merged");
+		const res = await call(ctx, "devloop_status", {});
+		assert.equal(res.isError ?? false, false, textOf(res));
+		const t = textOf(res);
+		assert.ok(t.includes(`#${a}`) && t.includes(`#${b}`), "both ticket rows render");
+		assert.ok(t.includes(`#${merged}✓`), `the merged dependency carries the done marker: ${t}`);
+		assert.ok(!t.includes(`#${open}✓`), `the open dependency carries no marker: ${t}`);
+	} finally { fx.cleanup(); }
+});
+
 test("status renders children, tickets and the gate record", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
 	setupEnv(fx);

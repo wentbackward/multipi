@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
@@ -10,7 +10,7 @@ import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionp
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
 import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
-import { readState, updateState, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
+import { readState, updateState, updateJsonFile, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
 import {
 	branchSlug,
 	worktreePath,
@@ -33,7 +33,7 @@ import { decideScore, parseScore } from "./score.ts";
 import { OVERRULE_REASON_MIN, putReviewOverrule, reportHash, reviewOverruled, baseRef, branchRef, labelsApply, putStageRecord, readStageRecords, stageEntryKey, stageFingerprint, stageKey, stageSatisfied, stageState, stagesAt, type Fingerprint, type StageRecord, type StageState } from "./stages.ts";
 import { freshDir, listFiles, materializeTrusted, runPrepare } from "./stageprep.ts";
 import { resolveRoleModel, selectRoleModel, TEXT_MODE_MARK, type RegistryModel } from "./modelselect.ts";
-import { ticketDeps, listOpenIssues, listClosedIssueNumbers, setLifecycleLabel, latestComment, issueComments, addComment, type Issue } from "./issues.ts";
+import { ticketDeps, listOpenIssues, listClosedIssues, setLifecycleLabel, closeIssue, issueDepState, latestComment, issueComments, addComment, type Issue } from "./issues.ts";
 import { countShouldFixRounds, acceptTailDue } from "./polish.ts";
 import { scanStore, coveredTicketsFromScan } from "./scenarios.ts";
 import {
@@ -1638,6 +1638,10 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 
 	const issue = await findOpenTicket(ctx.repoSlug, ticket);
 	if (!issue) return { ...text(`ticket #${ticket} not found among open issues (already merged/closed?)`), isError: true };
+	// The merged-dependency rule (ticket #186): a local refusal that precedes every side
+	// effect — an unmerged dependency holds the ticket before any worktree, branch or label.
+	const depRefusal = unmergedDepsRefusal(ctx, state, ticket, issue);
+	if (depRefusal) return { ...text(depRefusal), isError: true };
 	const slug = branchSlug(issue.title);
 	const branch = prev?.branch ?? (slug ? `feat/${ticket}-${slug}` : `feat/${ticket}`);
 	const worktree = prev?.worktree ?? worktreePath(ctx.cfg.root, ticket, ctx.paths.worktreeDir);
@@ -2106,7 +2110,11 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 	try {
 		const ctx = buildContext(cwd);
 		const cfg = ctx.cfg;
-		const [fc, issues, closed] = await Promise.all([runFastCheck(cfg.fastCheck ?? null, ctx.cfg.root), listOpenIssues(ctx.repoSlug), listClosedIssueNumbers(ctx.repoSlug)]);
+		const [fc, issues, closedIssues] = await Promise.all([runFastCheck(cfg.fastCheck ?? null, ctx.cfg.root), listOpenIssues(ctx.repoSlug), listClosedIssues(ctx.repoSlug)]);
+		// The merged-dependency rule (ticket #186): done = closed + dl/merged. The raw closed
+		// list stays for the hold-expiry axis; the drive classification reads `merged`.
+		const closed = closedIssues.map((i) => i.number);
+		const merged = closedIssues.filter((i) => i.labels.includes("dl/merged")).map((i) => i.number);
 		// Reclaimed (persisted) state: a child that died out from under a bounded dispatch is
 		// crashed here, not phantom-running — its slot and its ticket free for the drive below.
 		const { state } = reconcileState(ctx.stateDir);
@@ -2178,6 +2186,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 				};
 			}),
 			closed,
+			merged,
 			inFlight: Object.entries(state)
 				.filter(([, e]) => e.status === "running" && e.role === "implementer")
 				.map(([k]) => Number(k))
@@ -2288,13 +2297,219 @@ function registryModels(toolCtx: unknown): RegistryModel[] {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// The merged-dependency rule and the merge bookkeeping (ticket #186).
+// Done = MERGED: the issue is closed AND carries dl/merged (or the dependency's
+// implementer is in flight — the stacking allowance, unchanged). devloop_dispatch
+// refuses an implementer while a dependency is unmerged (local-first, fail-closed);
+// devloop_merge books the merge itself (label + close); devloop_status retries the
+// pending bookkeeping and renders the marker.
+// ---------------------------------------------------------------------------
+
+/** The merge follow-ups ledger (ticket #186): a merge that HAPPENED whose issue bookkeeping
+ * (dl/merged label + close) is pending, or was completed out of band and awaits verification.
+ * Keyed by ticket number; `<state>/merge-followups.json`. The dispatch dependency check reads
+ * it as a local "merged" answer; devloop_status retries the entries until they are done. */
+const MERGE_FOLLOWUPS = "merge-followups.json";
+
+export interface MergeFollowup {
+	branch: string;
+	mergedAt: number;
+}
+
+/** Read the follow-ups ledger; missing/corrupt reads as empty (a lost ledger costs a tracker
+ * query in the dependency check, never a wrong answer). */
+function readFollowups(stateDir: string): Record<string, MergeFollowup> {
+	try {
+		const o: unknown = JSON.parse(readFileSync(path.join(stateDir, MERGE_FOLLOWUPS), "utf8"));
+		return typeof o === "object" && o !== null && !Array.isArray(o) ? (o as Record<string, MergeFollowup>) : {};
+	} catch {
+		return {};
+	}
+}
+
+/** The branches the merged-train record (`<state>/train-green.txt`) marks MERGED: field 1 is
+ * the branch, field 4 the state — merge-train.sh writes "merged" only after the PR is verified
+ * MERGED. The dispatch dependency check's local-first answer (ticket #186): the record covers
+ * the latest green train; older merges are the tracker's business. */
+function mergedTrainBranches(stateDir: string): Set<string> {
+	const out = new Set<string>();
+	try {
+		for (const line of readFileSync(path.join(stateDir, "train-green.txt"), "utf8").split("\n")) {
+			const f = line.trim().split(/\s+/);
+			if (f.length >= 4 && f[3] === "merged" && f[0]) out.add(f[0]);
+		}
+	} catch {
+		/* no record */
+	}
+	return out;
+}
+
+/** The first line of a gh failure (the result text names the reason in one line). */
+function ghErrMsg(e: unknown): string {
+	const stderr = (e as { stderr?: NodeJS.ArrayBufferView } | null)?.stderr?.toString();
+	return (stderr ?? String(e)).split("\n")[0];
+}
+
+/** The merge-close comment of one ticket (the bookkeeping and its retry say the same thing). */
+function mergeCloseComment(ctx: ToolContext, branch: string): string {
+	return `Merged into ${ctx.cfg.baseBranch} by devloop_merge (branch ${branch}). Done = merged: the ticket is closed and labelled dl/merged.`;
+}
+
+/**
+ * The merged-dependency refusal (ticket #186, spec §6): a dependency counts as done only when
+ * its ticket is MERGED (closed AND carrying dl/merged) — or its implementer is in flight (the
+ * stacking allowance, unchanged). LOCAL-FIRST: the dispatch state answers first (a running
+ * implementer entry; the merged-train record's branch; a merge follow-up), the tracker answers
+ * only the dependencies the state cannot, and a dependency NEITHER can answer refuses the
+ * dispatch (fail-closed — an unreachable tracker is never a pass). The two dependency sources
+ * (body line and "blocked by" edges, #182) are unchanged. Returns the refusal text, or null
+ * when every dependency is done.
+ */
+function unmergedDepsRefusal(ctx: ToolContext, state: DispatchState, ticket: number, issue: Issue): string | null {
+	const deps = ticketDeps(ctx.repoSlug)(issue);
+	if (deps.length === 0) return null;
+	const trains = mergedTrainBranches(ctx.stateDir);
+	const followups = new Set(Object.keys(readFollowups(ctx.stateDir)));
+	const unmerged: string[] = [];
+	const unknown: number[] = [];
+	for (const d of deps) {
+		const entry = state[String(d)];
+		if (entry?.role === "implementer" && entry.status === "running") continue; // the stacking allowance
+		const branch = entry?.branch;
+		if (branch !== undefined && trains.has(branch)) continue; // the dispatch state's merged-train record
+		if (followups.has(String(d))) continue; // merged by the loop; bookkeeping pending or done
+		const ts = issueDepState(ctx.repoSlug, d);
+		if (ts === null) {
+			unknown.push(d);
+			continue;
+		}
+		if (ts.closed && ts.merged) continue;
+		unmerged.push(`#${d} (${ts.closed ? "closed, not merged" : "open"})`);
+	}
+	if (unmerged.length === 0 && unknown.length === 0) return null;
+	const parts: string[] = [];
+	if (unmerged.length > 0) parts.push(`unmerged dependencies: ${unmerged.join(", ")}`);
+	if (unknown.length > 0) parts.push(`dependencies the loop cannot verify: ${unknown.map((d) => `#${d}`).join(", ")} (the tracker could not answer their state, and the dispatch state holds no record)`);
+	return (
+		`deps-unmerged: ticket #${ticket} has ${parts.join("; ")}. A dependency counts as done only when its ticket is merged (closed and labelled dl/merged) or its implementer is in flight.` +
+		(unknown.length > 0 ? " The dispatch is refused fail-closed: a dependency neither source can answer is never assumed done." : "") +
+		" Merge them first — or, when a ticket was closed by hand with the work really done, the operator labels it dl/merged."
+	);
+}
+
+/**
+ * The merge bookkeeping (ticket #186, spec §6): devloop_merge records the merge ITSELF — every
+ * merged branch's ticket (branch → ticket from the dispatch state, else the branch's feat/<n>
+ * name) is labelled dl/merged (setLifecycleLabel) and closed (closeIssue). A label/close failure
+ * does NOT change the merge outcome: it is reported in the result and ledgred in
+ * `<state>/merge-followups.json` for the devloop_status retry. Returns the result lines
+ * (follow-ups and unresolvable branches; empty when every ticket booked cleanly).
+ */
+function bookMergedTickets(ctx: ToolContext, branches: string[]): string[] {
+	const state = readState(ctx.stateDir);
+	const lines: string[] = [];
+	for (const branch of branches) {
+		const ticket = ticketOfBranch(state, branch);
+		if (ticket === null) {
+			lines.push(`MERGE NOTE: ${branch} resolves to no ticket — nothing to label or close.`);
+			continue;
+		}
+		let labelErr: string | null = null;
+		let closeErr: string | null = null;
+		try {
+			setLifecycleLabel(ctx.repoSlug, ticket, "dl/merged");
+		} catch (e) {
+			labelErr = ghErrMsg(e);
+		}
+		try {
+			closeIssue(ctx.repoSlug, ticket, mergeCloseComment(ctx, branch));
+		} catch (e) {
+			closeErr = ghErrMsg(e);
+		}
+		if (labelErr === null && closeErr === null) continue;
+		updateJsonFile<MergeFollowup, null>(ctx.stateDir, MERGE_FOLLOWUPS, (o) => {
+			o[String(ticket)] = { branch, mergedAt: Date.now() };
+			return null;
+		});
+		const what = [labelErr !== null ? "the dl/merged label failed" : "", closeErr !== null ? "the close failed" : ""].filter(Boolean).join(" and ");
+		lines.push(`MERGE FOLLOW-UP #${ticket} (${branch}): ${what} — the merge stands; devloop_status retries until the issue is closed and labelled dl/merged. (${labelErr ?? closeErr})`);
+	}
+	return lines;
+}
+
+/**
+ * Retry the pending merge follow-ups (ticket #186): each ledgred ticket is re-read from the
+ * tracker FIRST (an operator's manual label/close completes it too), the missing parts are
+ * attempted, a completed entry leaves the ledger, a still-failing one stays for the next
+ * status. Returns the result lines (empty when the ledger is empty).
+ */
+function retryMergeFollowups(ctx: ToolContext): string[] {
+	const pending = readFollowups(ctx.stateDir);
+	const keys = Object.keys(pending);
+	if (keys.length === 0) return [];
+	const lines: string[] = [];
+	const done: string[] = [];
+	for (const k of keys) {
+		const n = Number(k);
+		const st = issueDepState(ctx.repoSlug, n);
+		if (st === null) {
+			lines.push(`#${k}: still pending — the tracker could not be reached`);
+			continue;
+		}
+		const needsLabel = !st.merged;
+		const needsClose = !st.closed;
+		if (!needsLabel && !needsClose) {
+			done.push(k);
+			lines.push(`#${k}: closed and labelled dl/merged (verified by devloop_status)`);
+			continue;
+		}
+		let err: string | null = null;
+		if (needsLabel) {
+			try {
+				setLifecycleLabel(ctx.repoSlug, n, "dl/merged");
+			} catch (e) {
+				err = ghErrMsg(e);
+			}
+		}
+		if (needsClose && err === null) {
+			try {
+				closeIssue(ctx.repoSlug, n, mergeCloseComment(ctx, pending[k]?.branch ?? ""));
+			} catch (e) {
+				err = ghErrMsg(e);
+			}
+		}
+		if (err !== null) {
+			lines.push(`#${k}: still pending (${err})`);
+		} else {
+			done.push(k);
+			lines.push(`#${k}: closed and labelled dl/merged (retried by devloop_status)`);
+		}
+	}
+	if (done.length > 0) {
+		updateJsonFile<MergeFollowup, null>(ctx.stateDir, MERGE_FOLLOWUPS, (o) => {
+			for (const k of done) delete o[k];
+			return null;
+		});
+		// An emptied ledger leaves no file (the state dir's no-content discipline).
+		if (Object.keys(readFollowups(ctx.stateDir)).length === 0) {
+			try {
+				unlinkSync(path.join(ctx.stateDir, MERGE_FOLLOWUPS));
+			} catch {
+				/* already gone */
+			}
+		}
+	}
+	return lines;
+}
+
 export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, any, any>> {
 	const dispatch = defineTool({
 		name: TOOL_NAMES.dispatch,
 		label: "Dispatch dev-loop role agent",
 		promptGuidelines: instructions ? [instructions] : undefined,
 		description:
-			"Dispatch one role agent (implementer / code-reviewer / verifier / analyst / scenario-writer, or a project role from the base branch's .pi/agents) as an isolated headless child. A project role takes a ticket and/or a free-form task and runs at the repo root (or in the ticket's worktree when its file says cwd: worktree). Implementer runs in its own git worktree; analyst and scenario-writer run at the repo root (no worktree, no capacity slot). For implementer and scenario-writer pass the ticket; everything else (branch, worktree, ports, notes path, brief) is computed deterministically. FIRE-AND-POLL: spawns the child and returns a RECEIPT immediately (child key, branch, worktree, notes path, report file path, expected duration) — the child keeps running in the background and the session stays free; the report is collected at the next devloop_status (presented exactly once; the watchdog wakes the session when a report lands). At most N implementers run concurrently (N = heavy.slots); a further dispatch is refused with the in-flight list.",
+			"Dispatch one role agent (implementer / code-reviewer / verifier / analyst / scenario-writer, or a project role from the base branch's .pi/agents) as an isolated headless child. A project role takes a ticket and/or a free-form task and runs at the repo root (or in the ticket's worktree when its file says cwd: worktree). Implementer runs in its own git worktree; analyst and scenario-writer run at the repo root (no worktree, no capacity slot). For implementer and scenario-writer pass the ticket; everything else (branch, worktree, ports, notes path, brief) is computed deterministically. FIRE-AND-POLL: spawns the child and returns a RECEIPT immediately (child key, branch, worktree, notes path, report file path, expected duration) — the child keeps running in the background and the session stays free; the report is collected at the next devloop_status (presented exactly once; the watchdog wakes the session when a report lands). At most N implementers run concurrently (N = heavy.slots); a further dispatch is refused with the in-flight list. An implementer dispatch is refused with `deps-unmerged` while any of the ticket's dependencies is not merged (closed and labelled dl/merged) and not in flight; the resolution is local-first (the dispatch state's merged-train record and the merge follow-ups ledger answer before the tracker) and fail-closed when neither source can answer a dependency.",
 		parameters: DispatchSchema,
 		execute: (_id, params: Params<typeof DispatchSchema>, signal, onUpdate, toolCtx) => {
 			// The child outlives the tool call (fire-and-poll, #133): once the receipt resolves,
@@ -2366,23 +2581,31 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 		name: TOOL_NAMES.merge,
 		label: "Merge gated train",
 		description:
-			"Merge a previously gated train: replays each branch on the current base, verifies the tree is exactly the gated tree, squashes each PR in order, deletes branches. Refusals: replay-conflict / tree-differs (re-gate) / notes-missing / branch-changed / pr-not-merged / not-gated-green.",
+			"Merge a previously gated train: replays each branch on the current base, verifies the tree is exactly the gated tree, squashes each PR in order, deletes branches. Refusals: replay-conflict / tree-differs (re-gate) / notes-missing / branch-changed / pr-not-merged / not-gated-green. On success the tool books the merge itself (ticket #186): every merged branch's ticket is labelled dl/merged and closed; a label/close failure is reported in the result (MERGE FOLLOW-UP) and retried by devloop_status — the merge outcome never changes.",
 		parameters: branchesSchema,
 		execute: (_id, params: Params<typeof branchesSchema>, _s, _u, toolCtx) =>
 			runBounded(TOOL_NAMES.merge, toolCtx, async (ctx) => {
 				const out = await runMergeTrain({ scriptsDir: ctx.scriptsDir, repoRoot: ctx.cfg.root, branches: params.branches });
-				const label =
-					out.status === "merged"
-						? `MERGED ${out.merged.join(", ")} — mark the tickets dl/merged and close the issues.`
-						: `MERGE REFUSED (${out.status}) — nothing was merged. ${out.status === "tree-differs" || out.status === "branch-changed" || out.status === "replay-conflict" ? "Re-gate the train first." : ""}`;
-				return { ...text(`${label}\n${out.tail}`), details: out, ...(out.status !== "merged" ? { isError: true } : {}) };
+				if (out.status !== "merged") {
+					const label = `MERGE REFUSED (${out.status}) — nothing was merged. ${out.status === "tree-differs" || out.status === "branch-changed" || out.status === "replay-conflict" ? "Re-gate the train first." : ""}`;
+					return { ...text(`${label}\n${out.tail}`), details: out, isError: true };
+				}
+				// The merge bookkeeping (ticket #186): the tool records the merge ITSELF —
+				// label dl/merged + close each merged branch's ticket. A bookkeeping failure
+				// does not change the outcome: it is reported and ledgred for the status retry.
+				const followups = bookMergedTickets(ctx, out.merged);
+				const label = followups.length === 0
+					? `MERGED ${out.merged.join(", ")} — the tickets are closed and labelled dl/merged.`
+					: `MERGED ${out.merged.join(", ")}`;
+				const body = followups.length === 0 ? `${label}\n${out.tail}` : `${label}\n${followups.join("\n")}\n${out.tail}`;
+				return { ...text(body), details: out };
 		}),
 	});
 
 	const status = defineTool({
 		name: TOOL_NAMES.status,
 		label: "Dev-loop status",
-		description: "Show the loop's current state: in-flight children, open tickets with dl/ labels, capacity, and the last green gate record. Reclaims orphaned children (a dead pid reclassifies running -> crashed, freeing the slot and allowing a re-dispatch) and lists the children that reached a terminal state since the last status (late reports, with their report tail). The children table defaults to scope 'focused' — in-flight children, anomalous terminals (crashed/interrupted/blocked) and terminals within the last 48 h; pass scope: 'full' for the complete children history.",
+		description: "Show the loop's current state: in-flight children, open tickets with dl/ labels, capacity, and the last green gate record. Reclaims orphaned children (a dead pid reclassifies running -> crashed, freeing the slot and allowing a re-dispatch) and lists the children that reached a terminal state since the last status (late reports, with their report tail). Retries pending merge follow-ups (ticket #186: a merged train's issue bookkeeping — dl/merged label and close — that failed at merge time; the section renders until each entry is closed and labelled). The open-tickets table marks a MERGED dependency with ✓ (done = closed + dl/merged). The children table defaults to scope 'focused' — in-flight children, anomalous terminals (crashed/interrupted/blocked) and terminals within the last 48 h; pass scope: 'full' for the complete children history.",
 		parameters: Type.Object({
 			scope: Type.Optional(Type.String({ description: "'focused' (default): the children table keeps current work only (in-flight, anomalous and last-48h terminals; a note names the hidden count). 'full': the complete children history table. Every other section is identical." })),
 		}),
@@ -2401,6 +2624,9 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				// ack them (a re-terminal of the same child carries a new endedAt and resurfaces).
 				const { state } = reconcileState(ctx.stateDir, now);
 				const late = unseenTerminals(state, readSeen(ctx.stateDir));
+				// (#186) Retry the pending merge follow-ups BEFORE rendering: the lines below
+				// reflect this retry's outcome (completed entries leave the ledger here).
+				const followupLines = retryMergeFollowups(ctx);
 				// (#167) The dispatch.json read path is untouched: only the RENDER filters.
 				// focused = in-flight + anomalous terminals + terminals within the recent window;
 				// full = the legacy complete table.
@@ -2412,6 +2638,9 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					.join("\n");
 				const openIssues = listOpenIssues(ctx.repoSlug);
 				const depsOf = ticketDeps(ctx.repoSlug);
+				// (#186) The merged set feeds the depends column: a dependency is DONE only when
+				// its ticket is closed AND carries dl/merged (the merge bookkeeping's fact).
+				const mergedSet = new Set(listClosedIssues(ctx.repoSlug).filter((i) => i.labels.includes("dl/merged")).map((i) => i.number));
 				// Review stages (spec 2026-12-09 §3.2 rule 3): per in-review ticket, each applicable
 				// stage and its state. The section exists only when a review stage is configured.
 				const stageRows: string[] = [];
@@ -2433,7 +2662,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					.map((i) => {
 						const labels = i.labels.filter((l) => l.startsWith("dl/"));
 						const labelNames = labels.join(", ") || "-";
-						const deps = depsOf(i).map((d) => `#${d}`).join(" ");
+						const deps = depsOf(i).map((d) => `#${d}${mergedSet.has(d) ? "✓" : ""}`).join(" ");
 						// Polish depth (ticket #105): only a ticket in the review window can accrue
 						// should-fix rounds; a tracker blip there degrades to "-" (status never fails
 						// on an auxiliary probe) and an at-cap depth is flagged for the accept-tail branch.
@@ -2465,7 +2694,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});

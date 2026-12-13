@@ -373,8 +373,9 @@ if [ "$have_gh" -eq 1 ]; then
     have_issues=1
   fi
 fi
-# The closed-issue NUMBERS — mirroring the gate's listClosedIssueNumbers (--state closed,
-# limit 200). The hold expiry rule needs POSITIVE closed knowledge: absence from the
+# The closed-issue NUMBERS — mirroring the gate's listClosedIssues read (--state closed,
+# limit 200; the board needs the numbers only — the dl/merged labels are the gate's
+# dependency axis, ticket #186). The hold expiry rule needs POSITIVE closed knowledge: absence from the
 # open-issue list is {closed} ∪ {untracked} (review #164 round 1 MUST FIX 1). A failed
 # query leaves have_closed=0 and expiry 1 degrades to "unverifiable = ACTIVE".
 closed_raw=""

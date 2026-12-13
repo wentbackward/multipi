@@ -94,7 +94,8 @@ Then dispatch implementers per the normal rules. If the analyst came back `STATU
   - `dl/in-review` — branch pushed, PR open, reviewer may run (set automatically on green report)
   - `dl/approved` — `VERDICT: APPROVE` received
   - `dl/gated` — included in a green gate
-  - `dl/merged` — squash-merged; then close the issue (`gh issue close <n> --comment ...`)
+  - `dl/merged` — squash-merged; `devloop_merge` labels the issue and closes it itself
+    (a bookkeeping failure surfaces as `MERGE FOLLOW-UP` and `devloop_status` retries it)
   - `dl/blocked` — needs a human decision; the ticket body says what
 - **One lifecycle label at a time.** A lifecycle label is one of `dl/in-progress`,
   `dl/in-review`, `dl/approved`, `dl/gated`, `dl/merged`; ADDING one REMOVES the previous
@@ -129,6 +130,8 @@ Then dispatch implementers per the normal rules. If the analyst came back `STATU
   carrying the same critical label). The non-critical areas stay informational: they guide merge
   order, and the gate's codified conflict rules (§5) absorb the additive-only classes they cause.
 - A ticket is STARTABLE when unblocked and every dependency is merged or in-flight (stacking).
+  "Merged" means closed AND carrying `dl/merged` — a closed-but-unmerged dependency is not done
+  (the hand-closed shape), and `devloop_dispatch` refuses it with `deps-unmerged`.
 - Never run two tickets that edit the same hot files at once — conflicts cost more than waiting. The
   area labels ARE that pairing rule; where a ticket declares no areas, treat its diff targets as the
   declaration and pair accordingly.
@@ -298,7 +301,9 @@ When the set of `dl/approved` branches stabilises (nothing new expected this pas
 ## 6. Merge
 
 `devloop_merge {branches: [...]}` — the SAME list and order as the gate. Outcomes:
-- `merged`: label `dl/merged`, close the issues, comment the squash commits. Stacked branches that
+- `merged`: the tool books the merge itself — every merged branch's ticket is labelled
+  `dl/merged` and closed (a label/close failure is reported as `MERGE FOLLOW-UP #<n>` and
+  `devloop_status` retries it; the merge outcome never changes). Stacked branches that
   sat on a now-merged lower branch rebase `--onto` the base; re-gate if they carry foreign commits.
 - `tree-differs` / `branch-changed` / `replay-conflict`: someone moved the ground — re-gate, then
   merge. Never force a merge past a refusal; the refusals exist because a silent merge would corrupt
