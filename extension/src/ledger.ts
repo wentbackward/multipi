@@ -1,0 +1,129 @@
+/**
+ * The spec ledger parser (spec 2026-12-12-spec-ledger §2, ticket #187): one markdown file
+ * listing every PRD requirement with its state — one row per line, so a change is one line
+ * and git merges parallel changes line by line. The line classification is pinned
+ * IDENTICALLY in `dl_ledger_parse` (scripts/lib/common.sh — the gate and the doctor read
+ * through it); tests/unit/ledger.test.ts pins both sides on the same fixture
+ * (tests/fixtures/ledger-example.md, the spec §2 example verbatim plus one `###`
+ * subsection), the agreement rule `depsFromBody` / `dl_deps_from_text` follow. Pure node.
+ *
+ * Classification (each line trimmed, in this order):
+ *  - empty                              -> skipped (a trailing newline is not content)
+ *  - `<!-- multipi:ledger ... -->`      -> skipped anywhere (the file-identity marker)
+ *  - `# ...` before the first section   -> skipped (the file title); an H1 later is
+ *                                         malformed — a silent skip would hide corruption
+ *  - `## `/`### ` + text                -> a section (level 2/3); `####` and deeper are
+ *                                         malformed (the ledger has no deeper structure)
+ *  - `- [ ] <text>`                     -> a gap row; `- [ ] <text> — #<n>` a ticketed
+ *                                         row; `- [x] <text> — #<n>` a merged row. A
+ *                                         merged row without its ticket number, or a row
+ *                                         without its text, is malformed.
+ *  - `- <text>` under `## Out of scope` -> a plain note (no state, no ticket number);
+ *                                         a plain bullet anywhere else is malformed.
+ *  - anything else                      -> malformed, rejected with the line number named:
+ *                                         prose, tables and stray headings have no place
+ *                                         in the ledger, and the doctor names the line.
+ * An enhancement row starts with `(new)` (a user steer, a verifier anomaly, a reviewer's
+ * out-of-scope finding); the prefix stays in the row text — it is the gap like any other.
+ */
+
+/** The three row states — the only ones the format has (spec §2). */
+export type LedgerRowState = "gap" | "ticketed" | "merged";
+
+export interface LedgerRow {
+	/** The requirement text as written (an enhancement keeps its `(new)` prefix). */
+	text: string;
+	state: LedgerRowState;
+	/** The ticket number; null for a gap row. */
+	ticket: number | null;
+}
+
+export interface LedgerNote {
+	/** A plain bullet under `## Out of scope` — never carries a state or a ticket number. */
+	text: string;
+}
+
+export interface LedgerSection {
+	level: 2 | 3;
+	title: string;
+	rows: LedgerRow[];
+	notes: LedgerNote[];
+	/**
+	 * All rows merged (and at least one row): the section is done (`devloop_status` and the
+	 * board show it). A rowless section — an `## Out of scope` with its bullets — is never
+	 * done: a vacuous 0/0 would render as done everywhere.
+	 */
+	done: boolean;
+}
+
+export type LedgerParse =
+	| { ok: true; sections: LedgerSection[] }
+	| { ok: false; line: number; reason: string };
+
+/** The file-identity marker (the spec §2 shape): `<!-- multipi:ledger prd=<prd> -->`. */
+const MARKER = /^<!--\s*multipi:ledger(\s.*)?-->$/;
+/** The ticket suffix of a ticketed/merged row: ` — #<n>` at the end of the line. */
+const TICKET_SUFFIX = /\s+—\s+#[0-9]+$/;
+/** A heading title: the hashes, then white space, then non-white-space. */
+const TITLE = /^\s+\S/;
+
+const bad = (line: number, reason: string): LedgerParse => ({ ok: false, line, reason });
+
+/** Parse a ledger file's text into its sections and rows (spec §2). A malformed line
+ * rejects the WHOLE file with the line number named — the ledger is a contract, and a
+ * half-read ledger is worse than a refused one. */
+export function parseLedger(text: string): LedgerParse {
+	const sections: LedgerSection[] = [];
+	let cur: LedgerSection | null = null;
+	const lines = text.split("\n");
+	for (let i = 0; i < lines.length; i++) {
+		const n = i + 1;
+		const t = lines[i].trim();
+		if (t === "") continue;
+		if (MARKER.test(t)) continue;
+		if (t.startsWith("#")) {
+			const k = /^#+/.exec(t)![0].length;
+			const rest = t.slice(k);
+			if (k >= 4) return bad(n, `a heading of level ${k} is not a section (only ## and ### are)`);
+			if (k === 1) {
+				if (cur === null && TITLE.test(rest)) continue; // the file title, before the first section
+				return bad(n, "a # title line is allowed only before the first section heading");
+			}
+			if (!TITLE.test(rest)) return bad(n, "a section heading needs a title (## or ### plus text)");
+			cur = { level: k === 2 ? 2 : 3, title: rest.trim(), rows: [], notes: [], done: false };
+			sections.push(cur);
+			continue;
+		}
+		if (t.startsWith("-")) {
+			if (cur === null) return bad(n, "a row or bullet needs a section heading before it");
+			if (t.startsWith("- [")) {
+				const merged = t.startsWith("- [x] ");
+				if (!merged && !t.startsWith("- [ ] "))
+					return bad(n, "a malformed checkbox row (use - [ ] text, - [ ] text — #<n> or - [x] text — #<n>)");
+				const body = t.slice(6);
+				const suf = TICKET_SUFFIX.exec(body);
+				let rowText = body;
+				let ticket: number | null = null;
+				if (suf) {
+					rowText = body.slice(0, suf.index).trim();
+					ticket = Number(body.slice(suf.index).replace(/^[^#]*#/, ""));
+				}
+				if (rowText === "") return bad(n, "a row needs its requirement text");
+				if (merged && ticket === null) return bad(n, "a merged row must name its ticket (- [x] <requirement> — #<n>)");
+				cur.rows.push({ text: rowText, state: merged ? "merged" : ticket !== null ? "ticketed" : "gap", ticket });
+				continue;
+			}
+			if (t.startsWith("- ")) {
+				const noteText = t.slice(2).trim();
+				if (noteText === "") return bad(n, "a bullet needs its text");
+				if (cur.title !== "Out of scope") return bad(n, "a plain bullet is allowed only under the Out of scope section");
+				cur.notes.push({ text: noteText });
+				continue;
+			}
+			return bad(n, "not a section, marker, row or bullet");
+		}
+		return bad(n, "not a section, marker, row or bullet");
+	}
+	for (const s of sections) s.done = s.rows.length > 0 && s.rows.every((r) => r.state === "merged");
+	return { ok: true, sections };
+}

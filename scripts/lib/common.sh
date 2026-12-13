@@ -311,6 +311,95 @@ dl_deps_from_text() {
     }' | awk '!seen[$0]++'
 }
 
+# dl_ledger_parse FILE -> the structured ledger of FILE on stdout, one entry per line:
+#   section<TAB><level><TAB><title>
+#   row<TAB><state><TAB><ticket|-><TAB><text>
+#   note<TAB><text>
+# state is gap | ticketed | merged; a row without a ticket prints "-" in the ticket column.
+# The classification is pinned IDENTICALLY with parseLedger (extension/src/ledger.ts,
+# spec 2026-12-12 §2); tests/unit/ledger.test.ts pins both sides on the same fixture
+# (tests/fixtures/ledger-example.md). rc 0 parsed · rc 1 with a message on stderr when the
+# file is missing/unreadable or a line is malformed — the malformed message names the line
+# ("multipi: ledger: line <n>: <reason>"), the doctor's PROBLEM text and the gate's failure
+# both read from it.
+dl_ledger_parse() {
+  local file=${1:-}
+  if [ -z "$file" ]; then
+    echo "multipi: ledger: usage: dl_ledger_parse <file>" >&2
+    return 1
+  fi
+  if [ ! -r "$file" ]; then
+    echo "multipi: ledger: cannot read $file" >&2
+    return 1
+  fi
+  awk '
+    function bad(n, msg) {
+      printf "multipi: ledger: line %d: %s\n", n, msg > "/dev/stderr"
+      exit 1
+    }
+    BEGIN { nsec = 0; oos = 0 }
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line == "") next
+      n = NR
+      # The file-identity marker (anywhere): <!-- multipi:ledger prd=... -->
+      if (line ~ /^<!--[[:space:]]*multipi:ledger([[:space:]].*)?-->$/) next
+      if (substr(line, 1, 1) == "#") {
+        match(line, /^#+/)
+        k = RLENGTH
+        rest = substr(line, k + 1)
+        if (k >= 4) bad(n, "a heading of level " k " is not a section (only ## and ### are)")
+        if (k == 1) {
+          if (nsec == 0 && rest ~ /^[[:space:]]+[^[:space:]]/) next
+          bad(n, "a # title line is allowed only before the first section heading")
+        }
+        if (rest !~ /^[[:space:]]+[^[:space:]]/) bad(n, "a section heading needs a title (## or ### plus text)")
+        title = rest
+        sub(/^[[:space:]]+/, "", title)
+        sub(/[[:space:]]+$/, "", title)
+        printf "section\t%d\t%s\n", k, title
+        nsec = 1
+        oos = (title == "Out of scope")
+        next
+      }
+      if (substr(line, 1, 1) == "-") {
+        if (nsec == 0) bad(n, "a row or bullet needs a section heading before it")
+        if (substr(line, 1, 3) == "- [") {
+          merged = (substr(line, 1, 6) == "- [x] ")
+          if (!merged && substr(line, 1, 6) != "- [ ] ") bad(n, "a malformed checkbox row (use - [ ] text, - [ ] text — #<n> or - [x] text — #<n>)")
+          body = substr(line, 7)
+          ticket = "-"
+          if (match(body, /[[:space:]]+—[[:space:]]+#[0-9]+$/)) {
+            num = substr(body, RSTART, RLENGTH)
+            sub(/^[^#]*#/, "", num)
+            ticket = num
+            body = substr(body, 1, RSTART - 1)
+            sub(/^[[:space:]]+/, "", body)
+            sub(/[[:space:]]+$/, "", body)
+          }
+          if (body == "") bad(n, "a row needs its requirement text")
+          if (merged && ticket == "-") bad(n, "a merged row must name its ticket (- [x] <requirement> — #<n>)")
+          state = merged ? "merged" : (ticket == "-" ? "gap" : "ticketed")
+          printf "row\t%s\t%s\t%s\n", state, ticket, body
+        } else if (substr(line, 1, 2) == "- ") {
+          text = substr(line, 3)
+          sub(/^[[:space:]]+/, "", text)
+          sub(/[[:space:]]+$/, "", text)
+          if (text == "") bad(n, "a bullet needs its text")
+          if (oos == 0) bad(n, "a plain bullet is allowed only under the Out of scope section")
+          printf "note\t%s\n", text
+        } else {
+          bad(n, "not a section, marker, row or bullet")
+        }
+        next
+      }
+      bad(n, "not a section, marker, row or bullet")
+    }
+  ' "$file"
+}
+
 # dl_note_file BRANCH: the PR notes file of a branch (slashes become underscores).
 # rc 1 (nothing printed) when the notes folder does not resolve.
 dl_note_file() {
