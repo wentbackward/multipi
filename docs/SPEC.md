@@ -76,7 +76,11 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
   or entries without a positive blocker read as no holds), `gate-last.txt` (the last-gate
   artifact, one line `result=green|red ts=<ms> detail=… logdir=… branches=<csv>` — the
   `branches` field (ticket #176) names the train's branches so the stop-gate and the board can
-  represent the TRAIN state), `notes/`, `logs/`,
+  represent the TRAIN state), `merge-followups.json` (the pending merge bookkeeping —
+  `{"<ticket>": {branch, mergedAt}}`: tickets whose `dl/merged` label or close failed at
+  `devloop_merge`; `devloop_status` retries each until the issue is closed and labelled, and
+  the dispatch dependency check reads the ledger as a local "merged" answer — ticket #186),
+  `notes/`, `logs/`,
   `worktrees/<repo>/` (issue worktrees `<dir>/issue-<n>` + the gate worktree), `scenarios/`
   (scenario store, dark mode).
 - Repo git common dir: `devloop-stop-count` (stop-gate counter, never committed).
