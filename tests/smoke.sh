@@ -7712,13 +7712,15 @@ echo "$out" | grep -qE "ledger: line [0-9]+" &&
 # A self-contained fixture (its own origin, tracker and state dir — isolated from every
 # other section): docs.prd SET, so every gate run carries the built-in `ledger` step. The
 # legs drive the whole contract: the green path (a truthful ledger is rc 0 — an always-red
-# implementation fails here), checks (b)/(c)/(d), the parse failure, the unset-config skip
+# implementation fails here), checks (b)/(c)/(d), the (c) evasion guard (a REWORDED base-[x]
+# row unticked — keyed by ticket number, review-189), the parse failure, the unset-config skip
 # (the skip line in BOTH the gate output and $logs/train-ledger.log, located through the
 # logdir= field of gate-last.txt), the both-sides-absent red, the deletion red, the
 # unresolvable-placeholder red (rc 1 — the gate's exit table is unchanged, NOT a config
-# exit 2), the tracker-down fail-closed red, and the three rebase-rule legs (tick-vs-
-# numbering auto-resolves to a GREEN train; divergent text and the mixed shape refuse with
-# exit 3 and the branch named).
+# exit 2), the tracker-down fail-closed red, the dup-name leg (a configured check named
+# `ledger` alongside a red built-in step lists the failure once), and the three rebase-rule
+# legs (tick-vs-numbering auto-resolves to a GREEN train; divergent text and the mixed shape
+# refuse with exit 3 and the branch named).
 # The tracker is reachable for every leg (MULTIPI_GATE_SCRUB_POLICY_SHIMS=0 keeps the
 # fake-gh on PATH — the gate's own scrub would otherwise drop it as an interpreted
 # script); issue 11 — the base ledger's pre-ticked row — is planted MERGED (closed +
@@ -7843,6 +7845,22 @@ echo "$out" | grep -qF "Delta feature" &&
 echo "$out" | grep -qF "feat/14-gamma" &&
   pass "gate-ledger: the (c) failure names the branch" || fail "the (c) failure does not name the branch: $out"
 
+# --- (c) evasion guard: a REWORDED base-[x] row that is unticked reddens too --------------
+# (review-189 SHOULD FIX #1: keyed by requirement TEXT alone, a branch that rewords a
+# completed row AND unticks it evades every check — (c) misses the new text, (d) skips an
+# unticked row, (b) only sees train tickets. The ticket NUMBER ties the two rows together.)
+glbranch feat/15-sigma
+sed -i 's/^- \[x\] Delta feature is done — #11$/- [ ] Delta feature, reopened and reworded — #11/' "$GP/docs/PROGRESS.md"
+git -C "$GP" commit -q -am "feat: reword and untick delta (Refs #15)" && git -C "$GP" push -q -u origin feat/15-sigma
+out=$(glg "" feat/15-sigma); rc=$?
+expect "gate-ledger: a reworded AND unticked base row is TRAIN RED" "1" "$rc"
+echo "$out" | grep -qF "Delta feature, reopened and reworded" &&
+  pass "gate-ledger: the (c) number-keyed failure names the train row" ||
+  fail "the (c) reword failure does not name the row: $out"
+echo "$out" | grep -qF "feat/15-sigma" &&
+  pass "gate-ledger: the (c) reword failure names the branch" ||
+  fail "the (c) reword failure does not name the branch: $out"
+
 # --- (d): a ticked row whose ticket is neither in the train nor merged reddens ------------
 glbranch feat/30-delta
 python3 - "$GP/docs/PROGRESS.md" <<'PYEOF'
@@ -7912,6 +7930,23 @@ echo "$out" | grep -qF "{{sandbox}}" &&
 grep -qF "detail=ledger" "$GLSTATE/gate-last.txt" &&
   pass "gate-ledger: the placeholder failure lists ledger in gate-last.txt" ||
   fail "gate-last.txt lacks detail=ledger: $(cat "$GLSTATE/gate-last.txt" 2>/dev/null)"
+
+# --- the nit: a configured check NAMED `ledger` does not double-list the failure ----------
+# (review-189 nit: the built-in step and a configured check can share the name; the
+# failing-checks list names it once.) The built-in ledger is ALSO red here (an unticked
+# base row) — two red sources, one name, one list entry.
+glbranch feat/16-tau
+sed -i 's/^- \[x\] Delta feature is done — #11$/- [ ] Delta feature is done — #11/' "$GP/docs/PROGRESS.md"
+git -C "$GP" commit -q -am "feat: untick delta for the dup-name leg (Refs #16)" && git -C "$GP" push -q -u origin feat/16-tau
+GLEDUP="$work/gateled-dupname.json"
+printf '{"base_branch":"main","docs":{"prd":"docs/PRD.md"},"checks":[{"name":"ledger","command":"exit 1","heavy":false}]}' >"$GLEDUP"
+out=$(glg "$GLEDUP" feat/16-tau); rc=$?
+expect "gate-ledger: a red ledger plus a configured check named ledger is TRAIN RED" "1" "$rc"
+echo "$out" | grep -qF "Delta feature" &&
+  pass "gate-ledger: the built-in ledger red still names its row alongside the dup name" ||
+  fail "the built-in ledger row is missing from the output: $out"
+gl_detail=$(sed -n 's/.*detail=\([^ ]*\).*/\1/p' "$GLSTATE/gate-last.txt" | head -n 1)
+expect "gate-ledger: the failing-checks list names ledger exactly ONCE" "ledger" "$gl_detail"
 
 # --- the rebase rule: tick-vs-numbering auto-resolves, and the train goes GREEN -----------
 glbranch feat/61-kappa
