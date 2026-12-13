@@ -53,7 +53,7 @@ Three layers, each independently testable, plus the operator console:
 |---|---|---|
 | Skills | `skills/` (installed to `.pi/skills/`) | `devloop` — the orchestrator workflow (ticketing, scheduling, review, gate, merge, verify, stop conditions); `devloop-setup` — bootstrap a project. |
 | Extension | `extension/` (installed to `.pi/extensions/multipi-devloop/`) | TypeScript, erasable-only syntax, `tsc --noEmit`, no build step (Node 24 type stripping). Registers the seven control-plane tools and the hooks (§3, §4). Only `tools.ts` and `index.ts` import pi types; every `src/` module they delegate to is pure node (testable without pi). |
-| Scripts | `scripts/` (bash 4+, `set -u`, shellcheck-clean) | The deterministic hands: heavy queue, gate/merge trains, cleanup, scenario stage, doctor, install, operator console, policy shims. Exit codes are pinned contracts (§12). |
+| Scripts | `scripts/` (bash 4+, `set -u`, shellcheck-clean) | The deterministic hands: heavy queue, gate/merge trains, cleanup, scenario stage, spec ledger, doctor, install, operator console, policy shims. Exit codes are pinned contracts (§12). |
 | Roles | `agents/` (installed to `.pi/agents/`) | System-prompt files per role (frontmatter: `name`, `description`, `tools`, optional `model`, and for project roles `contract` / `cwd` / `inputs`, §8); the project layer shadows the bundled copy and may add roles. |
 | Console | `scripts/multipi` (dispatcher) + `scripts/multipi-*.sh` | Operator surfaces: status, board, interrupt, watch daemon, doctor (§11). |
 
@@ -80,7 +80,9 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
   `{"<ticket>": {branch, mergedAt}}`: tickets whose `dl/merged` label or close failed at
   `devloop_merge`; `devloop_status` retries each until the issue is closed and labelled, and
   the dispatch dependency check reads the ledger as a local "merged" answer — ticket #186),
-  `notes/`, `logs/`,
+  `ledger-pending.json` (the queued `(new)` enhancement rows — `[{text, under}]` — that
+  `scripts/ledger.sh add` parks for the next seed/tickets branch to write and clear,
+  ticket #188), `notes/`, `logs/`,
   `worktrees/<repo>/` (issue worktrees `<dir>/issue-<n>` + the gate worktree), `scenarios/`
   (scenario store, dark mode).
 - Repo git common dir: `devloop-stop-count` (stop-gate counter, never committed).
@@ -383,8 +385,9 @@ an absent ledger the note "ledger not seeded yet" (the normal phase-0 state), ne
 PROBLEM. A resolver that cannot run at all — any failure other than its named rc 2 (a broken
 extension copy, a node crash) — is a note carrying the reason, the factory posture, never a
 PROBLEM, and a dormant config stays silent even then. The writers (`scripts/ledger.sh`:
-seed/tickets/tick/add), the gate's ledger check and the `ledger-row-union` rebase rule, the plan loop's `## Ledger` section and the
-`devloop_status` ledger section arrive with their own tickets (spec §3–§7).
+seed/tickets/tick/add, ticket #188) ship; the gate's ledger check and the `ledger-row-union`
+rebase rule, the plan loop's `## Ledger` section and the `devloop_status` ledger section
+arrive with their own tickets (spec §3–§7).
 
 **Session folders** (spec 2026-12-10-state-dir-variables). `notes_dir` and `reports_dir`
 expand project variables, so each product (or each model run) has its own notes and reports:
@@ -875,6 +878,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/merge-train.sh` | 0 all merged · 2 usage/config · 3 replay conflict · 4 tree differs from the gated one (re-gate) · 5 notes file missing · 6 branch changed since the gate · 7 PR not merged / gh failed · 8 not gated green |
 | `scripts/scenario-stage.sh` | 0 green (store off: `scenarios skipped`, still 0) · 1 red (invalid/empty store, failing scenarios) · 2 usage/config |
 | `scripts/cleanup-worktrees.sh` | 0 done (dry-run or `--apply`; idempotent) · 2 usage/config. Default DRYRUN; open issues always win; tracker failures keep the worktree (`cannot classify`) |
+| `scripts/ledger.sh` | 0 written (seed/tickets: branch written · tick: row ticked · add: row queued) · 1 nothing to write (seed: byte-identical to the base; tickets: every named row already numbered or ticked; tick: no row for #n — the normal outcome for a ticket with no row — or the rows for #n already ticked) · 2 usage or config (bad arguments; `docs.prd` unset on seed/tickets/tick, never on add; a seed plan with no `## Ledger` section; a `Ledger:` value matching no base-ledger row, the value named, before any branch is written; tickets with no ledger on the base — seed it first; `--under` naming a section absent from an existing base ledger; `add --under "Out of scope"`; a corrupt `ledger-pending.json`; a branch that could not be committed or pushed) · 3 the ledger on the base (or the working tree, for tick) does not parse, the line named — seed/tickets/tick; add touches no ledger, never exits 3 |
 | `scripts/multipi-status.sh` | 0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage / unreadable sidecar |
 | `scripts/multipi-interrupt.sh` | 0 intent queued · 4 bad usage · 5 no live session · 6 no live session to target (kill-and-resume fallback printed) |
 | `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red, over-bound child, or wake-inbox intent past grace · 4 bad usage / unreadable state |

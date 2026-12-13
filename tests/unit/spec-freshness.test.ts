@@ -89,7 +89,21 @@ test("no loop code uses a label outside the documented vocabulary (drift sweep)"
 	assert.ok(!isDocumentedLabel("dl"), "a bare head prefix stays red");
 	const files = [...walk(path.join(ROOT, "extension", "src"), [".ts"]), ...walk(path.join(ROOT, "scripts"), [".sh"])];
 	const found = new Set<string>();
-	for (const f of files) for (const m of readFileSync(f, "utf8").matchAll(/\bdl\/([a-z][a-z-]*)/g)) found.add(`dl/${m[1]}`);
+	for (const f of files)
+		for (const m of readFileSync(f, "utf8").matchAll(/\bdl\/([a-z][a-z-]*)/g)) {
+			// A capture ending in "-" is a PARAMETERIZED BRANCH TAIL (the dl/ledger-<slug>-<round>
+			// git namespace, ticket #188), never a label token — no LOOP_LABELS entry ends in "-".
+			// The sweep stays red for real label drift: a bare bogus token is still caught (the
+			// discrimination is asserted below, on the same extraction).
+			if (m[1].endsWith("-")) continue;
+			found.add(`dl/${m[1]}`);
+		}
+	// The refinement discriminates — an exemption looser than this defeats the pin.
+	{
+		const probe = "dl/ledger-prd-md-1 dl/bogus";
+		const tokens = [...probe.matchAll(/\bdl\/([a-z][a-z-]*)/g)].map((m) => m[1]).filter((t) => !t.endsWith("-"));
+		assert.deepEqual(tokens, ["bogus"], "the branch-tail exemption must skip dl/ledger-… and keep catching dl/bogus");
+	}
 	const unknown = [...found].filter((l) => !isDocumentedLabel(l)).sort();
 	assert.deepEqual(unknown, [], `code uses labels outside the documented vocabulary (document them in SPEC.md + LOOP_LABELS/LOOP_LABEL_FAMILIES): ${unknown.join(", ")}`);
 });
@@ -105,6 +119,7 @@ const EXIT_CONTRACTS: { script: string; codes: [number, string][] }[] = [
 	},
 	{ script: "scenario-stage.sh", codes: [[0, "green"], [1, "red"], [2, "usage"]] },
 	{ script: "cleanup-worktrees.sh", codes: [[0, "done"], [2, "usage"]] },
+	{ script: "ledger.sh", codes: [[0, "written"], [1, "nothing"], [2, "usage"], [3, "parse"]] },
 	{ script: "multipi-status.sh", codes: [[0, "live"], [1, "idle"], [2, "stale"], [3, "dead"], [4, "usage"]] },
 	{ script: "multipi-interrupt.sh", codes: [[0, "queued"], [4, "usage"], [5, "session"], [6, "target"]] },
 	{ script: "multipi-board.sh", codes: [[0, "human"], [1, "blocked"], [2, "red"], [4, "usage"]] },
