@@ -643,12 +643,16 @@ accept it (spec 2026-12-09 §4). The order is fixed and the dispatch tool enforc
 
 1. **Analyst** — `devloop_dispatch {role: "analyst", spec|focus}` writes the plan file
    `<notes>/tickets-<slug>.md`. Format per ticket: `## Ticket: <title>`, `Why:`, `- [ ]`
-   acceptance criteria, `Depends on:`, `Size:`, `Visual: yes|no`; then `## Out of scope`,
+   acceptance criteria, `Depends on:` (an earlier ticket title of this plan, an open ticket
+   `#<n>`, or `none`), `Size:`, `Visual: yes|no`; then `## Out of scope`,
    `## Coverage` (spec mode: one line `<spec heading> → <ticket titles>` or `→ out of scope`
    per `##`/`###` heading of the spec) and, with `plan.design_direction`, `## Design direction`.
 2. **Plan lint** (the machine, `plan.ts`, no model time) — on the analyst's `STATUS: DONE`.
    Errors, each naming the ticket or the heading: a ticket with no criterion / `Size:` /
-   `Visual:`; a duplicate title; a `Depends on` that names no EARLIER ticket; no
+   `Visual:`; a duplicate title; a `Depends on` that names no EARLIER ticket of the plan —
+   and, for a `#<n>` entry, no open ticket either (the open set is one `gh issue list` read
+   at lint time; an unreadable tracker accepts `#<n>` structurally, because dependency states
+   are enforced at dispatch, never here); no
    `## Out of scope`; and in spec mode no `## Coverage`, a spec heading the coverage omits, a
    coverage line that names no ticket, a ticket no coverage line names. With
    `plan.design_direction`: no `## Design direction`; and when a ticket is `Visual: yes`, the
