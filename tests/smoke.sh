@@ -1648,6 +1648,25 @@ out=$(MULTIPI_CONFIG="$work/docs-varnope-cfg.json" bash "$plugin/scripts/doctor.
 expect "an unresolved variable in the docs keys makes the doctor fail" "1" "$rc"
 echo "$out" | grep -qF '{{nope}}' &&
   pass "doctor names the unresolved variable" || fail "no variable named for the unresolved placeholder"
+# A resolver that cannot RUN AT ALL (a broken extension copy under a foreign manifest —
+# the #37 incident shape: type:commonjs forces CJS parsing of the ESM .ts sources) is
+# the factory posture: a note carrying the reason, never a PROBLEM (the gate round's
+# blanket rc≠0⇒problem mapping turned that note into doctor rc 1). The note rides only
+# when docs.prd is set — a dormant config stays silent. The runtime probe needs its
+# node_modules stub to stay quiet (the #37 pattern), or the leg would assert on the probe.
+mkdir -p "$work/project/.pi/extensions/multipi-devloop" node_modules/typebox node_modules/@earendil-works/pi-coding-agent
+cp -R "$plugin/extension/src" "$work/project/.pi/extensions/multipi-devloop/src"
+printf '{"name":"multipi-devloop","type":"commonjs"}\n' >"$work/project/.pi/extensions/multipi-devloop/package.json"
+printf '{"name":"typebox","version":"0.0.0","main":"index.js"}' >node_modules/typebox/package.json
+echo 'module.exports = {}; ' >node_modules/typebox/index.js
+printf '{"name":"@earendil-works/pi-coding-agent","version":"0.0.0","main":"index.js"}' >node_modules/@earendil-works/pi-coding-agent/package.json
+echo 'module.exports = {}; ' >node_modules/@earendil-works/pi-coding-agent/index.js
+out=$(MULTIPI_CONFIG="$work/docs-def-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "a docs resolver that cannot run keeps the doctor ready" "0" "$rc"
+echo "$out" | grep -qF "docs report unavailable (resolver failed:" &&
+  pass "the unavailable resolver is noted with its reason" ||
+  fail "no reason-carrying note for the unavailable docs resolver (got: $(echo "$out" | grep -F "docs report" || echo "<no docs note>"))"
+rm -rf "$work/project/.pi" "$work/project/node_modules"
 out=$(bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
 expect "the doctor is unchanged without docs.prd" "0" "$rc"
 echo "$out" | grep -qF "docs.prd" &&
