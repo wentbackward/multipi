@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { parseVarsBlock, type VarDef } from "./vars.ts";
+import { expand, parseVarsBlock, resolveVars, type VarDef, type VarValues } from "./vars.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -135,6 +135,9 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"plan.review",
 	"plan.max_rounds",
 	"plan.design_direction",
+	"docs",
+	"docs.prd",
+	"docs.ledger",
 	"vars",
 	"vars.<name>",
 	"vars.<name>.file",
@@ -218,8 +221,78 @@ export interface DevloopConfig {
 	stages: StageSpec[];
 	/** The plan loop's knobs (`plan.*`); always present. */
 	plan: PlanConfig;
+	/** The docs keys (`docs.*`, spec ledger §1); always present, fields optional. */
+	docs: DocsConfig;
 	/** Project variables for the path keys that expand `{{name}}` (spec 2026-12-09-config-variables). */
 	vars: Record<string, VarDef>;
+}
+
+/** The docs keys (spec 2026-12-12-spec-ledger §1, ticket #187): the spec-ledger feature.
+ * `prd` names the PRD file(s) — the intent, read-only to the loop; unset leaves the whole
+ * feature dormant (spec §1: off by default). `ledger` names the ledger file; the default
+ * `docs/PROGRESS.md` applies ONLY when `prd` is set. Both expand `{{name}}` variables. */
+export interface DocsConfig {
+	prd?: string[];
+	ledger?: string;
+}
+
+/** The default ledger path, applied only when `docs.prd` is set (spec ledger §1). */
+export const LEDGER_DEFAULT = "docs/PROGRESS.md";
+
+/** Parse the `docs` block. Config-layer discipline: a malformed block coerces to `{}`;
+ * `prd` accepts a single path or an array of paths (empty/non-string entries drop);
+ * a non-string `ledger` reads as unset. */
+export function parseDocsBlock(raw: unknown): DocsConfig {
+	const o = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+	const prdRaw = o.prd;
+	const prd =
+		typeof prdRaw === "string" && prdRaw !== ""
+			? [prdRaw]
+			: Array.isArray(prdRaw)
+				? prdRaw.filter((x): x is string => typeof x === "string" && x !== "")
+			: undefined;
+	const out: DocsConfig = {};
+	if (prd && prd.length > 0) out.prd = prd;
+	const ledger = str(o.ledger);
+	if (ledger) out.ledger = ledger;
+	return out;
+}
+
+/** The resolved docs surface (resolveDocsPaths): dormant (`docs.prd` unset), resolved
+ * (entries + ledger path, absolute, repo-root anchored), or a config error naming the key
+ * and the variable of the first unresolved placeholder. */
+export type DocsResolution =
+	| { status: "off" }
+	| { status: "ok"; prd: string[]; ledger: string }
+	| { status: "error"; error: string };
+
+/**
+ * The ONE resolver of the docs keys (spec ledger §1, ticket #187 — the gate ledger check
+ * and the analyst brief cite it by this name). Resolution is stamp-first where a ticket
+ * context exists: `stamp` (the ticket's `multipi:vars` values, parsed with parseStamp)
+ * wins; the current project values are the unstamped fallback (the ticketValues pattern —
+ * the two are never merged). A placeholder with no value is a misconfigured error naming
+ * the key and the variable (docs/SPEC.md §6's "cannot resolve `{{name}}`" wording), never
+ * an empty string. Relative paths resolve against the repo root; absolute pass through.
+ */
+export function resolveDocsPaths(cfg: DevloopConfig, stamp?: VarValues | null): DocsResolution {
+	const prd = cfg.docs.prd;
+	if (!prd || prd.length === 0) return { status: "off" };
+	const values = stamp ?? resolveVars(cfg).values;
+	const unresolved = (key: string, text: string): string | null => {
+		const missing = expand(text, values).missing;
+		if (missing.length === 0) return null;
+		return `${key}: cannot resolve \`{{${missing[0]}}}\` — the variable has no value (a config error: fix .devloop.json or the variable's file)`;
+	};
+	for (const p of prd) {
+		const e = unresolved("docs.prd", p);
+		if (e) return { status: "error", error: e };
+	}
+	const ledgerRaw = cfg.docs.ledger ?? LEDGER_DEFAULT;
+	const el = unresolved("docs.ledger", ledgerRaw);
+	if (el) return { status: "error", error: el };
+	const abs = (p: string): string => (p.startsWith("/") ? p : path.resolve(cfg.root, p));
+	return { status: "ok", prd: prd.map((p) => abs(expand(p, values).text)), ledger: abs(expand(ledgerRaw, values).text) };
 }
 
 export interface Paths {
@@ -516,6 +589,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		roles: parseRolesBlock(raw.roles),
 		stages: parseStagesBlock(raw.stages, (w) => console.warn(`devloop config: ${w}`)),
 		plan: parsePlanBlock(raw.plan),
+		docs: parseDocsBlock(raw.docs),
 		vars: parseVarsBlock(raw.vars, (w) => console.warn(`devloop config: ${w}`)),
 	};
 }
