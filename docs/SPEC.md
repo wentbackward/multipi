@@ -365,7 +365,11 @@ format is parsed IDENTICALLY by `parseLedger` (`extension/src/ledger.ts`) and
 `dl_ledger_parse` (`scripts/lib/common.sh` — the gate and the doctor read through it); one
 fixture (`tests/fixtures/ledger-example.md`, the spec §2 example verbatim plus one `###`
 subsection) pins the two sides, the agreement rule `depsFromBody` / `dl_deps_from_text`
-follow. The TS resolver is `resolveDocsPaths` (`extension/src/config.ts`): stamp-first where
+follow. Both parsers strip every U+FEFF (BOM) before classification — a hand-edited ledger
+saved with a BOM parses exactly like the same file without one — and a row's ticket is the
+digit string AS WRITTEN (`#012` stays `012`, an oversized id keeps every digit): neither
+side coerces numerically, so the two parsers cannot disagree on the number. The TS resolver
+is `resolveDocsPaths` (`extension/src/config.ts`): stamp-first where
 a ticket context exists (the ticket's `multipi:vars` values win; the current project values
 are the unstamped fallback — never merged), current project values otherwise; relative
 paths resolve against the repo root and print absolute. The shell side is

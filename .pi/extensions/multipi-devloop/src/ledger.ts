@@ -8,6 +8,10 @@
  * subsection), the agreement rule `depsFromBody` / `dl_deps_from_text` follow. Pure node.
  *
  * Classification (each line trimmed, in this order):
+ *  - a UTF-8 BOM (U+FEFF) is removed from EVERY position before classification — a
+ *    hand-edited file saved with a BOM parses exactly like the same file without one
+ *    (the awk side strips the same bytes; JS trim alone would strip it at line edges
+ *    only, and the two engines would diverge on WHERE a BOM sits)
  *  - empty                              -> skipped (a trailing newline is not content)
  *  - `<!-- multipi:ledger ... -->`      -> skipped anywhere (the file-identity marker)
  *  - `# ...` before the first section   -> skipped (the file title); an H1 later is
@@ -17,7 +21,11 @@
  *  - `- [ ] <text>`                     -> a gap row; `- [ ] <text> — #<n>` a ticketed
  *                                         row; `- [x] <text> — #<n>` a merged row. A
  *                                         merged row without its ticket number, or a row
- *                                         without its text, is malformed.
+ *                                         without its text, is malformed. The ticket is
+ *                                         kept as the digit string AS WRITTEN — `#012`
+ *                                         stays "012", an oversized id keeps every
+ *                                         digit — so the two parsers never disagree on
+ *                                         the number (no numeric coercion, either side).
  *  - `- <text>` under `## Out of scope` -> a plain note (no state, no ticket number);
  *                                         a plain bullet anywhere else is malformed.
  *  - anything else                      -> malformed, rejected with the line number named:
@@ -34,8 +42,12 @@ export interface LedgerRow {
 	/** The requirement text as written (an enhancement keeps its `(new)` prefix). */
 	text: string;
 	state: LedgerRowState;
-	/** The ticket number; null for a gap row. */
-	ticket: number | null;
+	/**
+	 * The ticket number AS WRITTEN — the digit string after `#`, never numerically coerced:
+	 * `#012` stays "012" and an oversized id keeps every digit, byte-identical to what
+	 * dl_ledger_parse prints. null for a gap row.
+	 */
+	ticket: string | null;
 }
 
 export interface LedgerNote {
@@ -75,7 +87,9 @@ const bad = (line: number, reason: string): LedgerParse => ({ ok: false, line, r
 export function parseLedger(text: string): LedgerParse {
 	const sections: LedgerSection[] = [];
 	let cur: LedgerSection | null = null;
-	const lines = text.split("\n");
+	// A U+FEFF carries no meaning in a ledger: removed everywhere before classification
+	// (dl_ledger_parse strips the same three bytes) — line numbers are unaffected.
+	const lines = text.replace(/\uFEFF/g, "").split("\n");
 	for (let i = 0; i < lines.length; i++) {
 		const n = i + 1;
 		const t = lines[i].trim();
@@ -103,10 +117,10 @@ export function parseLedger(text: string): LedgerParse {
 				const body = t.slice(6);
 				const suf = TICKET_SUFFIX.exec(body);
 				let rowText = body;
-				let ticket: number | null = null;
+				let ticket: string | null = null;
 				if (suf) {
 					rowText = body.slice(0, suf.index).trim();
-					ticket = Number(body.slice(suf.index).replace(/^[^#]*#/, ""));
+					ticket = body.slice(suf.index).replace(/^[^#]*#/, "");
 				}
 				if (rowText === "") return bad(n, "a row needs its requirement text");
 				if (merged && ticket === null) return bad(n, "a merged row must name its ticket (- [x] <requirement> — #<n>)");

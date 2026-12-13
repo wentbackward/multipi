@@ -316,6 +316,10 @@ dl_deps_from_text() {
 #   row<TAB><state><TAB><ticket|-><TAB><text>
 #   note<TAB><text>
 # state is gap | ticketed | merged; a row without a ticket prints "-" in the ticket column.
+# The ticket column is the digit string AS WRITTEN (`#012` stays 012, an oversized id keeps
+# every digit — no numeric coercion, matching parseLedger). A UTF-8 BOM (U+FEFF) is removed
+# from every position before classification (matching parseLedger): a hand-edited file
+# saved with a BOM parses exactly like the same file without one.
 # The classification is pinned IDENTICALLY with parseLedger (extension/src/ledger.ts,
 # spec 2026-12-12 §2); tests/unit/ledger.test.ts pins both sides on the same fixture
 # (tests/fixtures/ledger-example.md). rc 0 parsed · rc 1 with a message on stderr when the
@@ -337,9 +341,13 @@ dl_ledger_parse() {
       printf "multipi: ledger: line %d: %s\n", n, msg > "/dev/stderr"
       exit 1
     }
-    BEGIN { nsec = 0; oos = 0 }
+    BEGIN { nsec = 0; oos = 0; bom = "\357\273\277" }
     {
       line = $0
+      # A U+FEFF carries no meaning in a ledger: removed everywhere before classification
+      # (matching parseLedger). The octal escapes are the BOM UTF-8 bytes; gsub treats
+      # them as a plain string — no regex metacharacters involved.
+      gsub(bom, "", line)
       sub(/^[[:space:]]+/, "", line)
       sub(/[[:space:]]+$/, "", line)
       if (line == "") next
