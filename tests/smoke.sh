@@ -7400,5 +7400,276 @@ td x >/dev/null; expect "ticket-deps: a non-number is rc 2" "2" "$?"
 (cd "$sdrepo" && MULTIPI_HOME="$sdhome" FAKE_GH_DIR="$TDGH" FAKE_GH_FAIL_GRAPHQL=1 GH_REPO=owner/fixture bash "$plugin/scripts/ticket-deps.sh" 2 >/dev/null 2>&1)
 expect "ticket-deps: a tracker without the dependency data is rc 7" "7" "$?"
 
+# --- the spec ledger writers (ticket #188: scripts/ledger.sh) ----------------------
+# seed/tickets/tick/add on a self-contained fixture: its own bare origin, clone, tracker
+# and state dir (<MULTIPI_HOME>/ledger-proj — isolated from every other section's state).
+# The legs drive EVERY pinned exit code, including rc 3 on a corrupt base ledger with the
+# line number named and rc 2 on bad usage. The seed grammar is the plan's `## Ledger`
+# section: entry heads carry the PRD's own ##/### markers (tolerated as the coverage
+# parser tolerates them); `<heading> → out of scope: <reason>` entries are IGNORED.
+LG="$work/ledgergh"
+LP="$work/ledger-proj"
+mkdir -p "$LG"
+git init -q --bare "$work/ledger-origin.git"
+git clone -q "$work/ledger-origin.git" "$LP" 2>/dev/null
+cd "$LP" || exit 1
+mkdir -p docs
+printf '# MINEWORLD PRD\n\n## World generation\n\n## Inventory\n\n### Water\n\n## Multiplayer\n' >docs/PRD.md
+printf '{"base_branch":"main","docs":{"prd":"docs/PRD.md"}}\n' >.devloop.json
+git add . && git commit -q -m "chore: ledger fixture" && git push -q origin main
+DORMANT="$work/ledger-dormant-cfg.json"
+printf '{"base_branch":"main"}\n' >"$DORMANT"
+led() { # led [CFG] ARGS... — ledger.sh in the fixture (cfg "" = none; stderr merged)
+  local cfg=${1:-}
+  shift
+  local env_args=(FAKE_GH_DIR="$LG")
+  [ -n "$cfg" ] && env_args+=(MULTIPI_CONFIG="$cfg")
+  (cd "$LP" && env "${env_args[@]+"${env_args[@]}"}" bash "$plugin/scripts/ledger.sh" "$@") 2>&1
+}
+lheads() { git -C "$LP" ls-remote --heads origin | awk '{print $2}' | sort; }
+ledge() { git -C "$LP" fetch -q origin && git -C "$LP" show "origin/$1:docs/PROGRESS.md"; }
+jlen() { python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$1"; }
+
+# The plans. The happy plan: two sections + one ### subsection + one out-of-scope entry;
+# two tickets naming ledger rows (one ticket names several — repeated `Ledger:` lines).
+cat >"$work/ledger-plan.md" <<'EOF'
+# Plan — the first slice
+
+## Ledger
+
+## World generation
+- [ ] Terrain is generated from a seed
+- [ ] Caves appear below layer 10
+
+### Water
+- [ ] Lakes form in low terrain
+
+## Inventory
+- [ ] Items stack to 64
+
+## Multiplayer → out of scope: PRD §9 Future
+
+## Ticket: Build caves
+Why: the gap.
+Acceptance criteria:
+- [ ] caves exist below layer 10
+Depends on: none
+Size: S
+Visual: no
+Ledger: Caves appear below layer 10
+
+## Ticket: Carve lakes
+Why: the gap.
+Acceptance criteria:
+- [ ] lakes form
+Depends on: none
+Size: S
+Visual: no
+Ledger: Lakes form in low terrain
+Ledger: Ores are placed by depth
+Ledger: Items stack to 64
+EOF
+sed 's/^Ledger: Lakes form in low terrain$/Ledger: No such row anywhere/' "$work/ledger-plan.md" >"$work/ledger-plan-bad.md"
+printf '# Plan — no ledger\n\n## Ticket: Build caves\nWhy: x.\nAcceptance criteria:\n- [ ] a\nDepends on: none\nSize: S\nVisual: no\n' >"$work/ledger-plan-noled.md"
+
+# --- usage: every bad-argument shape is rc 2 ---------------------------------------
+out=$(led); rc=$?
+expect "ledger: no subcommand is rc 2" "2" "$rc"
+out=$(led bogus); rc=$?
+expect "ledger: an unknown subcommand is rc 2" "2" "$rc"
+out=$(led seed); rc=$?
+expect "ledger: seed without a plan file is rc 2" "2" "$rc"
+out=$(led tick x); rc=$?
+expect "ledger: tick with a non-number is rc 2" "2" "$rc"
+out=$(led add "some text"); rc=$?
+expect "ledger: add without --under is rc 2" "2" "$rc"
+out=$(led add "some text" --under "S" extra); rc=$?
+expect "ledger: add with a trailing argument is rc 2" "2" "$rc"
+
+# --- docs.prd unset: rc 2 on seed/tickets/tick, NEVER on add -----------------------
+out=$(led "$DORMANT" seed "$work/ledger-plan.md"); rc=$?
+expect "ledger: seed with docs.prd unset is rc 2" "2" "$rc"
+out=$(led "$DORMANT" tickets "$work/ledger-plan.md"); rc=$?
+expect "ledger: tickets with docs.prd unset is rc 2" "2" "$rc"
+out=$(led "$DORMANT" tick 1); rc=$?
+expect "ledger: tick with docs.prd unset is rc 2" "2" "$rc"
+
+# --- seed config errors ------------------------------------------------------------
+out=$(led seed "$work/ledger-nope.md"); rc=$?
+expect "ledger: seed with a missing plan file is rc 2" "2" "$rc"
+out=$(led seed "$work/ledger-plan-noled.md"); rc=$?
+expect "ledger: a seed plan with no ## Ledger section is rc 2" "2" "$rc"
+
+# --- seed #1: the branch on origin with exactly the seeded ledger + the notes file ---
+out=$(led seed "$work/ledger-plan.md"); rc=$?
+expect "ledger: seed writes the branch (rc 0)" "0" "$rc"
+echo "$(lheads)" | grep -qxF "dl/ledger-prd-md-1" &&
+  pass "ledger: the seeded branch exists on origin as dl/ledger-prd-md-1" || fail "no -1 branch on origin: $(lheads)"
+SEED1=$(cat <<'EOF'
+# Progress — docs/PRD.md
+<!-- multipi:ledger prd=docs/PRD.md -->
+
+## World generation
+- [ ] Terrain is generated from a seed
+- [ ] Caves appear below layer 10
+
+### Water
+- [ ] Lakes form in low terrain
+
+## Inventory
+- [ ] Items stack to 64
+EOF
+)
+expect "ledger: the branch carries exactly the seeded ledger (plan order, ### kept, oos entry ignored)" "$SEED1" "$(ledge dl/ledger-prd-md-1)"
+NOTE="$work/home/ledger-proj/notes/pr-dl_ledger-prd-md-1.md"
+[ -f "$NOTE" ] && [ -n "$(head -n1 "$NOTE")" ] &&
+  pass "ledger: the seed writes the branch's PR notes file" || fail "no notes file at $NOTE"
+
+# --- seed round derivation ----------------------------------------------------------
+out=$(led seed "$work/ledger-plan.md"); rc=$?
+expect "ledger: a second seed derives the next round (rc 0)" "0" "$rc"
+echo "$(lheads)" | grep -qF "dl/ledger-prd-md-2" &&
+  pass "ledger: the second branch is dl/ledger-prd-md-2 on origin" || fail "no -2 branch: $(lheads)"
+# The post-merge leftover: merge.delete_branch removed the branches from origin, the local
+# branches survive (a temp-worktree run leaves them behind) — the next round must count
+# BOTH sides and land past the local maximum.
+git -C "$LP" push -q origin :dl/ledger-prd-md-1 :dl/ledger-prd-md-2
+out=$(led seed "$work/ledger-plan.md"); rc=$?
+expect "ledger: a residual LOCAL branch forces the next round past it (rc 0)" "0" "$rc"
+echo "$(lheads)" | grep -qxF "dl/ledger-prd-md-3" &&
+  pass "ledger: the third branch is dl/ledger-prd-md-3 on origin (local -1/-2 counted)" || fail "no -3 branch: $(lheads)"
+
+# --- add: the pending queue, the refusals, and the ride on the next seed ------------
+PENDING="$work/home/ledger-proj/ledger-pending.json"
+out=$(led add "Sort the inventory by type" --under "Inventory"); rc=$?
+expect "ledger: add queues a row (rc 0)" "0" "$rc"
+[ -f "$PENDING" ] && grep -qF "Sort the inventory by type" "$PENDING" &&
+  pass "ledger: the pending file holds the queued row" || fail "no pending row in $PENDING"
+out=$(led add "Deep cave ambience" --under "Fresh Caveats"); rc=$?
+expect "ledger: add before any seed queues a section absent everywhere (rc 0)" "0" "$rc"
+PENDING_BEFORE=$(cat "$PENDING")
+out=$(led add "Sneaky" --under "Out of scope"); rc=$?
+expect "ledger: add refuses --under \"Out of scope\" with rc 2" "2" "$rc"
+expect "ledger: the refused add left the pending file untouched" "$PENDING_BEFORE" "$(cat "$PENDING")"
+out=$(led seed "$work/ledger-plan.md"); rc=$?
+expect "ledger: seed with pending rows rides them (rc 0)" "0" "$rc"
+SEED2=$(cat <<'EOF'
+# Progress — docs/PRD.md
+<!-- multipi:ledger prd=docs/PRD.md -->
+
+## World generation
+- [ ] Terrain is generated from a seed
+- [ ] Caves appear below layer 10
+
+### Water
+- [ ] Lakes form in low terrain
+
+## Inventory
+- [ ] Items stack to 64
+- [ ] (new) Sort the inventory by type
+
+## Fresh Caveats
+- [ ] (new) Deep cave ambience
+EOF
+)
+expect "ledger: the named section carries the (new) row and the absent section is appended" "$SEED2" "$(ledge dl/ledger-prd-md-4)"
+expect "ledger: the seed cleared the pending file" "0" "$(jlen "$PENDING")"
+
+# --- the ledger lands on main; seed on an identical base is rc 1 --------------------
+git -C "$LP" merge -q --ff-only dl/ledger-prd-md-1 && git -C "$LP" push -q origin main
+SNAP=$(lheads)
+out=$(led seed "$work/ledger-plan.md"); rc=$?
+expect "ledger: seed yielding a ledger byte-identical to the base is rc 1" "1" "$rc"
+expect "ledger: the rc-1 seed wrote no branch" "$SNAP" "$(lheads)"
+# Hand-edit main's ledger: one already-numbered gap row, one already-ticked row —
+# tickets must leave both untouched.
+sed -i -e 's|^- \[ \] Items stack to 64$|- [x] Items stack to 64 — #7|' docs/PROGRESS.md
+sed -i -e '/^- \[ \] Caves appear below layer 10$/a - [ ] Ores are placed by depth — #9' docs/PROGRESS.md
+git add -A && git commit -q -m "chore: ledger fixture — numbered and ticked rows" && git push -q origin main
+
+# --- tickets: rc 2 on a value matching no row, BEFORE any branch is written ---------
+BEFORE=$(lheads)
+out=$(led tickets "$work/ledger-plan-bad.md"); rc=$?
+expect "ledger: a Ledger value matching no base row is rc 2" "2" "$rc"
+echo "$out" | grep -qF "No such row anywhere" &&
+  pass "ledger: the rc 2 names the offending value" || fail "the value is not named: $out"
+expect "ledger: the rc-2 tickets run wrote no branch" "$BEFORE" "$(lheads)"
+
+# --- tickets: the happy shape --------------------------------------------------------
+n1=$(FAKE_GH_DIR="$LG" gh issue create "Build caves" "the gap" | sed 's|.*/issues/||')
+n2=$(FAKE_GH_DIR="$LG" gh issue create "Carve lakes" "the gap" | sed 's|.*/issues/||')
+out=$(led tickets "$work/ledger-plan.md"); rc=$?
+expect "ledger: tickets numbers the rows (rc 0)" "0" "$rc"
+TICKETED=$(cat <<EOF
+# Progress — docs/PRD.md
+<!-- multipi:ledger prd=docs/PRD.md -->
+
+## World generation
+- [ ] Terrain is generated from a seed
+- [ ] Caves appear below layer 10 — #$n1
+- [ ] Ores are placed by depth — #9
+
+### Water
+- [ ] Lakes form in low terrain — #$n2
+
+## Inventory
+- [x] Items stack to 64 — #7
+EOF
+)
+expect "ledger: only the named gap rows gained — #<n>; numbered/ticked rows untouched" "$TICKETED" "$(ledge dl/ledger-prd-md-5)"
+git -C "$LP" merge -q --ff-only dl/ledger-prd-md-5 && git -C "$LP" push -q origin main
+
+# --- tickets rc 1: every named row is already numbered or ticked --------------------
+BEFORE=$(lheads)
+out=$(led tickets "$work/ledger-plan.md"); rc=$?
+expect "ledger: tickets where every named row is numbered/ticked is rc 1" "1" "$rc"
+expect "ledger: the rc-1 tickets run wrote no branch" "$BEFORE" "$(lheads)"
+
+# --- add against an existing base ledger: the section check fires --------------------
+out=$(led add "Late enhancement" --under "Nonexistent Section"); rc=$?
+expect "ledger: --under naming a section absent from an existing base ledger is rc 2" "2" "$rc"
+out=$(led add "Late enhancement" --under "World generation"); rc=$?
+expect "ledger: --under naming a section of the base ledger queues (rc 0)" "0" "$rc"
+
+# --- add honors no docs.prd requirement: it queues normally with it unset ------------
+out=$(led "$DORMANT" add "Queued before any seed" --under "Whenever"); rc=$?
+expect "ledger: add with docs.prd unset queues normally (rc 0)" "0" "$rc"
+
+# --- tick: the implementer's flip, the working tree and nothing else -----------------
+LEDGER="$LP/docs/PROGRESS.md"
+head_sha=$(git -C "$LP" rev-parse HEAD)
+out=$(led tick "$n1"); rc=$?
+expect "ledger: tick flips the rows carrying — #$n1 (rc 0)" "0" "$rc"
+grep -q "^- \[x\] Caves appear below layer 10 — #$n1\$" "$LEDGER" &&
+  pass "ledger: the ticked row is [x] with its ticket" || fail "tick did not flip the row"
+grep -q '^- \[ \] Terrain is generated from a seed$' "$LEDGER" &&
+  grep -q "^- \[ \] Lakes form in low terrain — #$n2\$" "$LEDGER" &&
+  pass "ledger: tick left the other rows alone" || fail "tick touched other rows"
+git -C "$LP" rev-parse HEAD | grep -qF "$head_sha" &&
+  [ "$(git -C "$LP" status --porcelain)" = " M docs/PROGRESS.md" ] &&
+  pass "ledger: tick edits the working tree only (no commit, no branch)" ||
+  fail "tick changed more than the working tree: $(git -C "$LP" status --porcelain)"
+ck_before=$(cksum "$LEDGER")
+out=$(led tick 999); rc=$?
+ck_after=$(cksum "$LEDGER")
+expect "ledger: tick with no row for the number is rc 1" "1" "$rc"
+expect "ledger: the rc-1 tick changed nothing" "$ck_before" "$ck_after"
+out=$(led tick "$n1"); rc=$?
+expect "ledger: tick again after the flip is rc 1 (nothing left to write)" "1" "$rc"
+printf 'just prose\n' >>"$LEDGER"
+out=$(led tick "$n2"); rc=$?
+expect "ledger: tick on a corrupt working-tree ledger is rc 3" "3" "$rc"
+echo "$out" | grep -qE "ledger: line [0-9]+" &&
+  pass "ledger: the rc-3 tick names the offending line" || fail "no line named: $out"
+git -C "$LP" checkout -- docs/PROGRESS.md
+
+# --- seed rc 3: the corrupt ledger on the BASE, the line named -----------------------
+printf 'just prose\n' >>"$LP/docs/PROGRESS.md"
+git -C "$LP" add -A && git -C "$LP" commit -q -m "chore: corrupt the ledger (fixture)" && git -C "$LP" push -q origin main
+out=$(led seed "$work/ledger-plan.md"); rc=$?
+expect "ledger: seed on a corrupt base ledger is rc 3" "3" "$rc"
+echo "$out" | grep -qE "ledger: line [0-9]+" &&
+  pass "ledger: the rc-3 seed names the offending line" || fail "no line named: $out"
+
 echo "smoke: $passed passed, $failed failed (work dir $work)"
 [ "$failed" -eq 0 ]
