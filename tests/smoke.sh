@@ -3814,7 +3814,79 @@ if (cmd === "dispatch") {
     pass "merged-deps: the next status completes the pending bookkeeping (label lands, ledger empties)"
   else md_fail "status retry" o6b.out; fi
 
+  # 7) (#186 review round 1 SHOULD FIX) A HAND-CLOSED ticket through merge bookkeeping: the
+  # real CLI's close is an idempotent API state-set, so booking an already-closed issue must
+  # not report a spurious "the close failed" follow-up (the stand-in's close was once
+  # non-idempotent — exit 1 on an already-closed issue — which this leg now pins away).
+  mn3=$(md_issue "Hand-closed bookkeeping")
+  git -C "$MD186/proj" checkout -q -B "feat/$mn3-hand" origin/main
+  echo hand >"$MD186/proj/hand.txt" && git -C "$MD186/proj" add hand.txt &&
+    git -C "$MD186/proj" commit -q -m "feat: hand (Refs #$mn3)" && git -C "$MD186/proj" push -q -u origin "feat/$mn3-hand"
+  notes3=$(cd "$MD186/proj" && MULTIPI_HOME="$MD186/home" bash "$plugin/scripts/paths.sh" notes "feat/$mn3-hand")
+  printf 'feat: hand (#%s)\n\nCloses #%s\n' "$mn3" "$mn3" >"$notes3"
+  git -C "$MD186/proj" checkout -q main
+  FAKE_GH_DIR="$MD186/gh" gh issue close "$mn3" >/dev/null # hand-closed BEFORE the merge
+  md_driver gate-merge "{\"branches\": [\"feat/$mn3-hand\"]}" >"$MD186/o7.out"
+  if grep -q "^GATE_ERR=0" "$MD186/o7.out" && grep -q "^MERGE_ERR=0" "$MD186/o7.out" &&
+    ! grep -qF "MERGE FOLLOW-UP" "$MD186/o7.out" &&
+    [ -f "$MD186/gh/issues-closed/$mn3" ] && grep -qx "dl/merged" "$MD186/gh/labels/$mn3" &&
+    [ ! -f "$MD186/home/proj/merge-followups.json" ]; then
+    pass "merged-deps: a hand-closed ticket books cleanly (the close is idempotent — no spurious follow-up)"
+  else md_fail "hand-closed bookkeeping" o7.out; fi
+
   rm -rf "$MD186"
+fi
+
+# --- stop-gate wiring (ticket #186 review round 1 SHOULD FIX): the labels→`merged`
+# derivation in evaluateSettle has no other direct pin — closed and merged are both number[],
+# so a swap compiles and would silently reinstate closed-as-done at the stop-gate seam. One
+# clean fixture (same isolation reasoning as the hold section), two turns: a CLOSED-not-merged
+# dependency holds its dependent (no startable clause); labelling it dl/merged releases it.
+SEBASE="$work/settle186"
+SE_HOME="$SEBASE/home"
+SE_GH="$SEBASE/gh"
+SE_REPO="$SEBASE/repo"
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP settle-merged-deps section (node not found; evaluateSettle cannot be driven)"
+else
+  mkdir -p "$SE_GH"
+  git clone -q "$work/origin.git" "$SE_REPO"
+  printf '{"base_branch":"main","fast_check":"true","heavy":{"slots":2}}\n' >"$SE_REPO/.devloop.json"
+  git -C "$SE_REPO" add .devloop.json &&
+    git -C "$SE_REPO" -c user.email=smoke@test -c user.name=smoke commit -q -m "chore: settle fixture" &&
+    pass "settle-merged-deps precondition: a clean fixture repo with a passing fast check" ||
+    fail "settle-merged-deps precondition: the fixture repo did not commit"
+  SE_DEP=$(cd "$SE_REPO" && FAKE_GH_DIR="$SE_GH" gh issue create "settle dependency" "the dependency"); SE_DEP=${SE_DEP##*/}
+  SE_MAIN=$(cd "$SE_REPO" && FAKE_GH_DIR="$SE_GH" gh issue create "settle dependent" "Parked behind the dependency.
+Depends on #$SE_DEP"); SE_MAIN=${SE_MAIN##*/}
+  sesettle() { # sesettle — evaluateSettle on the fixture repo, stdout+stderr
+    (cd "$SE_REPO" && env MULTIPI_HOME="$SE_HOME" FAKE_GH_DIR="$SE_GH" \
+      MULTIPI_PLUGIN_DIR="$plugin" node --input-type=module -e '
+const { evaluateSettle } = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/tools.ts");
+const d = await evaluateSettle(process.cwd());
+if (!d) console.log("SETTLE=pass");
+else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
+' 2>&1)
+  }
+  # 1) The dependency is CLOSED but carries NO dl/merged (the hand-closed shape): the
+  # dependent must NOT be startable — a closed/merged swap would reinstate it here.
+  FAKE_GH_DIR="$SE_GH" gh issue close "$SE_DEP" >/dev/null
+  sesettle >"$SEBASE/s1.out"
+  if ! grep -qF "are startable" "$SEBASE/s1.out"; then
+    pass "settle-merged-deps: a closed-not-merged dependency holds its dependent (no startable clause)"
+  else
+    fail "settle-merged-deps: the closed-not-merged dependency released its dependent: $(grep -F 'are startable' "$SEBASE/s1.out" | head -1)"
+  fi
+  # 2) The same dependency, now carrying dl/merged: the dependent IS startable.
+  FAKE_GH_DIR="$SE_GH" gh issue edit "$SE_DEP" --add-label dl/merged >/dev/null
+  sesettle >"$SEBASE/s2.out"
+  se_line=$(grep -F "are startable" "$SEBASE/s2.out" | head -1)
+  if [ -n "$se_line" ] && [[ "$se_line" == *"#$SE_MAIN"* ]]; then
+    pass "settle-merged-deps: a dl/merged dependency releases its dependent (the startable clause names it)"
+  else
+    fail "settle-merged-deps: the merged dependency did not release its dependent: $(head -4 "$SEBASE/s2.out" | tr '\n' ' ')"
+  fi
+  rm -rf "$SEBASE"
 fi
 
 # --- focused status render (ticket #167): a mixed-state fixture ledger renders the focused ----
@@ -5922,6 +5994,32 @@ expect "blocked resumable: the now-resumable wording (every Depends-on MERGED)" 
   "$(wk_first_msg)"
 expect "blocked resumable: the log flags resumed=1" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
 
+# (f5b) (#186 review round 1) the loop's OWN dependency shape: a merged ticket carries its
+# area label TOO (area labels are set at creation; setLifecycleLabel retires only lifecycle
+# labels). The resumable claim must survive a multi-label dependency — the dependency-label
+# extraction joins its lines (tr '\n' ' ') exactly like the blocked ticket's own-label scan;
+# without the join a two-label dlabs never matches *" dl/merged "* and the claim dies for the
+# NORMAL case (review repro: case C resumed=0).
+BLGH_R2="$work/blgh-resum-2lab"; mkdir -p "$BLGH_R2"
+FAKE_GH_DIR="$BLGH_R2" gh issue create "Parser follow-up (two-label dep)" "Waiting on the parser ticket to land.
+Depends on #2
+
+## Questions
+May we proceed now with two labels?" >/dev/null
+FAKE_GH_DIR="$BLGH_R2" gh issue create "parser ticket" "the dependency" >/dev/null
+FAKE_GH_DIR="$BLGH_R2" gh issue close 2 >/dev/null
+FAKE_GH_DIR="$BLGH_R2" gh issue edit 2 --add-label dl/merged >/dev/null
+FAKE_GH_DIR="$BLGH_R2" gh issue edit 2 --add-label dl/area/scripts >/dev/null
+FAKE_GH_DIR="$BLGH_R2" gh issue edit 1 --add-label dl/blocked >/dev/null
+printf '%s dl/blocked\n' "$LRISO" >"$BLGH_R2/timeline/1"
+lvfresh
+mkstate idle 1000 0 0
+lvwatch FAKE_GH_DIR="$BLGH_R2" GH_REPO=owner/fixture
+expect "blocked resumable (two-label dep): the now-resumable wording survives the area label" \
+  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "May we proceed now with two labels?". Its dependencies are all merged — now resumable. Resume or drop it.' \
+  "$(wk_first_msg)"
+expect "blocked resumable (two-label dep): the log flags resumed=1" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
+
 # (f6) mixed deps: one dep MERGED, one still OPEN → NOT claimed (the plain line, resumed=0)
 BLGH_X="$work/blgh-mixed"; mkdir -p "$BLGH_X"
 FAKE_GH_DIR="$BLGH_X" gh issue create "Two dependencies" "Waiting on two tickets.
@@ -6233,7 +6331,7 @@ expect "blocked dep cap: exactly 10 merged deps (fully verifiable) keep the clai
   "$(wk_first_msg)"
 expect "blocked dep cap: the log flags resumed=1 at the exact cap" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
 
-rm -rf "$BLGH" "$BLGH_M" "$BLGH_M2" "$BLGH_R" "$BLGH_X" "$BLGH_CM" "$BLGH_F" "$BLGH_N" "$BLGH_O" "$BLGH_E" "$work/blgh-nox" "$BLGH_T" "$BLGH_C" "$BLGH_B" "$BLGH_P" "$BLGH_D" "$BLGH_K11" "$BLGH_K10"
+rm -rf "$BLGH" "$BLGH_M" "$BLGH_M2" "$BLGH_R" "$BLGH_R2" "$BLGH_X" "$BLGH_CM" "$BLGH_F" "$BLGH_N" "$BLGH_O" "$BLGH_E" "$work/blgh-nox" "$BLGH_T" "$BLGH_C" "$BLGH_B" "$BLGH_P" "$BLGH_D" "$BLGH_K11" "$BLGH_K10"
 
 # Doc agreement (round-3 fold 4): the spec's --daemon sentence and the script header must
 # tell the same story — the script does NOT self-daemonize; the extension's detached spawn
