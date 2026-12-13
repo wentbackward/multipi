@@ -98,8 +98,26 @@ printf '%s' "$full" | grep -qF '"number":20' &&
 
 # --- script modes (ticket #201): the skill execs scripts/verify-brief.sh directly,
 # but git stored it 100644 — the mode lives in GIT (git ls-files -s), not on disk.
-# The legs below call check_script_modes; until the check exists they fail with
-# "command not found", which is the point: nothing guards the mode today.
+# Offender = a DIRECT child of scripts/ (a second slash = subdirectory, out of
+# scope: scripts/lib/ files are sourced), git mode 100644, first two bytes of the
+# indexed blob are '#!'. The legs below prove it on the real repo and a fixture.
+check_script_modes() { # check_script_modes REPO_DIR — rc 0 clean; rc 1 + one line per offender
+  local repo="$1" mode path magic bad=0 # _sha/_stage in the read below are ls-files -s positional fillers
+  while read -r mode _sha _stage path; do
+    case "$path" in
+      scripts/*/*) continue ;; # subdirectory — sourced or shimmed, never exec'd directly
+      scripts/*)   ;;
+      *)           continue ;;
+    esac
+    [ "$mode" = "100644" ] || continue # only the non-executable regular-file mode is an offender (100755 fine; symlink/submodule entries are not script files)
+    magic=$(git -C "$repo" cat-file blob ":$path" 2>/dev/null | head -c 2)
+    [ "$magic" = '#!' ] || continue
+    echo "not executable in git: $path (mode $mode, starts with #!)"
+    bad=1
+  done < <(git -C "$repo" ls-files -s -- scripts/)
+  return "$bad"
+}
+
 mode_out=$(check_script_modes "$plugin" 2>&1); mode_rc=$?
 expect "every shebang script directly in scripts/ is executable in git (real repo)" "0" "$mode_rc"
 [ -z "$mode_out" ] && pass "script-mode check is silent on the real repo" \

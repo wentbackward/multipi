@@ -971,7 +971,8 @@ when a folder does not resolve.
 `make check` (offline, this repo) runs four Makefile targets: `ts` (`npm run check` —
 `tsc --noEmit` then `node --test tests/unit/*.test.ts`, INCLUDING the freshness pins) · `smoke`
 (`tests/smoke.sh`: throwaway repo + local bare origin + `fake-gh` + `fake-pi`) · `hygiene`
-(`tests/hygiene.sh`: shellcheck-clean corpus, gate wiring, `fake-gh` contract) · `shellcheck`.
+(`tests/hygiene.sh`: shellcheck-clean corpus, gate wiring, `fake-gh` contract, script modes —
+every shebang file directly in `scripts/` is 100755 in git, #201) · `shellcheck`.
 The five named checks — `ts`, `unit` (`node --test tests/unit/*.test.ts`, INCLUDING the
 freshness pins), `smoke`, `hygiene`, `shellcheck` — live in the repo's `.devloop.json` and are
 what the batch gate runs.
