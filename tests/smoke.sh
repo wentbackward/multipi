@@ -7426,6 +7426,11 @@ led() { # led [CFG] ARGS... — ledger.sh in the fixture (cfg "" = none; stderr 
   [ -n "$cfg" ] && env_args+=(MULTIPI_CONFIG="$cfg")
   (cd "$LP" && env "${env_args[@]+"${env_args[@]}"}" bash "$plugin/scripts/ledger.sh" "$@") 2>&1
 }
+ledx() { # ledx ENVASSIGNMENT ARGS... — ledger.sh with ONE extra env assignment (stderr merged)
+  local envassign=$1
+  shift
+  (cd "$LP" && env FAKE_GH_DIR="$LG" "$envassign" bash "$plugin/scripts/ledger.sh" "$@") 2>&1
+}
 lheads() { git -C "$LP" ls-remote --heads origin | awk '{print $2}' | sed 's|^refs/heads/||' | sort; }
 ledge() { git -C "$LP" fetch -q origin && git -C "$LP" show "origin/$1:docs/PROGRESS.md"; }
 jlen() { python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$1"; }
@@ -7629,6 +7634,33 @@ BEFORE=$(lheads)
 out=$(led "" tickets "$work/ledger-plan.md"); rc=$?
 expect "ledger: tickets where every named row is numbered/ticked is rc 1" "1" "$rc"
 expect "ledger: the rc-1 tickets run wrote no branch" "$BEFORE" "$(lheads)"
+
+# --- tickets: the open-issue-list ceiling is LOUD, never silent (review round 1) -------
+# MULTIPI_LEDGER_ISSUE_LIMIT caps the one open-issue query (the fix for the silent
+# `--limit 500` ceiling): a list that REACHES the ceiling warns — an issue past it can
+# never be matched, so the numbering gap must not hide — a list below it stays quiet, and
+# a malformed value falls back to the silent default. Every run here is rc 1 (all named
+# rows are already numbered), so the legs mutate nothing.
+BEFORE=$(lheads)
+out=$(led "" tickets "$work/ledger-plan.md"); rc=$?
+expect "ledger: tickets below the issue-list ceiling is rc 1" "1" "$rc"
+echo "$out" | grep -qF "ceiling" &&
+  fail "ledger: a below-ceiling issue list must not warn of a ceiling: $out" ||
+  pass "ledger: a below-ceiling issue list carries no ceiling warning"
+out=$(ledx MULTIPI_LEDGER_ISSUE_LIMIT=1 tickets "$work/ledger-plan.md"); rc=$?
+expect "ledger: tickets at the issue-list ceiling is rc 1 (nothing written, the gap stays visible)" "1" "$rc"
+echo "$out" | grep -qF "ceiling" &&
+  pass "ledger: an issue list AT the ceiling warns loudly, naming the seam" ||
+  fail "no ceiling warning at the cap: $out"
+echo "$out" | grep -qF "MULTIPI_LEDGER_ISSUE_LIMIT" &&
+  pass "ledger: the ceiling warning names MULTIPI_LEDGER_ISSUE_LIMIT" ||
+  fail "the ceiling warning does not name the seam: $out"
+out=$(ledx MULTIPI_LEDGER_ISSUE_LIMIT=abc tickets "$work/ledger-plan.md"); rc=$?
+expect "ledger: a malformed issue-list limit is rc 1 (the default applies)" "1" "$rc"
+echo "$out" | grep -qF "ceiling" &&
+  fail "ledger: a malformed limit must fall back silently: $out" ||
+  pass "ledger: the malformed limit fell back to the silent default (no ceiling warning)"
+expect "ledger: the ceiling legs wrote no branch" "$BEFORE" "$(lheads)"
 
 # --- add against an existing base ledger: the section check fires --------------------
 out=$(led "" add "Late enhancement" --under "Nonexistent Section"); rc=$?
