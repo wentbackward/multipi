@@ -31,7 +31,11 @@
  *  - lines neither side derives from the base (insertions — new rows, headings, anything)
  *    survive at their gap position: the side's anchors (exact matches AND compose-edit
  *    consumptions) place them between the rows they sit between, ours first on a tie (the
- *    lower branch leads — the smoke-additive-both convention);
+ *    lower branch leads — the smoke-additive-both convention). An insertion gap inside a
+ *    STABLE span (between two stably-matched base lines, no region open) resolves as a
+ *    region over an EMPTY base slice, and a trailing gap after the last stable line flushes
+ *    the same way — the stable leap never skips past a pending insertion (the review-189
+ *    MUST FIX: the same-position add/add shape lost BOTH sides' rows);
  *  - a deletion is NOT a tick or a number: a row one side removed against the other side's
  *    edit refuses, exactly like a reword.
  *
@@ -202,12 +206,30 @@ export function ledgerUnion(base: string, ours: string, theirs: string): LedgerU
 		return null;
 	};
 
+	/** Resolve a pending INSERTION gap with no base lines (between two stably-matched
+	 * base lines, or after the last one) as a region over an empty base slice: the free-
+	 * line assembly places ours first, deterministically. The stable leap below would
+	 * otherwise skip straight past `oi`/`ti` and drop the lines (review-189 MUST FIX #1 —
+	 * the same-position add/add shape). An empty base slice cannot conflict (there is no
+	 * base row to classify); the check keeps the call sites uniform. */
+	const flushInsertionGap = (endO: number, endT: number, baseNo: number): LedgerUnionResult | null => {
+		const res = resolveRegion([], O.slice(oi, endO), T.slice(ti, endT), baseNo);
+		if (res.status === "conflict") return { status: "conflict", reason: res.reason };
+		out.push(...res.lines);
+		return null;
+	};
+
 	while (i < B.length) {
 		if (bo[i] >= 0 && bt[i] >= 0) {
 			if (rs >= 0) {
 				const bad = flush(i, bo[i], bt[i]);
 				if (bad) return bad;
 				rs = -1;
+			} else if (oi < bo[i] || ti < bt[i]) {
+				// Insertions pending inside this stable span (no region open):
+				// resolve the gap BEFORE the leap consumes the positions.
+				const bad = flushInsertionGap(bo[i], bt[i], i + 1);
+				if (bad) return bad;
 			}
 			out.push(B[i]);
 			oi = bo[i] + 1;
@@ -224,6 +246,10 @@ export function ledgerUnion(base: string, ours: string, theirs: string): LedgerU
 	}
 	if (rs >= 0) {
 		const bad = flush(B.length, O.length, T.length);
+		if (bad) return bad;
+	} else if (oi < O.length || ti < T.length) {
+		// Trailing insertions after the last stable base line (the tail shape).
+		const bad = flushInsertionGap(O.length, T.length, B.length + 1);
 		if (bad) return bad;
 	}
 
