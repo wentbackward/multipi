@@ -570,16 +570,25 @@ run_ledger_step() {
       bad=1
     fi
   done <<<"$parsed"
-  # (c) no row [x] on base becomes [ ] on the train.
+  # (c) no row [x] on base becomes [ ] on the train. Keyed by requirement text AND by
+  # ticket number when present (review-189 SHOULD FIX #1): a branch that REWORDS a
+  # completed row and unticks it evades a text-only match — the number ties the two rows
+  # together. Numbers compare canonically (num_canon, the (b) shape).
   if [ "$has_base" = yes ]; then
-    local -A base_merged=()
+    local -A base_merged=() base_merged_num=()
     while IFS=$'\t' read -r kind state ticket text; do
-      [ "$kind" = row ] && [ "$state" = merged ] && base_merged["$text"]=1
+      [ "$kind" = row ] && [ "$state" = merged ] || continue
+      base_merged["$text"]=1
+      [ -z "$ticket" ] || base_merged_num["$(num_canon "$ticket")"]=1
     done <<<"$base_parsed"
+    local hit=""
     while IFS=$'\t' read -r kind state ticket text; do
       [ "$kind" = row ] || continue
       [ "$state" = merged ] && continue
-      [ -n "${base_merged["$text"]+set}" ] || continue
+      hit=""
+      [ -z "${base_merged["$text"]+set}" ] || hit=yes
+      [ -z "$ticket" ] || [ -z "${base_merged_num["$(num_canon "$ticket")"]+set}" ] || hit=yes
+      [ -n "$hit" ] || continue
       if [ "$owner_done" = no ]; then owner_done=yes; owner=$(ledger_owner_branch); fi
       echo "ledger: row \"$text\" is [x] on the base but [ ] on the train — a completed requirement was unticked (branch ${owner:-unknown})"
       bad=1
@@ -694,7 +703,13 @@ for ((i = 0; i < count; i++)); do
   fi
   rc=$?
   echo "$name rc=$rc (log: $log)"
-  [ "$rc" -eq 0 ] || { all_green=""; failures="${failures:+$failures,}$name"; }
+  [ "$rc" -eq 0 ] || {
+    all_green=""
+    case ",$failures," in
+      *",$name,"*) ;; # already listed — the built-in ledger step and a configured check can share the name
+      *) failures="${failures:+$failures,}$name" ;;
+    esac
+  }
   pattern=$(check_field "$i" summary "")
   if [ -n "$pattern" ]; then
     summary+="$(grep -E -- "$pattern" "$log" | tail -n 3)"$'\n'

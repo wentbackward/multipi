@@ -390,7 +390,9 @@ on the stacked train whenever `docs.prd` is set: a built-in check named `ledger`
 ledger parses (`dl_ledger_parse`) and PRESENCE IS FAIL-CLOSED (absent on base AND train, or
 present on base but deleted by the train ⇒ red naming the path — absence is never a benign
 skip; the skip belongs to unset config only), every train ticket having a row has it ticked,
-no row `[x]` on the base is `[ ]` on the train, and no row is ticked whose ticket is neither
+no row `[x]` on the base is `[ ]` on the train — keyed by ticket number when the row carries
+one, requirement text otherwise (a reworded-and-unticked completed row is still caught),
+and no row is ticked whose ticket is neither
 in the train nor MERGED (closed + `dl/merged` on the tracker — the same query shape as the
 merged signal, `gh issue list --state closed --limit 200 --json number,labels`, queried
 lazily only when a stray tick exists and FAIL-CLOSED: an unanswered tracker reddens naming
