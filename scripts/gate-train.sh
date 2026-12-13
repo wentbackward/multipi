@@ -591,7 +591,11 @@ run_ledger_step() {
     while IFS=$'\t' read -r kind state ticket text; do
       [ "$kind" = row ] && [ "$state" = merged ] || continue
       base_merged["$text"]=1
-      [ -z "$ticket" ] || base_merged_num["$(num_canon "$ticket")"]=1
+      # The parser's missing-ticket sentinel is `-`, never "" (review-189 nit: the old
+      # `[ -z ]` guard was dead) — and a merged row always names its ticket (the parser
+      # refuses a merged row without one), so `-` never enters this map: the number key
+      # matches only real numbers.
+      [ "$ticket" = "-" ] || base_merged_num["$(num_canon "$ticket")"]=1
     done <<<"$base_parsed"
     local hit=""
     while IFS=$'\t' read -r kind state ticket text; do
@@ -599,7 +603,7 @@ run_ledger_step() {
       [ "$state" = merged ] && continue
       hit=""
       [ -z "${base_merged["$text"]+set}" ] || hit=yes
-      [ -z "$ticket" ] || [ -z "${base_merged_num["$(num_canon "$ticket")"]+set}" ] || hit=yes
+      [ "$ticket" = "-" ] || [ -z "${base_merged_num["$(num_canon "$ticket")"]+set}" ] || hit=yes
       [ -n "$hit" ] || continue
       if [ "$owner_done" = no ]; then owner_done=yes; owner=$(ledger_owner_branch); fi
       echo "ledger: row \"$text\" is [x] on the base but [ ] on the train — a completed requirement was unticked (branch ${owner:-unknown})"
