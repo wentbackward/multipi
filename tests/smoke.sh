@@ -1581,6 +1581,81 @@ echo "$out" | grep -qF "PROBLEM plan.design_direction names {{nope}}, which is n
 echo "$out" | grep -q "stages\[0\].prepare holds a {{name}} placeholder, but this key does not expand variables" &&
   pass "doctor warns on a placeholder in a key that does not expand" || fail "no note for the placeholder in prepare"
 
+# --- docs config keys and the ledger (spec 2026-12-12 §1–§2, ticket #187) ------------
+# docs.prd / docs.ledger resolve through the ONE resolver (vars-cli path, the current
+# project values): one resolved path per line in array order, nothing without docs.prd,
+# rc 2 naming the key and the variable on an unresolved placeholder. The doctor checks the
+# docs surface ONLY when docs.prd is set: a missing PRD file is a PROBLEM naming the file;
+# the ledger ABSENT is the not-seeded note (the normal phase-0 state), never a PROBLEM; a
+# ledger present but unparseable is a PROBLEM naming the line.
+printf 'alpha\n' >"$work/project/DOCS_SANDBOX"
+mkdir -p "$work/project/docs/alpha"
+echo "# MINEWORLD.PRD.md" >"$work/project/docs/alpha/PRD.md"
+docs_mkcfg() { # docs_mkcfg OUTPATH FRAGMENT — the project config with a JSON fragment merged in
+  (cd "$work/project" && node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));Object.assign(c,JSON.parse(process.argv[1]));fs.writeFileSync(process.argv[2],JSON.stringify(c))' "$1" "$2")
+}
+docs_cli() { # docs_cli CFG KEY... — the CLI in the project with the fixture config
+  (cd "$work/project" && MULTIPI_CONFIG="$1" node "$plugin/extension/src/vars-cli.ts" "${@:2}" 2>"$work/docs-cli-err")
+}
+docs_mkcfg "$work/docs-multi-cfg.json" '{"vars":{"sandbox":{"file":"DOCS_SANDBOX"}},"docs":{"prd":["docs/{{sandbox}}/PRD.md","docs/OTHER.md"]}}'
+out=$(docs_cli "$work/docs-multi-cfg.json" path docs.prd); rc=$?
+expect "vars-cli path docs.prd is rc 0" "0" "$rc"
+expect "vars-cli path prints one resolved line per docs.prd entry, in array order (a file-backed {{sandbox}} resolved)" \
+  "$work/project/docs/alpha/PRD.md
+$work/project/docs/OTHER.md" "$out"
+docs_mkcfg "$work/docs-def-cfg.json" '{"docs":{"prd":"docs/alpha/PRD.md"}}'
+out=$(docs_cli "$work/docs-def-cfg.json" path docs.ledger)
+expect "vars-cli path docs.ledger defaults to docs/PROGRESS.md when docs.prd is set" "$work/project/docs/PROGRESS.md" "$out"
+docs_mkcfg "$work/docs-ledgeronly-cfg.json" '{"docs":{"ledger":"docs/PROGRESS.md"}}'
+out=$(docs_cli "$work/docs-ledgeronly-cfg.json" path docs.ledger); rc=$?
+expect "an explicit docs.ledger without docs.prd stays dormant" "0|" "$rc|$out"
+out=$(docs_cli "$work/project/.devloop.json" path docs.prd); rc=$?
+expect "both docs keys stay undefined without docs.prd (no other behaviour changes)" "0|" "$rc|$out"
+docs_mkcfg "$work/docs-nope-cfg.json" '{"docs":{"prd":"docs/{{nope}}/PRD.md"}}'
+out=$(docs_cli "$work/docs-nope-cfg.json" path docs.prd); rc=$?
+expect "vars-cli path is rc 2 on an unresolved placeholder" "2" "$rc"
+grep -qF "docs.prd" "$work/docs-cli-err" && grep -qF '{{nope}}' "$work/docs-cli-err" &&
+  pass "the CLI error names the key and the variable" || fail "CLI error: $(cat "$work/docs-cli-err")"
+# The doctor legs: resolution happens BEFORE the exists/parse checks.
+docs_mkcfg "$work/docs-missing-cfg.json" '{"docs":{"prd":"docs/nope.md"}}'
+out=$(MULTIPI_CONFIG="$work/docs-missing-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "a missing docs.prd file makes the doctor fail" "1" "$rc"
+echo "$out" | grep -qF "PROBLEM docs.prd: the file is missing: $work/project/docs/nope.md" &&
+  pass "doctor names the missing PRD file" || fail "no PROBLEM for the missing PRD file"
+printf '# Progress\n## S\n- [x] No ticket here\n' >"$work/project/docs/PROGRESS.md"
+out=$(MULTIPI_CONFIG="$work/docs-def-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "an unparseable ledger makes the doctor fail" "1" "$rc"
+echo "$out" | grep -qF "PROBLEM docs.ledger: line 3" &&
+  pass "doctor names the malformed ledger line" || fail "no PROBLEM naming the ledger line"
+rm -f "$work/project/docs/PROGRESS.md"
+out=$(MULTIPI_CONFIG="$work/docs-def-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "an absent ledger keeps the doctor ready (the note, never a PROBLEM)" "0" "$rc"
+echo "$out" | grep -qF "ledger not seeded yet: $work/project/docs/PROGRESS.md" &&
+  pass "doctor notes the unseeded ledger" || fail "no not-seeded note for the absent ledger"
+echo "$out" | grep -qF "PROBLEM docs.ledger" &&
+  fail "the absent ledger drew a PROBLEM" || pass "the absent ledger draws no PROBLEM"
+mkdir -p "$work/project/models/alpha/docs"
+printf '# Progress\n## S\n- [ ] A — #1\n' >"$work/project/models/alpha/docs/PROGRESS.md"
+docs_mkcfg "$work/docs-models-cfg.json" '{"vars":{"sandbox":{"file":"DOCS_SANDBOX"}},"docs":{"prd":"docs/alpha/PRD.md","ledger":"models/{{sandbox}}/docs/PROGRESS.md"}}'
+out=$(MULTIPI_CONFIG="$work/docs-models-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "the doctor resolves docs.ledger through the variable before the checks" "0" "$rc"
+echo "$out" | grep -qF "ledger $work/project/models/alpha/docs/PROGRESS.md" &&
+  pass "doctor checks the variable-resolved ledger path" || fail "no line for the resolved ledger path"
+echo "$out" | grep -qE "docs\.(prd|ledger)\[[0-9]*\]? holds a \{\{name\}\} placeholder" &&
+  fail "an expanded docs key drew the literal note" || pass "the expanded docs keys draw no literal-note line"
+docs_mkcfg "$work/docs-varnope-cfg.json" '{"docs":{"prd":"docs/alpha/PRD.md","ledger":"models/{{nope}}/docs/PROGRESS.md"}}'
+out=$(MULTIPI_CONFIG="$work/docs-varnope-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "an unresolved variable in the docs keys makes the doctor fail" "1" "$rc"
+echo "$out" | grep -qF '{{nope}}' &&
+  pass "doctor names the unresolved variable" || fail "no variable named for the unresolved placeholder"
+out=$(bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "the doctor is unchanged without docs.prd" "0" "$rc"
+echo "$out" | grep -qF "docs.prd" &&
+  fail "the doctor mentioned the docs keys without docs.prd" || pass "the doctor is silent about the docs keys without docs.prd"
+# The fixtures this section created (and only them).
+rm -f "$work/project/DOCS_SANDBOX"
+rm -rf "$work/project/docs" "$work/project/models"
+
 # --- doctor.sh: provider tool-name grammar probe (ticket #107) --------------------
 # The static, OFFLINE operational half of the #99 pin: the registered control-plane
 # tool names are validated against the strictest common provider grammar. The healthy
