@@ -1,0 +1,202 @@
+// The ledger-row-union rebase resolver (spec 2026-12-12 §5, ticket #189): when both sides
+// of a rebase change the ledger, the result has every row of both sides; a row one side
+// ticked is ticked; a row one side numbered keeps it — and ONLY when the two sides' edits
+// compose as tick and/or number over otherwise identical requirement text. Everything
+// else (a reword on either side, two different numbers, a deletion against an edit) is a
+// semantic conflict the gate refuses with exit 3 and the branch named.
+//
+// The regressions these tests guard: a resolver that silently keeps one side (a dropped
+// tick lands unremarked on main — only check (b) would catch it, and only when the ticket
+// is a train ticket), a resolver that accepts a reword (the reword lands on main with no
+// refusal), a ticket mis-assigned by an arbitrary pick between two numbers, and a CLI
+// contract the gate's refusal path depends on (rc 0 text on stdout · rc 1 reason on stderr).
+import assert from "node:assert/strict";
+import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { ledgerUnion } from "../../extension/src/ledger-union.ts";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const CLI = path.join(ROOT, "extension", "src", "ledger-union.ts");
+
+/** A minimal but valid ledger: one ticketed row, one gap row, an out-of-scope section. */
+const BASE = `# Progress — PRD.md
+<!-- multipi:ledger prd=PRD.md -->
+
+## Core
+- [ ] Alpha feature — #61
+- [ ] Beta feature
+
+## Out of scope
+- Nothing
+`;
+
+/** Substitute one line of the base ledger (asserting the line exists first). */
+function swap(line: string, replacement: string): string {
+	assert.ok(BASE.includes(line), `the base ledger must carry ${JSON.stringify(line)}`);
+	return BASE.replace(line, replacement);
+}
+
+const okText = (r: ReturnType<typeof ledgerUnion>): string => {
+	assert.equal(r.status, "ok", `expected a resolution, got a conflict: ${r.status === "conflict" ? r.reason : ""}`);
+	return (r as { status: "ok"; text: string }).text;
+};
+const conflict = (r: ReturnType<typeof ledgerUnion>): string => {
+	assert.equal(r.status, "conflict", "expected a semantic conflict");
+	return (r as { status: "conflict"; reason: string }).reason;
+};
+
+// --- the composable class: the union lands every effect ---------------------------------
+
+test("tick-vs-numbering on one row composes: the tick and the renumbering both land", () => {
+	// The AC shape: one side ticks the row (keeping its number), the other renumbers it.
+	// The regression: keeping one side drops the tick (check (b) would catch it only for a
+	// train ticket) or drops the renumbering; picking a winner arbitrarily mis-assigns #n.
+	const ours = swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #61");
+	const theirs = swap("- [ ] Alpha feature — #61", "- [ ] Alpha feature — #62");
+	const text = okText(ledgerUnion(BASE, ours, theirs));
+	assert.ok(text.includes("- [x] Alpha feature — #62"), `the composed row must carry the tick AND the new number: ${text}`);
+	assert.ok(!text.includes("#61"), `the superseded number must not survive: ${text}`);
+	// Everything else rides untouched.
+	assert.ok(text.includes("- [ ] Beta feature"), "the untouched row rides");
+	assert.ok(text.includes("## Out of scope"), "the untouched section rides");
+});
+
+test("parallel ticks on adjacent rows survive together", () => {
+	// The regression: the union drops one side's tick on a neighbouring row.
+	const ours = swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #61");
+	const theirs = swap("- [ ] Beta feature", "- [x] Beta feature — #62");
+	const text = okText(ledgerUnion(BASE, ours, theirs));
+	assert.ok(text.includes("- [x] Alpha feature — #61"), "our tick survives");
+	assert.ok(text.includes("- [x] Beta feature — #62"), "their tick survives");
+});
+
+test("edits on distant rows of the file both apply (the stable walk rides through)", () => {
+	// The regression: the region machinery corrupts or drops lines far from the edit.
+	const ours = swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #61");
+	const theirs = swap("- Nothing", "- Something else — parked");
+	const text = okText(ledgerUnion(BASE, ours, theirs));
+	assert.ok(text.includes("- [x] Alpha feature — #61"), "the row edit applies");
+	assert.ok(text.includes("- Something else — parked"), "the distant note edit applies");
+	assert.ok(text.includes("- [ ] Beta feature"), "the untouched row rides");
+});
+
+test("insertions from both sides survive (ours first) and the row edit applies", () => {
+	// The regression: an inserted line on one side is swallowed by the other side's edit.
+	const ours = swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #61\n- [ ] (new) An enhancement from our side");
+	const theirs = swap("- [ ] Beta feature", "- [ ] Beta feature — #62\n- [ ] (new) An enhancement from their side");
+	const text = okText(ledgerUnion(BASE, ours, theirs));
+	assert.ok(text.includes("- [x] Alpha feature — #61"), "the row edit applies");
+	assert.ok(text.includes("- [ ] (new) An enhancement from our side"), "our insertion survives");
+	assert.ok(text.includes("- [ ] (new) An enhancement from their side"), "their insertion survives");
+	assert.ok(
+		text.indexOf("An enhancement from our side") < text.indexOf("An enhancement from their side"),
+		"the lower branch's insertions come first",
+	);
+});
+
+test("the same deletion on both sides drops the row (no resurrection, no false conflict)", () => {
+	// The regression: a row both sides removed comes back, or the agreement refuses.
+	const ours = swap("- [ ] Alpha feature — #61\n", "");
+	const theirs = swap("- [ ] Alpha feature — #61\n", "");
+	const text = okText(ledgerUnion(BASE, ours, theirs));
+	assert.ok(!text.includes("Alpha feature"), "the row both sides deleted is gone");
+	assert.ok(text.includes("- [ ] Beta feature"), "the rest of the ledger rides");
+});
+
+test("a section heading inserted on one side rides the union with the other side's tick", () => {
+	// The regression: a non-row line (a heading) inserted beside a row edit is dropped.
+	const ours = swap("## Core\n", "## Core\n\n### Sub\n");
+	const theirs = swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #61");
+	const text = okText(ledgerUnion(BASE, ours, theirs));
+	assert.ok(text.includes("### Sub"), "the inserted heading survives");
+	assert.ok(text.includes("- [x] Alpha feature — #61"), "the tick survives");
+});
+
+// --- the refused class: anything that is not tick/number over identical text -------------
+
+test("divergent rewording of one row refuses (the reword must never land unremarked)", () => {
+	// The regression: both sides reword differently and the resolver keeps one — the
+	// reword lands on main with no refusal and no check can see it.
+	const ours = swap("- [ ] Alpha feature — #61", "- [ ] Alpha feature reworded by us — #61");
+	const theirs = swap("- [ ] Alpha feature — #61", "- [ ] Alpha feature reworded by them — #61");
+	const reason = conflict(ledgerUnion(BASE, ours, theirs));
+	assert.ok(reason.includes("Alpha feature"), `the reason must name the row: ${reason}`);
+});
+
+test("the mixed shape refuses: one side rewords the row, the other ticks it", () => {
+	// The AC's mixed shape: a resolver that keeps one side drops the reword onto main
+	// unremarked (only a dropped TICK would be caught by check (b) — a dropped reword is not).
+	const ours = swap("- [ ] Alpha feature — #61", "- [ ] Alpha feature reworded — #61");
+	const theirs = swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #61");
+	const reason = conflict(ledgerUnion(BASE, ours, theirs));
+	assert.ok(reason.includes("Alpha feature"), `the reason must name the row: ${reason}`);
+});
+
+test("two different ticket numbers on one row refuse (no arbitrary pick)", () => {
+	// The regression: an arbitrary number pick assigns the row to the wrong ticket —
+	// no check can see a mis-assigned number, only a MISSING membership.
+	const ours = swap("- [ ] Alpha feature — #61", "- [ ] Alpha feature — #71");
+	const theirs = swap("- [ ] Alpha feature — #61", "- [ ] Alpha feature — #72");
+	const reason = conflict(ledgerUnion(BASE, ours, theirs));
+	assert.ok(reason.includes("71") && reason.includes("72"), `the reason must name both numbers: ${reason}`);
+});
+
+test("one side deletes the row the other edited refuses (modify/delete)", () => {
+	// The regression: a deletion swallowed by a parallel edit drops the row silently.
+	const ours = swap("- [ ] Alpha feature — #61\n", "");
+	const theirs = swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #61");
+	const reason = conflict(ledgerUnion(BASE, ours, theirs));
+	assert.ok(reason.includes("Alpha feature"), `the reason must name the row: ${reason}`);
+});
+
+test("an ambiguous row (two candidates for one base row) refuses", () => {
+	// The regression: a split/duplicated row mis-pairs against the other side's edit.
+	const ours = swap(
+		"- [ ] Alpha feature — #61",
+		"- [ ] Alpha feature — #71\n- [ ] Alpha feature — #72",
+	);
+	const theirs = swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #73");
+	const reason = conflict(ledgerUnion(BASE, ours, theirs));
+	assert.ok(reason.includes("Alpha feature"), `the reason must name the row: ${reason}`);
+});
+
+// --- the CLI contract the gate's refusal path depends on ----------------------------------
+
+test("the CLI prints the resolution on stdout (rc 0), the reason on stderr (rc 1), usage rc 2", () => {
+	const dir = mkdtempSync(path.join(tmpdir(), "ledger-union-cli-"));
+	try {
+		const b = path.join(dir, "base");
+		const o = path.join(dir, "ours");
+		const t = path.join(dir, "theirs");
+		writeFileSync(b, BASE);
+		writeFileSync(o, swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #61"));
+		writeFileSync(t, swap("- [ ] Alpha feature — #61", "- [ ] Alpha feature — #62"));
+		const out = execFileSync("node", [CLI, b, o, t], { encoding: "utf8" });
+		assert.ok(out.includes("- [x] Alpha feature — #62"), `the resolved file goes to stdout: ${out}`);
+		// A conflict: rc 1, the reason on stderr, NOTHING on stdout (the gate writes
+		// stdout to the resolved-artifact path — a partial line there would be a lie).
+		writeFileSync(t, swap("- [ ] Alpha feature — #61", "- [ ] Alpha reworded — #61"));
+		try {
+			execFileSync("node", [CLI, b, o, t], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+			assert.fail("the CLI must refuse a semantic conflict with rc 1");
+		} catch (e) {
+			const err = e as { status?: number; stderr?: string; stdout?: string };
+			assert.equal(err.status, 1, "rc 1 = semantic conflict");
+			assert.ok((err.stderr ?? "").includes("Alpha"), `the reason goes to stderr: ${err.stderr}`);
+			assert.equal(err.stdout ?? "", "", "a refused resolution prints nothing on stdout");
+		}
+		// Bad usage: rc 2.
+		try {
+			execFileSync("node", [CLI, b], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+			assert.fail("the CLI must refuse bad usage with rc 2");
+		} catch (e) {
+			assert.equal((e as { status?: number }).status, 2, "rc 2 = usage");
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
