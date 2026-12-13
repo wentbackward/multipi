@@ -1592,7 +1592,10 @@ printf 'alpha\n' >"$work/project/DOCS_SANDBOX"
 mkdir -p "$work/project/docs/alpha"
 echo "# MINEWORLD.PRD.md" >"$work/project/docs/alpha/PRD.md"
 docs_mkcfg() { # docs_mkcfg OUTPATH FRAGMENT — the project config with a JSON fragment merged in
-  (cd "$work/project" && node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));Object.assign(c,JSON.parse(process.argv[1]));fs.writeFileSync(process.argv[2],JSON.stringify(c))' "$1" "$2")
+  # node -e: argv[1] is the FIRST user argument ($1 = OUTPATH), argv[2] the fragment ($2):
+  # the parse reads argv[2], the write targets argv[1]. (The gate round had them swapped:
+  # JSON.parse of the PATH died "Unexpected token /" and no fixture config was ever written.)
+  (cd "$work/project" && node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));Object.assign(c,JSON.parse(process.argv[2]));fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$1" "$2")
 }
 docs_cli() { # docs_cli CFG KEY... — the CLI in the project with the fixture config
   (cd "$work/project" && MULTIPI_CONFIG="$1" node "$plugin/extension/src/vars-cli.ts" "${@:2}" 2>"$work/docs-cli-err")
