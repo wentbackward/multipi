@@ -1674,9 +1674,11 @@ out=$(bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
 expect "the doctor is unchanged without docs.prd" "0" "$rc"
 echo "$out" | grep -qF "docs.prd" &&
   fail "the doctor mentioned the docs keys without docs.prd" || pass "the doctor is silent about the docs keys without docs.prd"
-# The fixtures this section created (and only them).
-rm -f "$work/project/DOCS_SANDBOX"
-rm -rf "$work/project/docs" "$work/project/models"
+# The fixtures this section created (and only them): docs/ itself PRE-EXISTS — the
+# gate-train fixture (#134) tracks docs/DECISIONS.md there — so removing the directory
+# leaked a deleted tracked file into the reclaim/focused-render preconditions (gate round).
+rm -f "$work/project/DOCS_SANDBOX" "$work/project/docs/PROGRESS.md"
+rm -rf "$work/project/docs/alpha" "$work/project/models"
 
 # --- doctor.sh: provider tool-name grammar probe (ticket #107) --------------------
 # The static, OFFLINE operational half of the #99 pin: the registered control-plane
