@@ -15,6 +15,7 @@ const base = {
 	currentBlocks: 0,
 	issues: [] as IssueInfo[],
 	closed: [] as number[],
+	merged: [] as number[],
 	inFlight: [] as number[],
 	running: 0,
 	cap: 3,
@@ -70,11 +71,45 @@ test("startable but at capacity -> pass (children will report)", () => {
 test("ticket waiting on an open dependency is not startable", () => {
 	const d = evaluateStopGate({ ...base, issues: [{ number: 9, blocked: false, deps: [7] }], closed: [] });
 	assert.equal(d.action, "pass");
-	const d2 = evaluateStopGate({ ...base, issues: [{ number: 9, blocked: false, deps: [7] }], closed: [7] });
+	const d2 = evaluateStopGate({ ...base, issues: [{ number: 9, blocked: false, deps: [7] }], closed: [7], merged: [7] });
 	assert.equal(d2.action, "block");
 	// A dep that is merely in flight satisfies the loop-drive definition of startable.
 	const d3 = evaluateStopGate({ ...base, issues: [{ number: 9, blocked: false, deps: [7] }], inFlight: [7] });
 	assert.equal(d3.action, "block");
+	// (#186) Closed WITHOUT dl/merged is NOT done — it holds the dependent exactly like an open one.
+	const d4 = evaluateStopGate({ ...base, issues: [{ number: 9, blocked: false, deps: [7] }], closed: [7] });
+	assert.equal(d4.action, "pass", "a closed-not-merged dependency must not make its dependent startable");
+});
+
+test("merged-dependency rule (#186): a closed-not-merged dependency makes a ticket neither dispatchable nor gate-chain-ready; merged or in-flight does not", () => {
+	const dependent: IssueInfo = { number: 9, blocked: false, deps: [7] };
+	// Dispatch class: merged (closed + dl/merged) frees the ticket; closed-not-merged does not;
+	// in flight still does (the stacking allowance is unchanged).
+	assert.equal(evaluateStopGate({ ...base, issues: [dependent], closed: [7], merged: [7] }).action, "block");
+	assert.equal(evaluateStopGate({ ...base, issues: [dependent], closed: [7] }).action, "pass");
+	assert.equal(evaluateStopGate({ ...base, issues: [dependent], inFlight: [7] }).action, "block");
+	// Gate chain (#184 rule, merged-only): an approved ticket on a closed-not-merged dependency
+	// is in NO clause — the settle line names what it waits on.
+	const approved: IssueInfo = { number: 238, blocked: false, deps: [237], labels: ["dl/approved"], implementer: "done" };
+	const chainClosed = evaluateStopGate({ ...base, issues: [approved], closed: [237] });
+	assert.equal(chainClosed.action, "pass");
+	assert.match(chainClosed.audit!, /#238 \(needs #237\)/);
+	assert.deepEqual(classifyDrive([approved], [], []).waiting, [238]);
+	// Merged: the chain is ready — the gate clause claims it.
+	const chainMerged = evaluateStopGate({ ...base, issues: [approved], closed: [237], merged: [237] });
+	assert.equal(chainMerged.action, "block");
+	assert.match(chainMerged.message, /await the gate: #238/);
+	// In flight is a DISPATCH allowance only (#184): the gate chain still waits.
+	const chainInflight = evaluateStopGate({ ...base, issues: [approved], inFlight: [237] });
+	assert.equal(chainInflight.action, "pass");
+	assert.match(chainInflight.audit!, /#238 \(needs #237\)/);
+});
+
+test("classifyDrive (#186): a dependency counts as done only when merged or in flight", () => {
+	const dep9: IssueInfo = { number: 9, blocked: false, deps: [7] };
+	assert.deepEqual(classifyDrive([dep9], [], []).dispatchable, [], "#7 neither merged nor in flight: #9 waits");
+	assert.deepEqual(classifyDrive([dep9], [7], []).dispatchable, [9], "#7 merged (closed + dl/merged): #9 starts");
+	assert.deepEqual(classifyDrive([dep9], [], [7]).dispatchable, [9], "#7 in flight: the stacking allowance stands");
 });
 
 test("red fast check outranks the loop drive (priority ordering)", () => {
@@ -89,7 +124,7 @@ test("red fast check outranks the loop drive (priority ordering)", () => {
 	assert.equal(d.bumpCounter, true);
 });
 
-test("countStartable counts unblocked issues whose deps are all closed", () => {
+test("countStartable counts unblocked issues whose deps are all merged", () => {
 	const issues: IssueInfo[] = [
 		{ number: 1, blocked: false, deps: [] },
 		{ number: 2, blocked: true, deps: [] },
@@ -97,7 +132,7 @@ test("countStartable counts unblocked issues whose deps are all closed", () => {
 		{ number: 4, blocked: false, deps: [1] },
 	];
 	assert.equal(countStartable(issues, []), 1); // only #1
-	assert.equal(countStartable(issues, [2]), 2); // #3 unblocks
+	assert.equal(countStartable(issues, [2]), 2); // #3 unblocks (dep #2 merged)
 	assert.equal(countStartable(issues, [1, 2]), 3); // #4 unblocks too
 	assert.equal(countStartable(issues, [], [2]), 2); // in-flight counts as satisfied
 	assert.equal(countStartable(issues, [1], [2]), 3);
@@ -337,8 +372,12 @@ test("gate clause obeys dependencies (#184): an approved ticket on an open, unap
 	const a237: IssueInfo = { ...blocked237, blocked: false, labels: ["dl/approved"], implementer: "done" };
 	const both = mustBlock(evaluateStopGate({ ...base, issues: [a237, a238] }));
 	assert.match(both.message, /#237, #238/);
-	// The dependency is closed.
-	assert.match(mustBlock(evaluateStopGate({ ...base, issues: [a238], closed: [237] })).message, /await the gate: #238/);
+	// The dependency is merged (closed + dl/merged).
+	assert.match(mustBlock(evaluateStopGate({ ...base, issues: [a238], closed: [237], merged: [237] })).message, /await the gate: #238/);
+	// (#186) Closed WITHOUT dl/merged does NOT make it ready — the ticket waits.
+	const closedOnly = evaluateStopGate({ ...base, issues: [a238], closed: [237] });
+	assert.equal(closedOnly.action, "pass");
+	assert.match(closedOnly.audit!, /#238 \(needs #237\)/);
 });
 
 // ---------------------------------------------------------------------------
@@ -366,10 +405,10 @@ test("countStartable: store on — only tickets covered by a valid t<n>- scenari
 	assert.equal(countStartable(issues, [], [], { on: true, covered: [7, 9] }), 1); // only #7
 	assert.equal(countStartable(issues, [], [], { on: true, covered: [7, 8, 9] }), 2); // #7 and #8
 	assert.equal(countStartable(issues, [], [], { on: true, covered: [] }), 0); // nothing covered
-	// dependency logic still applies ON TOP of coverage
+	// dependency logic still applies ON TOP of coverage (done = merged)
 	const depIssues: IssueInfo[] = [{ number: 9, blocked: false, deps: [7] }, { number: 7, blocked: false, deps: [] }];
 	assert.equal(countStartable(depIssues, [], [], { on: true, covered: [7, 9] }), 1); // #9 waits on #7
-	assert.equal(countStartable(depIssues, [7], [], { on: true, covered: [7, 9] }), 2); // #7 closed frees #9
+	assert.equal(countStartable(depIssues, [7], [], { on: true, covered: [7, 9] }), 2); // #7 merged frees #9
 });
 
 test("store on + covered ticket + free slot -> loop-drive block (unbounded)", () => {

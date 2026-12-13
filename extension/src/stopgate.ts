@@ -33,6 +33,10 @@ export interface StopGateInputs {
 	issues: IssueInfo[];
 	/** Numbers of closed issues (dependency satisfaction). */
 	closed: number[];
+	/** Subset of `closed` carrying `dl/merged` — the merged-dependency rule (ticket #186):
+	 * a dependency counts as done only when MERGED. Optional until the wiring lands; an
+	 * absent value reads as no merged dependency (the fail-closed direction). */
+	merged?: number[];
 	/** Numbers of issues with a child running (also satisfy dependencies, for loop drive). */
 	inFlight: number[];
 	/** Children currently running. */
