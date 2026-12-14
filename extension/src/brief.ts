@@ -1,5 +1,32 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { HeavyConfig } from "./config.ts";
+import type { HeavyConfig, ProseConfig } from "./config.ts";
+
+// ---- the plain-language style block (spec 2026-12-13 §5, ticket #207) ------
+
+/**
+ * Resolve the style block every brief carries: the text of `<root>/templates/style.md`
+ * plus a report-budget line when `prose.report_words` names the role. Undefined — and
+ * the dispatch proceeds without a block — when `prose` is false (the only off-switch)
+ * or the template is missing, unreadable or empty: the block is guidance, never a
+ * dispatch precondition. An empty template is no block: there is nothing to state.
+ */
+export function resolveStyleBlock(root: string, prose: ProseConfig | false, role: string): string | undefined {
+	if (prose === false) return undefined;
+	let text: string;
+	try {
+		text = readFileSync(path.join(root, "templates", "style.md"), "utf8");
+	} catch {
+		return undefined;
+	}
+	const body = text.replace(/\r\n/g, "\n").replace(/\s+$/, "");
+	if (body.trim() === "") return undefined;
+	const words = prose.reportWords[role];
+	const budget = typeof words === "number"
+		? `\n\nYour report has a budget of ${words} words. Code blocks do not count.`
+		: "";
+	return body + budget;
+}
 
 /** Lowercase [a-z0-9] runs, up to 3, joined with '-', capped at 24 chars. Deterministic. */
 export function branchSlug(title: string): string {
@@ -46,6 +73,8 @@ export interface ImplementerBriefInput {
 	outstandingReview?: OutstandingReview;
 	/** Repo path of the design direction file, when it exists on the base (spec 2026-12-09 §4.4). */
 	designDirection?: string;
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	style?: string;
 }
 
 /** The review-mission state of a stored review report (#172): an outstanding non-APPROVE
@@ -114,6 +143,7 @@ round, and verify-only reports are disallowed as fix-round outcomes. Cite each f
 address (finding + its commit) in a "## Findings addressed" section of your final report.
 `
 		: "";
+	const styleBlock = i.style ? `${i.style}\n\n` : "";
 	return `Implement ticket #${i.ticket}: ${i.title}
 ${review}${reviewMission}
 ## Grounds you were given (from the orchestrator — authoritative)
@@ -158,7 +188,7 @@ ${resume}
 8. Push the branch: \`git push -u ${i.remote} ${i.branch}\`.
 9. Write the notes file at: ${i.notes} (format above).
 
-## Final report (short, then the status line)
+${styleBlock}## Final report (short, then the status line)
 Branch and head commit; tests added (which criterion each covers); commands run with results; decisions
 recorded; anything left open. End the report with EXACTLY one of:
 STATUS: DONE
@@ -176,6 +206,8 @@ export interface ReviewerBriefInput {
 	fastCheck: string;
 	/** Set when the diff touches money, orders, auth, secrets, deletion, migrations — enables the deeper checklist. */
 	safetyNote?: string;
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	style?: string;
 }
 
 export function assembleReviewerBrief(i: ReviewerBriefInput): string {
@@ -193,6 +225,7 @@ export function assembleReviewerBrief(i: ReviewerBriefInput): string {
 Any gap here is a MUST FIX.
 `
 		: "";
+	const styleBlock = i.style ? `${i.style}\n\n` : "";
 	return `Strictly review branch ${i.branch} (ticket #${i.ticket}) checked out at ${i.worktree}, against ${i.remote}/${i.baseBranch}.
 Your review is INDEPENDENT of the implementer's self-review: assume nothing it says; check the diff.
 
@@ -214,7 +247,7 @@ Your review is INDEPENDENT of the implementer's self-review: assume nothing it s
 5. Run the targeted tests of the changed modules and the fast check ("${i.fastCheck}"); report results.
    Do NOT run the full suite or e2e — the batch gate does that once for the whole train.
 ${safety}
-## Output
+${styleBlock}## Output
 Exactly two lists:
 - MUST FIX (blocks merge): file:line, problem, evidence (reproducing test output when you have one), fix.
 - SHOULD FIX (does not block): file:line, suggestion.
@@ -227,15 +260,18 @@ VERDICT: CHANGES REQUIRED
 export interface VerifierBriefInput {
 	task: string;
 	worktree: string;
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	style?: string;
 }
 
 export function assembleVerifierBrief(i: VerifierBriefInput): string {
+	const styleBlock = i.style ? `${i.style}\n\n` : "";
 	return `You are a read-only auditor. Work at ${i.worktree}.
 
 ## Assignment
 ${i.task}
 
-## Rules
+${styleBlock}## Rules
 - READ-ONLY: never modify tracked or untracked files, never push, never change any system state.
 - Spot-check real outputs against the ticket's expectation: data integrity, invariants, log plausibility,
   counts and ranges.
@@ -257,9 +293,12 @@ export interface ScenarioWriterBriefInput {
 	storeDir: string;
 	/** Repo root the child runs at; cited spec paths resolve against it. */
 	repoRoot: string;
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	style?: string;
 }
 
 export function assembleScenarioWriterBrief(i: ScenarioWriterBriefInput): string {
+	const styleBlock = i.style ? `${i.style}\n\n` : "";
 	return `Work at ${i.repoRoot}. You are writing the HOLDOUT SCENARIOS for ticket #${i.ticket} — the
 end-to-end user scenarios it will later be judged against, before any implementation exists.
 
@@ -287,7 +326,7 @@ ${i.body}
   sections (User and goal / Preconditions and fixtures / Steps / Satisfied when in the USER's
   terms — observable behaviour, not internals). Created scenarios are new; modified ones changed.
 
-## Report
+${styleBlock}## Report
 End your report with the scenario list — TITLES ONLY, one line per scenario; this list lands on
 the issue and is what the human reviews in dark mode (the bodies stay in the store, never in the
 report or the issue):
@@ -361,6 +400,8 @@ export interface AnalystBriefInput {
 	designDirection?: string;
 	/** A later round of the plan loop: what the previous plan owes (spec §4.3). */
 	round?: PlanRoundMission;
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	style?: string;
 }
 
 /** The mission of a re-dispatched analyst: fix the previous plan, keep what was accepted. */
@@ -375,6 +416,7 @@ export interface PlanRoundMission {
 }
 
 export function assembleAnalystBrief(i: AnalystBriefInput): string {
+	const styleBlock = i.style ? `${i.style}\n\n` : "";
 	const assignment = i.spec
 		? `Turn the spec at \`${i.spec}\` (relative to ${i.repoRoot}) into a complete implementation ticket plan.`
 		: `Turn the following operator feedback into 1–3 implementation tickets (1 for a bug report, up to 3 if the feedback implies distinct work):\n\n"""\n${i.focus}\n"""`;
@@ -449,7 +491,7 @@ Visual line, a duplicate title, a title that holds \`,\` or \`;\` (they separate
 nor an open ticket \`#<n>\`, a missing section${i.spec ? ", a spec heading the coverage omits, a ticket no coverage line names" : ""} — each
 sends the plan back to you. Then a reviewer scores every ticket alone, then the whole plan.
 ${i.stamp ? `\nEVERY ticket ends with this exact line, unchanged (the loop reads it; the lint fails a ticket without it):\n${i.stamp}\n` : ""}
-Rules:
+${styleBlock}Rules:
 - Falsifiable acceptance criteria only — "improve"/"clean up"/"robust" are not criteria.
 - Vertical slices, not horizontal layers.
 - Minimal-complete set for the Definition of Done: typical 4–12 tickets for a spec, 1–3 for
@@ -507,6 +549,8 @@ export interface RoleBriefInput {
 	textMode?: boolean;
 	/** Repo path of the design direction file, when it exists on the base (spec §4.4). */
 	designDirection?: string;
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	style?: string;
 }
 
 /** The design-direction rule every brief states once the file exists on the base (spec §4.4). */
@@ -549,6 +593,7 @@ export function assembleRoleBrief(i: RoleBriefInput): string {
 			"",
 		);
 	}
+	if (i.style) out.push(i.style, "");
 	out.push("## Report", contractText(i.contract, rubric), "");
 	return out.join("\n");
 }

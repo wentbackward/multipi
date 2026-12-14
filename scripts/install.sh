@@ -4,6 +4,7 @@
 #   .pi/extensions/multipi-devloop/   (extension + agents copy for the bundled fallback)
 #   .pi/agents/               (role prompts; project layer, overrides the bundled copy)
 #   .pi/skills/devloop*/      (orchestrator skills)
+#   templates/style.md        (the plain-language style block every brief carries, #207)
 # Idempotent: re-running syncs from this repo. Usage: install.sh [target-repo]   (default: current dir)
 set -euo pipefail
 
@@ -97,6 +98,14 @@ done
 # 5. templates for the setup skill to reference
 mkdir -p "$target/.pi/templates"
 cp -f "$plugin_root/templates/devloop.json" "$target/.pi/templates/devloop.json"
+# The plain-language style block (ticket #207): the brief builder resolves
+# <repo>/templates/style.md at every dispatch. It ships into the target's OWN templates/
+# dir; the same-file guard keeps a dogfood self-install (source == target) from failing
+# the self-copy under set -e.
+if [ "$(realpath "$plugin_root/templates/style.md")" != "$(realpath "$target/templates/style.md" 2>/dev/null || true)" ]; then
+	mkdir -p "$target/templates"
+	cp -f "$plugin_root/templates/style.md" "$target/templates/style.md"
+fi
 
 echo "install: multipi dev loop installed into $target"
 echo "install: next: write $target/.devloop.json (see .pi/templates/devloop.json), then run scripts/doctor.sh"
