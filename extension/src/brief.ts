@@ -28,7 +28,6 @@ export function resolveStyleBlock(root: string, prose: ProseConfig | false, role
 	return body + budget;
 }
 
-
 /** Lowercase [a-z0-9] runs, up to 3, joined with '-', capped at 24 chars. Deterministic. */
 export function branchSlug(title: string): string {
 	const words = title.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 3);
