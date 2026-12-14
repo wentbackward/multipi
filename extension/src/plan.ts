@@ -120,12 +120,12 @@ export interface LintOptions {
 	/** Variables that `plan.design_direction` names and that have no value: a config error. */
 	unresolved?: string[];
 	/** The numbers of the tracker's OPEN issues (ticket #190), read once by the call site:
-	 * a `Depends on` entry `#<n>` passes when `n` is in this set, and fails naming the number
-	 * when it is not. `null` — the tracker was unreadable at lint time — accepts `#<n>`
-	 * entries structurally: runtime enforcement of dependency states lives in dispatch,
-	 * never in the lint. Omitted (or the empty set): no open ticket is known, so a `#<n>`
-	 * entry fails as unknown — a caller that never consults the tracker cannot smuggle an
-	 * unverified dependency past the lint. */
+	 * a `Depends on` entry `#<n>` that names no earlier ticket title passes when `n` is in this
+	 * set, and fails naming the number when it is not. `null` — the tracker was unreadable at
+	 * lint time — accepts `#<n>` entries structurally: runtime enforcement of dependency states
+	 * lives in dispatch, never in the lint. Omitted (or the empty set): no open ticket is known,
+	 * so a `#<n>` entry fails as unknown — a caller that never consults the tracker cannot
+	 * smuggle an unverified dependency past the lint. */
 	openIssues?: Set<number> | null;
 }
 
@@ -167,8 +167,9 @@ export const isFoundation = (title: string): boolean => /^design foundation\b/i.
 /**
  * Lint a plan (spec §4.2). Returns the errors, each naming the ticket or the heading; [] =
  * green. Classes: (1) a ticket with no criterion / Size / Visual; (2) a duplicate title;
- * (3) a dependency that names no EARLIER ticket of the plan — and, for a `#<n>` entry, no
- * open ticket either (`openIssues`; `null` accepts it structurally); (4) no Out of scope /
+ * (3) a dependency that names neither an EARLIER ticket of the plan (a title match counts
+ * even for a `#<n>`-shaped entry) nor — for a `#<n>` entry that names no earlier title — an
+ * open ticket (`openIssues`; `null` accepts it structurally); (4) no Out of scope /
  * Coverage section;
  * (5) a spec heading the coverage omits, or a coverage line naming no ticket of the plan;
  * (6) a ticket no coverage line names; (7) the design rules. Classes 5, 6 and the Coverage
@@ -187,11 +188,12 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 		if (t.visual === null) errors.push(`${where}: no \`Visual: yes|no\` line`);
 		if (seen.includes(norm(t.title))) errors.push(`${where}: duplicate ticket title`);
 		for (const d of t.dependsOn) {
-			const open = /^#(\d+)$/.exec(d.trim());
+			if (seen.includes(norm(d))) continue;
+			const open = /^#(\d+)$/.exec(d);
 			if (open) {
 				const n = Number(open[1]);
 				if (o.openIssues !== null && !o.openIssues?.has(n)) errors.push(`${where}: \`Depends on\` names #${n}, which is neither an earlier ticket of this plan nor an open ticket on the tracker`);
-			} else if (!seen.includes(norm(d))) {
+			} else {
 				errors.push(`${where}: \`Depends on\` names "${d}", which is no earlier ticket of this plan`);
 			}
 		}
