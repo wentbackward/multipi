@@ -9,8 +9,11 @@
 # of .devloop.json "checks" once on the top of the stack; heavy checks run through heavy.sh, so the
 # machine-wide slot limit and memory cap apply. Whenever docs.prd is set a BUILT-IN check named `ledger`
 # runs on the stacked train too (ticket #189, spec 2026-12-12-spec-ledger §5): the ledger parses and is
-# present fail-closed, every train-ticket row is ticked, no base-ticked row is unticked on the train, and
-# no row is ticked whose ticket is neither in the train nor merged on the tracker; its output lands in
+# present fail-closed, every train-ticket row is ticked, no base-ticked row is unticked on the train,
+# no row is ticked whose ticket is neither in the train nor merged on the tracker, and the train-shape
+# leg (ticket #215) catches the shapes git's line merge absorbs without any conflict — a row a branch
+# deleted that the train carries again (resurrection), and one row duplicated on the train — measured
+# over each branch's OWN stacked range; its output lands in
 # $logs/train-ledger.log (the same per-check log pattern) and on the gate output, a red step joins the
 # failing list, and docs.prd unset skips it with one line in BOTH places. Whenever the config's `prose`
 # block is not `false` a BUILT-IN check named `prose` runs on the stacked train too (ticket #206, spec
@@ -85,6 +88,7 @@ LEDGER_MODE=dormant
 LEDGER_REL=""
 LEDGER_ERR=""
 LEDGER_UNION=""
+LEDGER_SHAPE=""
 if [ -n "$(cfg docs.prd "")" ]; then
   if ! ledger_src=$(dl_ext_src 2>/dev/null); then
     LEDGER_MODE=error
@@ -115,6 +119,9 @@ if [ -n "$(cfg docs.prd "")" ]; then
             LEDGER_MODE=active
             LEDGER_REL=${lled#"$DL_ROOT"/}
             [ -f "$ledger_src/ledger-union.ts" ] && LEDGER_UNION="$ledger_src/ledger-union.ts"
+            # The train-shape leg (ticket #215): the same stale-source fail-closed posture
+            # as the prose selector — a missing module reddens the check, never skips it.
+            [ -f "$ledger_src/ledger-train.ts" ] && LEDGER_SHAPE="$ledger_src/ledger-train.ts"
             ;;
           *)
             LEDGER_MODE=error
@@ -480,6 +487,11 @@ check_field() {
 #   (d) no row ticked whose ticket is neither in the train nor merged (closed +
 #       dl/merged on the tracker — queried lazily, fail-closed: an unanswered tracker
 #       reddens naming the cause). Every failure names the row and the branch.
+#   (e) the train-shape leg (ticket #215): git's line merge can absorb a ledger edit
+#       away without any conflict — a row a branch deleted that the train carries again
+#       (resurrection), or one row in two copies on the train (duplication). Measured
+#       over each branch's OWN stacked range (never the cumulative base..train-top), by
+#       ledger-train.ts; an unparsable range snapshot fails closed.
 
 # in_list VALUE ITEMS... — membership (set -u safe with the +@ guard at the call site).
 in_list() {
@@ -694,6 +706,57 @@ for r in rows:
         fi
         i=$((i + 1))
       done
+    fi
+  fi
+  # (e) the train-shape leg (ticket #215): the per-branch stacked ranges answer what the
+  # ROW-LEVEL legs cannot see — git's line merge can ABSORB a ledger edit away without any
+  # conflict (the hunks never touch, the union never runs): one branch deletes a row, another
+  # branch's move hunk re-adds it elsewhere and the train carries the deleted row; or opposing
+  # moves leave TWO copies of one row. The chain is the stack itself: S_0 = the base ledger
+  # (an empty snapshot when absent — nothing to delete from), S_i = the rebased head of the
+  # i-th stacked branch, S_n = the train's own file; branch i's OWN range is S_{i-1}..S_i —
+  # never the cumulative base..train-top, which hides a per-branch deletion whenever the
+  # train ends up carrying the row again. The verdicts live in extension/src/ledger-train.ts
+  # (one finding line per verdict on stdout; rc 0 clean · 1 findings · anything else cannot
+  # run — which fails CLOSED, the ledger's posture).
+  local -a shape_files=() shape_temps=()
+  local shape_out shape_rc shape_i shape_tmp shape_ok
+  if [ -z "$LEDGER_SHAPE" ]; then
+    echo "ledger: the train-shape leg (ledger-train.ts) was not found — the installed extension source is stale (fail-closed)"
+    bad=1
+  else
+    shape_ok=yes
+    for ((shape_i = 0; shape_i < ${#stacked[@]}; shape_i++)); do
+      shape_tmp=$(mktemp) || { shape_ok=no; break; }
+      shape_temps+=("$shape_tmp")
+      if [ "$shape_i" -eq 0 ]; then
+        if [ "$has_base" = yes ]; then
+          git show "$DL_REMOTE/$DL_BASE:$LEDGER_REL" >"$shape_tmp" 2>/dev/null || shape_ok=no
+        fi
+      else
+        # A missing file at a stacked head is the deletion shape: the EMPTY snapshot reads
+        # as "this branch removed every row" — exactly what a mid-train `git rm` did.
+        git show "train-${stacked[$((shape_i - 1))]}:$LEDGER_REL" >"$shape_tmp" 2>/dev/null || :
+      fi
+      [ "$shape_ok" = yes ] || break
+      shape_files+=("$shape_tmp")
+    done
+    shape_files+=("$PWD/$LEDGER_REL")
+    if [ "$shape_ok" != yes ]; then
+      for shape_tmp in ${shape_temps[@]+"${shape_temps[@]}"}; do rm -f "$shape_tmp"; done
+      echo "ledger: cannot build the train-shape chain (a temporary file or the base ledger read failed)"
+      return 1
+    fi
+    shape_out=$(node "$LEDGER_SHAPE" "${shape_files[@]}" -- "${stacked[@]}" 2>&1)
+    shape_rc=$?
+    for shape_tmp in ${shape_temps[@]+"${shape_temps[@]}"}; do rm -f "$shape_tmp"; done
+    if [ "$shape_rc" -eq 1 ]; then
+      printf '%s\n' "$shape_out"
+      bad=1
+    elif [ "$shape_rc" -ne 0 ]; then
+      echo "ledger: the train-shape leg could not run (rc $shape_rc) — fail-closed"
+      [ -n "$shape_out" ] && echo "$shape_out"
+      bad=1
     fi
   fi
   [ "$has_base" = yes ] && rm -f "$base_file"
