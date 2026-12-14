@@ -178,6 +178,16 @@ test("findings carry the line of the offending unit", () => {
 	assert.equal(f[0].line, 3);
 });
 
+test("a long sentence after a line break carries ITS line, not the previous one", () => {
+	// Regression: a sentence starting on line 2 begins (in the unit text) on the newline
+	// that ends line 1 — the finding must attribute it to line 2, never line 1.
+	const f = lintProse(`First line is clean prose here.\n${words(30)}.`, {});
+	assert.equal(f.length, 1);
+	assert.equal(f[0].rule, "long-sentence");
+	assert.equal(f[0].line, 2);
+	assert.equal(f[0].endLine, 2);
+});
+
 // --- the Non-goals pin: no dictionary, no model ---------------------------------------
 
 test("a fixture of dense technical nouns yields no finding (no dictionary check)", () => {

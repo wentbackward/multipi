@@ -82,8 +82,10 @@ interface Line { n: number; text: string }
 /** A paragraph unit: consecutive lines that form one paragraph (a list item, a table
  * cell or a run of prose lines). */
 interface Unit { lines: Line[] }
-/** One sentence of a unit, as an offset range of the unit's joined text. */
-interface Sentence { text: string; startIdx: number; endIdx: number }
+/** One sentence of a unit, as an offset range of the unit's joined text. `lineIdx`
+ * is the first NON-WHITESPACE offset (a sentence after a line break starts on the
+ * separator newline, which belongs to the previous line's mapping). */
+interface Sentence { text: string; startIdx: number; endIdx: number; lineIdx: number }
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -185,6 +187,13 @@ function endsSentence(text: string, i: number): boolean {
 	return j >= text.length || /\s/.test(after);
 }
 
+const firstNonWs = (text: string, from: number): number => {
+	for (let i = from; i < text.length; i++) {
+		if (!/\s/.test(text[i])) return i;
+	}
+	return from;
+};
+
 /** The sentences of a unit's joined text: tiled terminator-delimited ranges plus the
  * unterminated tail. A sentence ends only inside the unit — blank lines and list items
  * already broke the units. */
@@ -196,11 +205,11 @@ function splitSentences(text: string): Sentence[] {
 		let j = i;
 		while (j < text.length && TERMINATORS.includes(text[j])) j++;
 		while (j < text.length && CLOSERS.test(text[j])) j++;
-		out.push({ text: text.slice(start, j), startIdx: start, endIdx: j });
+		out.push({ text: text.slice(start, j), startIdx: start, endIdx: j, lineIdx: firstNonWs(text, start) });
 		start = j;
 		i = j - 1; // the consumed run is scanned, not re-tested char by char
 	}
-	if (start < text.length) out.push({ text: text.slice(start), startIdx: start, endIdx: text.length });
+	if (start < text.length) out.push({ text: text.slice(start), startIdx: start, endIdx: text.length, lineIdx: firstNonWs(text, start) });
 	return out;
 }
 
@@ -242,7 +251,7 @@ export function lintProse(text: string, rules: Partial<ProseRules> = {}): ProseF
 		const sentences = splitSentences(joined);
 		for (const s of sentences) {
 			if (countWords(s.text) > maxSentenceWords) {
-				findings.push({ line: lineOf(s.startIdx), endLine: lineOf(s.endIdx - 1), rule: "long-sentence", quote: toQuote(s.text) });
+				findings.push({ line: lineOf(s.lineIdx), endLine: lineOf(s.endIdx - 1), rule: "long-sentence", quote: toQuote(s.text) });
 			}
 			const hits: { index: number; length: number }[] = [];
 			for (const p of patterns) {
