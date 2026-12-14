@@ -396,7 +396,10 @@ and no row is ticked whose ticket is neither
 in the train nor MERGED (closed + `dl/merged` on the tracker — the same query shape as the
 merged signal, `gh issue list --state closed --limit 200 --json number,labels`, queried
 lazily only when a stray tick exists and FAIL-CLOSED: an unanswered tracker reddens naming
-its own error line); every failure names the row and the branch that last touched the ledger
+its own error line — and likewise when the tracker ANSWERED but no runnable JSON parser
+exists (jq off, python3 absent): the cause names the missing parser, never the parse (the
+list may parse fine; there is nothing to parse it — review-189 round 3); every failure
+names the row and the branch that last touched the ledger
 in the train, `ledger` joins the failing checks, the train goes RED. The step's output lands
 in `$logs/train-ledger.log` (the same per-check log pattern, located through the `logdir=`
 field of `gate-last.txt`) and on the gate output; `docs.prd` unset skips it with one line in
@@ -406,8 +409,11 @@ The rebase rule `ledger-row-union` (next to `decisions-chronological-union` and
 `smoke-additive-both`) covers the resolved ledger path when both sides change it: the result
 carries every row of both sides, a row one side ticked is ticked, a row one side numbered
 keeps its number; anything else — row text changed on both sides, two different numbers, a
-modify/delete inside the region — is a semantic conflict: the train refuses with exit 3
-naming the branch, and each auto-resolution logs `auto-resolved: ledger-row-union on <file>`
+modify/delete inside the region, a row one side deleted whose copy the other side's file
+carries resurfacing as an insertion (the deletion-vs-move shape: removal is read from the
+FILES — a row in both files was removed by nobody, so a coordinated move resolves and a
+one-sided move against a deletion refuses) — is a semantic conflict: the train refuses with
+exit 3 naming the branch, and each auto-resolution logs `auto-resolved: ledger-row-union on <file>`
 with the resolved file kept beside the gate logs. The union itself lives in
 `extension/src/ledger-union.ts` (pure node, unit-tested; CLI `ledger-union.ts BASE OURS
 THEIRS` — the composed file on stdout rc 0, the conflict reason on stderr rc 1). The plan
