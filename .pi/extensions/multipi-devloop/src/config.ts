@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { expand, expandAll, parseVarsBlock, resolveVars, type VarDef, type VarValues } from "./vars.ts";
-import { DEFAULT_BANNED, DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS } from "./prose.ts";
+import { DEFAULT_BANNED, DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS, type ProseRules } from "./prose.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -289,6 +289,18 @@ export function defaultProseConfig(): ProseConfig {
 		reportWords: { ...DEFAULT_PROSE_REPORT_WORDS },
 		decisionWords: DEFAULT_DECISION_WORDS,
 		decisionEntries: DEFAULT_DECISION_ENTRIES,
+	};
+}
+
+/** The lint rules of the prose block (ticket #209): the three rule knobs as the engine
+ * (`prose.ts` `lintProse`) takes them — the ONE mapping every lint consumer (prose-cli,
+ * the dispatch warning) shares. `false` (the off-switch) has no rules: nothing to lint. */
+export function proseRules(prose: ProseConfig | false): ProseRules | false {
+	if (prose === false) return false;
+	return {
+		maxSentenceWords: prose.maxSentenceWords,
+		maxParagraphSentences: prose.maxParagraphSentences,
+		banned: prose.banned,
 	};
 }
 
