@@ -12,7 +12,13 @@
 # present fail-closed, every train-ticket row is ticked, no base-ticked row is unticked on the train, and
 # no row is ticked whose ticket is neither in the train nor merged on the tracker; its output lands in
 # $logs/train-ledger.log (the same per-check log pattern) and on the gate output, a red step joins the
-# failing list, and docs.prd unset skips it with one line in BOTH places. The gate's own git work and every check run with
+# failing list, and docs.prd unset skips it with one line in BOTH places. Whenever the config's `prose`
+# block is not `false` a BUILT-IN check named `prose` runs on the stacked train too (ticket #206, spec
+# 2026-12-13-plain-language §4.2): scripts/prose-lint.sh --diff <base> on the files of `prose.paths` the
+# train changes (the selector is prose-gate.ts — off | on + files | err); a finding reddens the train
+# (`prose` in the failing list, the finding lines in $logs/train-prose.log), the check runs DIRECTLY
+# (never through heavy.sh), and `prose: false` removes it entirely — no line, no log file. The gate's own git
+# work and every check run with
 # the dogfood policy-shim dirs SCRUBBED from PATH (entries whose git or gh is an interpreted
 # script, 2-byte `#!` magic — ticket #70, authority separation); the seam
 # MULTIPI_GATE_SCRUB_POLICY_SHIMS controls it (default 1 = scrub; 0 restores the armed PATH).
@@ -718,6 +724,106 @@ if [ "$ledger_rc" -ne 0 ]; then
   all_green=""
   failures="${failures:+$failures,}ledger"
 fi
+
+# --- the built-in prose step (ticket #206) ---------------------------------------------
+# A BUILT-IN check named `prose` running on the stacked train whenever the config's
+# `prose` block is not `false` (plain-language spec §4.2). The SELECTION is prose-gate.ts
+# (the same single-source modules the ledger surface and the scenario probe read — the
+# config at the cwd's MAIN root, the changed set against the base, the ONE glob dialect):
+# `off` removes the check entirely (no line, no log file — `prose: false` is the only
+# off-switch); `on` carries the prose.paths files the train changes; `err` is the
+# undeterminable case and reddens naming the cause — the ledger's fail-closed posture.
+# The LINT is prose-lint.sh --diff <base> over those files — the loop's own copy, run
+# DIRECTLY (never through heavy.sh: the check is not heavy), one finding line per output
+# in $logs/train-prose.log, `prose` joining the failing list exactly like a configured
+# check. A train that changes no prose.paths file leaves the check green.
+prose_mode=off
+prose_err=""
+prose_files=()
+if ! command -v node >/dev/null 2>&1; then
+  prose_mode=error
+  prose_err="node is not installed — the prose check cannot resolve the config"
+elif ! prose_src=$(dl_ext_src 2>/dev/null) || [ ! -f "$prose_src/prose-gate.ts" ]; then
+  prose_mode=error
+  prose_err="the prose gate selector (prose-gate.ts) was not found — the extension source is missing or stale"
+else
+  # The selector's stderr is CAPTURED, not dropped: a stale/corrupt installed selector
+  # crashes node, and the `*` fallback below names that crash (ticket #206 review round 2).
+  # The mktemp-else-/dev/null fallback is the errf idiom of the ledger step above.
+  prose_sel_stderr=$(mktemp) || prose_sel_stderr=/dev/null
+  prose_sel=$(node "$prose_src/prose-gate.ts" "$DL_REMOTE/$DL_BASE" 2>"$prose_sel_stderr")
+  prose_selrc=$?
+  prose_lines=()
+  while IFS= read -r pline; do prose_lines+=("$pline"); done <<<"$prose_sel"
+  case "${prose_lines[0]:-}" in
+    off)
+      prose_mode=off
+      ;;
+    on)
+      prose_mode=on
+      for ((pi = 1; pi < ${#prose_lines[@]}; pi++)); do
+        [ -n "${prose_lines[$pi]}" ] && prose_files+=("${prose_lines[$pi]}")
+      done
+      ;;
+    err)
+      prose_mode=error
+      prose_err=${prose_lines[1]:-the selector answered without a reason}
+      ;;
+    *)
+      prose_mode=error
+      # Flatten the captured stderr to one line and cap it at 400 chars — a node stack
+      # trace can be long, and the failing-list line must stay readable. Empty stderr
+      # (a silent non-answer) keeps the original generic wording verbatim.
+      prose_crash=$(tr '\n' ' ' <"$prose_sel_stderr")
+      prose_crash="${prose_crash%"${prose_crash##*[![:space:]]}"}"
+      if [ "${#prose_crash}" -gt 400 ]; then
+        prose_crash="${prose_crash:0:400} ..."
+      fi
+      if [ -n "$prose_crash" ]; then
+        prose_err="the prose selector crashed (rc $prose_selrc): $prose_crash"
+      else
+        prose_err="the prose selector did not answer (rc $prose_selrc; empty or malformed output)"
+      fi
+      ;;
+  esac
+  [ "$prose_sel_stderr" != /dev/null ] && rm -f "$prose_sel_stderr"
+fi
+
+# run_prose_step — the step body; its lines go to stdout (the caller tees them to the
+# log AND the gate output). rc 0 = pass, rc 1 = red.
+run_prose_step() {
+  if [ "$prose_mode" = error ]; then
+    echo "prose: $prose_err"
+    return 1
+  fi
+  local n=${#prose_files[@]} out rc=0
+  if [ "$n" -eq 0 ]; then
+    echo "prose ok (no prose.paths file changed in the train)"
+    return 0
+  fi
+  out=$("$scripts_dir/prose-lint.sh" --diff "$DL_REMOTE/$DL_BASE" ${prose_files[@]+"${prose_files[@]}"} 2>&1) || rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  case "$rc" in
+    0) echo "prose ok ($n file(s) checked, no findings)" ;;
+    1) echo "prose: $n file(s) checked — the findings above redden the train"; return 1 ;;
+    2) echo "prose: the lint could not run (usage or config)"; return 1 ;;
+    *) echo "prose: the lint died unexpectedly (rc $rc)"; return 1 ;;
+  esac
+  return 0
+}
+
+if [ "$prose_mode" != off ]; then
+  prose_out=$(run_prose_step 2>&1)
+  prose_rc=$?
+  printf '%s\n' "$prose_out" >"$logs/train-prose.log"
+  [ -n "$prose_out" ] && printf '%s\n' "$prose_out"
+  echo "prose rc=$prose_rc (log: $logs/train-prose.log)"
+  if [ "$prose_rc" -ne 0 ]; then
+    all_green=""
+    failures="${failures:+$failures,}prose"
+  fi
+fi
+
 count=$(cfg_len checks)
 for ((i = 0; i < count; i++)); do
   name=$(check_field "$i" name "check-$((i + 1))")

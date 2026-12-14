@@ -994,14 +994,21 @@ EOF
 # candidate ($scripts_dir/../extension/src) is absent, leaving one INCOMPLETE candidate
 # (config.ts only) in the project: a probe that accepts config.ts alone reads it as
 # runnable and dies inside the stage (exit 2); the symmetric probe degrades to
-# pre-stage behaviour and the train still gates green.
+# pre-stage behaviour and the train still gates green. The incomplete candidate ALSO
+# carries the modules the gate's BUILT-IN checks resolve (ticket #206: vars-cli.ts
+# anchors dl_ext_src; prose-gate.ts and its import closure feed the prose selector) —
+# in the wild the extension source is always present, so the built-in checks find
+# their engine even while the stage probe degrades. What the candidate must NOT carry
+# is the stage's scenarios.ts / scenario-run.ts: those are what keep it incomplete.
 git checkout -q -B feat/11-probe origin/main
 gate_store_cfg
 git add -A && git commit -q -m "feat: store on, probe pin (Refs #11)" && git push -q -u origin feat/11-probe
 rm -rf "$work/scriptscopy" && cp -r "$plugin/scripts" "$work/scriptscopy"
 probe_ext="$work/project/.pi/extensions/multipi-devloop/src"
 mkdir -p "$probe_ext"
-cp "$plugin/extension/src/config.ts" "$probe_ext/config.ts"
+for f in vars-cli.ts prose-gate.ts config.ts vars.ts prose.ts stages.ts state.ts; do
+  cp "$plugin/extension/src/$f" "$probe_ext/$f"
+done
 rm -f "$work/gjudge-ran" "$work/home/project/train-green.txt"
 out=$(bash "$work/scriptscopy/gate-train.sh" feat/11-probe 2>&1)
 rc=$?
@@ -1087,6 +1094,141 @@ git push -q origin --delete feat/11-probe >/dev/null 2>&1 || true
 git ls-remote --exit-code origin feat/11-probe >/dev/null 2>&1 &&
   fail "the probe pin's feat/11-probe fixture survives on origin" ||
   pass "the probe pin's feat/11-probe fixture is swept (origin)"
+
+# --- gate-train.sh x the built-in prose check (ticket #206) -----------------------
+# The gate runs `prose` as a BUILT-IN check whenever the config's `prose` block is not
+# false (plain-language spec §4.2): `scripts/prose-lint.sh --diff <base>` on the
+# prose.paths files the train changes — one finding line per output in
+# $logs/train-prose.log, `prose` joining the failing list exactly like a configured
+# check, run DIRECTLY (never through heavy.sh). `prose: false` is the only off-switch
+# and it removes the check ENTIRELY: no line, no log file. Four legs on a fake train:
+# red on a banned word added to a tracked markdown file, green on a clean change
+# outside prose.paths, absent when the config sets `prose: false`, and a crashing
+# selector that still reddens fail-closed while naming its captured stderr. The first two
+# legs run on the DEFAULT config (no `prose` key — spec §2's default is ON), the state the
+# gate finds in the wild; the off leg commits its own config on its branch (the fixture
+# checks the gated branch out in the main worktree — the config readers resolve the
+# main-root working tree, the scenario section's rule).
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP the built-in prose check section (node not found; the engine cannot run)"
+else
+  # The tracked markdown file the legs lint. Its base text holds ONE STALE bad sentence
+  # (over the word limit, a banned term inside) that NO branch below touches: against
+  # the base it is untouched text, so the gate must stay silent about it even though a
+  # branch edits the same file — the --diff new-text-only contract at the gate level.
+  cat >docs/GUIDE.md <<'EOF'
+# Guide
+
+The guide is clean. Old bad sentence with actually a banned term inside and enough filler words to push the count well past twenty five total words yes ok indeed.
+EOF
+  git add docs/GUIDE.md && git commit -q -m "docs: the prose gate fixture (Refs #206)" && git push -q origin main
+
+  # Leg 1 — RED: a banned word added to a tracked markdown file inside prose.paths.
+  git checkout -q -B feat/206-banned origin/main
+  printf 'The new train must utilize a banned term in its own prose.\n' >>docs/GUIDE.md
+  git commit -q -am "docs: a banned word rides in (Refs #206)" && git push -q -u origin feat/206-banned
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/206-banned 2>&1)
+  rc=$?
+  echo "$out"
+  expect "the prose check reddens a train that adds a banned word" "1" "$rc"
+  echo "$out" | grep -q "TRAIN RED" && pass "red train announced (prose finding)" || fail "no TRAIN RED line"
+  echo "$out" | grep -q "prose rc=1" && pass "the prose check reports its rc like a configured check" ||
+    fail "no prose rc line on the gate output: $out"
+  prose_log="$work/home/project/logs/train-prose.log"
+  [ -f "$prose_log" ] && pass "the prose check has its own log file" ||
+    fail "no train-prose.log (the check log is missing)"
+  # Exactly ONE finding line: the appended sentence. The stale bad sentence in the base
+  # text is untouched against the base and stays silent (--diff, the #204 contract).
+  expect "the check log carries exactly one finding (the stale base sentence stays silent)" "1" \
+    "$(grep -c ': banned-word: ' "$prose_log" 2>/dev/null)"
+  grep -qE '^docs/GUIDE.md:[0-9]+: banned-word: ' "$prose_log" &&
+    pass "the finding line names file, line and rule" ||
+    fail "no <file>:<line>: banned-word: finding in the log: $(cat "$prose_log" 2>/dev/null)"
+  echo "$out" | grep -qE '^docs/GUIDE.md:[0-9]+: banned-word: ' &&
+    pass "the finding line also reaches the gate output" ||
+    fail "the finding line is missing from the gate output"
+  grep -qF "detail=prose" "$work/home/project/gate-last.txt" &&
+    pass "the red record names prose in the failing list" ||
+    fail "gate-last lacks detail=prose: $(cat "$work/home/project/gate-last.txt")"
+
+  # Leg 2 — GREEN: a clean change outside prose.paths. The check is present (named,
+  # logged, rc 0) and the train stays green — a train that changes no prose.paths file
+  # leaves the check green.
+  git checkout -q -B feat/206-clean origin/main
+  echo "clean line" >>src.txt
+  git commit -q -am "feat: a clean change outside prose.paths (Refs #206)" && git push -q -u origin feat/206-clean
+  rm -f "$prose_log"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/206-clean 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a clean change outside prose.paths keeps the train green" "0" "$rc"
+  echo "$out" | grep -q "TRAIN GREEN" && pass "green train announced (prose check green)" || fail "no TRAIN GREEN line"
+  echo "$out" | grep -q "prose rc=0" && pass "the prose check is present and green on an untouched train" ||
+    fail "no prose rc=0 line on the gate output: $out"
+  [ -f "$prose_log" ] && grep -q "no prose.paths file changed" "$prose_log" &&
+    pass "the green log says no prose.paths file changed" ||
+    fail "the green prose log is missing or silent: $(cat "$prose_log" 2>/dev/null)"
+
+  # Leg 3 — ABSENT: `prose: false` on the config. No prose line in the gate output,
+  # no log file — the check does not exist at all.
+  git checkout -q -B feat/206-off origin/main
+  cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "fast_check": "test ! -e fast-fail",
+  "checks": [{"name": "unit", "command": "./check.sh", "summary": "passed|failed"}],
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "prose": false
+}
+EOF
+  git add .devloop.json && git commit -q -m "chore: the prose off-switch (Refs #206)" && git push -q -u origin feat/206-off
+  rm -f "$prose_log"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/206-off 2>&1)
+  rc=$?
+  echo "$out"
+  expect "the off-switch config still gates green" "0" "$rc"
+  printf '%s' "$out" | grep -q "prose" &&
+    fail "the off-switch config leaked a prose check onto the gate output" ||
+    pass "prose: false carries no prose check at all"
+  [ ! -f "$prose_log" ] && pass "the off-switch config leaves no prose log" ||
+    fail "the off-switch config wrote a prose log"
+
+  # Leg 4 — CRASH: the installed selector crashes (the stale/corrupt prose-gate.ts shape,
+  # review-206 round 2). Fail-closed holds — rc 1, prose in the failing list — AND the
+  # gate reason carries the crash's captured stderr, not the generic malformed wording.
+  # The crashing stub rides the candidate dir dl_ext_src reads FIRST (the probe section's
+  # mechanism): vars-cli.ts anchors it, prose-gate.ts is the stub that dies on stderr.
+  git checkout -q -B feat/206-crash origin/main
+  echo "a clean change for the crash leg" >>src.txt
+  git commit -q -am "chore: ride the crash leg (Refs #206)" && git push -q -u origin feat/206-crash
+  mkdir -p "$work/project/.pi/extensions/multipi-devloop/src"
+  cp "$plugin/extension/src/vars-cli.ts" "$work/project/.pi/extensions/multipi-devloop/src/"
+  cat >"$work/project/.pi/extensions/multipi-devloop/src/prose-gate.ts" <<'EOF'
+console.error("STUB-SELECTOR-CRASH corrupted installed selector");
+process.exit(2);
+EOF
+  rm -f "$prose_log"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/206-crash 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a crashing selector still reddens the train (fail-closed)" "1" "$rc"
+  echo "$out" | grep -q "prose rc=1" &&
+    pass "the crashed selector reports its rc like a configured check" ||
+    fail "no prose rc=1 line on the gate output: $out"
+  echo "$out" | grep -qF "STUB-SELECTOR-CRASH" &&
+    pass "the crash's stderr text reaches the gate reason" ||
+    fail "the crash reason is missing from the gate output: $out"
+  echo "$out" | grep -qF "empty or malformed output" &&
+    fail "the generic malformed wording replaced the captured crash reason" ||
+    pass "the captured crash reason replaced the generic malformed wording"
+  rm -rf "$work/project/.pi"
+
+  # Leave the fixture as the sections below expect it: the main checkout back on main
+  # (the config readers resolve the main-root working tree) and no gated train record
+  # (the merge-train cases below expect none).
+  git checkout -q main
+  rm -f "$work/home/project/train-green.txt"
+fi
 
 # --- fake-gh + open-pr.sh -----------------------------------------------------
 out=$(bash "$plugin/scripts/open-pr.sh" 2>&1)

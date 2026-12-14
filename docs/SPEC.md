@@ -1072,6 +1072,16 @@ The **batch gate** (`devloop_gate` / `gate-train.sh`) runs the checks from the M
 `heavy.sh`, the scenario stage last (store on). Whenever `docs.prd` is set a built-in `ledger`
 check runs on the train top too (ticket #189, §6): a red ledger is a red check like any other;
 `docs.prd` unset skips it with one line in the gate output and `$logs/train-ledger.log`.
+
+Whenever the `prose` block is not `false`, a built-in `prose` check runs on the train top too
+(ticket #206, plain-language spec §4.2). It runs `scripts/prose-lint.sh --diff <base>` on the
+`prose.paths` files the train changes. The file list comes from `prose-gate.ts` (`off` | `on`
++ files | `err`, rc 0/2) — the same single-source config rule the scenario probe reads. A
+finding reddens the train like any other check: `prose` joins the failing list and the finding
+lines land in `$logs/train-prose.log`. The check is not heavy and runs directly, never through
+`heavy.sh`; `prose: false` removes it entirely — no line, no log file. An undeterminable check
+goes red naming the cause — the ledger's fail-closed posture.
+
 Green writes the train record the merge-train verifies against. A branch that ADDs a check gets
 it at the gate only after it lands on main.
 

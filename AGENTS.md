@@ -23,9 +23,12 @@ operational lessons. Implementation history: `docs/superpowers/plans/`.
   All `MULTIPI_*` env overrides are documented seams; never introduce undocumented ones.
 - **TypeScript**: erasable-only syntax (no enums/namespaces/parameter properties), strict,
   `tsc --noEmit` (Node 24 type stripping runs the tests; there is no build step).
-- **Dependency rule**: `config.ts` / `state.ts` / `brief.ts` / `stopgate.ts` / `formatter.ts` /
-  `gate.ts` / `merge.ts` / `issues.ts` / `policy.ts` / `approvals.ts` / `liveness.ts` / `polish.ts` / `score.ts` / `modelselect.ts` / `stages.ts` / `stageprep.ts` / `plan.ts` / `vars.ts` / `sessionpaths.ts` / `vars-cli.ts` / `deps-cli.ts` / `prose.ts` / `prose-cli.ts` are pure-node
-  (testable without pi). Only `tools.ts` and `index.ts` import pi types.
+- **Dependency rule**: these modules are pure-node, testable without pi.
+  `config.ts` / `state.ts` / `brief.ts` / `stopgate.ts` / `formatter.ts` /
+  `gate.ts` / `merge.ts` / `issues.ts` / `policy.ts` / `approvals.ts` / `liveness.ts` /
+  `polish.ts` / `score.ts` / `modelselect.ts` / `stages.ts` / `stageprep.ts` / `plan.ts` /
+  `vars.ts` / `sessionpaths.ts` / `vars-cli.ts` / `deps-cli.ts` / `prose.ts` / `prose-cli.ts` /
+  `prose-gate.ts`. Only `tools.ts` and `index.ts` import pi types.
 - **Contracts**: script exit codes are pinned in the design spec §2 and in each script's header;
   parsers in the extension key off them. Change a contract only in both places, with a DECISIONS.md
   entry.
