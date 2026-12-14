@@ -235,7 +235,7 @@ test("the CLI prints one line per finding (rc 1), is silent when clean (rc 0), u
 		assert.ok(red.stdout.includes("feat/1-a"), `the stdout line names the branch: ${red.stdout}`);
 		// Usage: no separator, a name-count mismatch, and an unreadable file are all rc 2.
 		assert.equal(cli([baseF, b1F, b2F, "feat/1-a", "feat/1-b"]).status, 2, "no -- separator is usage");
-		assert.equal(cli([baseF, b1F, "--", "feat/1-a"]).status, 2, "the name count must match files - 1");
+		assert.equal(cli([baseF, b1F, b2F, "--", "feat/1-a"]).status, 2, "the name count must match files - 1");
 		assert.equal(cli([path.join(dir, "absent"), b1F, "--", "feat/1-a"]).status, 2, "an unreadable file is rc 2");
 		assert.equal(cli([]).status, 2, "no arguments is usage");
 	} finally {
