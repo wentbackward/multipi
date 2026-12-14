@@ -622,7 +622,7 @@ run_ledger_step() {
     stray_t+=("$text")
   done <<<"$parsed"
   if [ "${#stray_n[@]}" -gt 0 ]; then
-    local rows="" qcause="" merged_nums="" answered=no errf
+    local rows="" qcause="" merged_nums="" answered=no errf merged_rc
     if ! command -v gh >/dev/null 2>&1; then
       qcause="gh is not on PATH"
     else
@@ -636,7 +636,15 @@ run_ledger_step() {
           else
             qcause="the closed-issue list does not parse"
           fi
-        elif merged_nums=$(printf '%s\n' "$rows" | python3 -I -c '
+        else
+          # The truthful cause (review-189 round 3): the python3 probe below exits 0
+          # or 1 by construction — 126/127 is the SHELL answering "no runnable
+          # parser" (python3 absent, or present but not executable), which is NOT a
+          # parse failure: the list may parse just fine, there is simply nothing to
+          # parse it. Conflating the two lied about the cause while the fail-closed
+          # verdict was already correct.
+          merged_rc=0
+          merged_nums=$(printf '%s\n' "$rows" | python3 -I -c '
 import json, sys
 try:
     rows = json.load(sys.stdin)
@@ -649,10 +657,14 @@ for r in rows:
         n = r.get("number")
         if isinstance(n, int):
             print(n)
-' 2>/dev/null); then
-          answered=yes
-        else
-          qcause="the closed-issue list does not parse"
+' 2>/dev/null) || merged_rc=$?
+          if [ "$merged_rc" -eq 0 ]; then
+            answered=yes
+          elif [ "$merged_rc" -eq 126 ] || [ "$merged_rc" -eq 127 ]; then
+            qcause="no JSON parser (python3 is not runnable — the closed-issue list cannot be parsed)"
+          else
+            qcause="the closed-issue list does not parse"
+          fi
         fi
       else
         # The tracker itself failed: its own error line IS the named cause (the
