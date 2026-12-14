@@ -934,6 +934,26 @@ own rc 2. The named scripts remain fully standalone.
   therefore stages the branch `green` (awaiting merge) instead of lying `merged`
   (review-176 round 3). Best effort by design: `delete_branch=false` and stale unpruned
   refs both render the conservative `green`, never a false `merged`.
+- `doctor.sh` — the readiness diagnosis: it resolves and validates the config and reports
+  the factory/store health, the policy, the roles/stages/variables, the docs surface, the
+  extension runtime, the provider tool-name grammar, the orphaned branches and the stale
+  lifecycle labels. One surface is NEVER blocking by design (plain-language spec §4.5,
+  ticket #210): the prose trend line `info prose: …` — one line, printed when the prose
+  lint is on, naming each `prose.paths` file with its share of sentences over the limit
+  (`<path> <long>/<total> (<pct>%)`, the share being the file's `long-sentence` finding
+  count over its TOTAL sentence count — the denominator comes from the ONE engine's
+  `lintProseWithTotals` over the whole file, the trend surface, never a diff, never a
+  second sentence splitter); a file whose total sentence count is zero (empty, or all
+  fences, headings and separator rows) prints the pinned `n/a` placeholder instead of a
+  share — the line never carries `NaN` or `Infinity`; an empty match set says `no files
+  matched prose.paths`. The line's last part counts the open tickets whose bodies hold
+  findings (every open body linted with all three rule ids): `open tickets with
+  findings: <n>`, or `open tickets: unavailable (gh)` when gh is missing, unauthenticated
+  or the list query fails — the file shares still print in that case. The line is never a
+  PROBLEM or MISSING: the ready count and the doctor rc are untouched whatever the
+  content (long text does not stop the loop), and `prose: false` prints no line at all.
+  It shows the trend so the operator can raise a one-time cleanup ticket for a file that
+  stays bad.
 
 ## 12. Exit-code contracts
 
