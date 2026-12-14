@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
 	branchSlug, worktreePath, portRange,
 	assembleImplementerBrief, assembleReviewerBrief, assembleAnalystBrief, assembleVerifierBrief,
 	parseReviewVerdict, assembleRoleBrief, contractText,
 	assembleScenarioWriterBrief, parseScenarioLines, scenarioLinesForTicket, buildScenarioComment,
+	resolveStyleBlock,
 } from "../../extension/src/brief.ts";
+import { defaultProseConfig } from "../../extension/src/config.ts";
 
 const REPO = "/home/u/src/proj";
 const HEAVY = "/opt/multipi/scripts/heavy.sh";
@@ -362,4 +367,83 @@ test("role brief lists the stage inputs; text mode says so and drops the needs-i
 	assert.ok(b.includes('{"scores":{"contrast":<0..1>}'));
 	const seeing = assembleRoleBrief({ role: "design-reviewer", contract: "score", cwd: REPO, baseBranch: "main", rubric: ["contrast", "polish"], needsImage: ["polish"] });
 	assert.ok(seeing.includes("- polish") && !seeing.includes("## Text mode"));
+});
+
+// ---- the plain-language style block (spec 2026-12-13 §5, ticket #207) ------
+
+const STYLE = "# Plain-language style (STE-lite)\n1. Keep a sentence short.";
+
+/** The minimal input of each brief assembler, with the given resolved style block. */
+function everyBrief(style: string | undefined): Record<string, string> {
+	return {
+		implementer: assembleImplementerBrief({
+			ticket: 7, title: "Add thing", worktree: "/w/7", branch: "feat/7-add-thing",
+			notes: "/n.md", fastCheck: "true", heavy: "/h", remote: "origin", baseBranch: "main",
+			portRange: [9121, 9130], style,
+		}),
+		reviewer: assembleReviewerBrief({
+			branch: "feat/7-add-thing", baseBranch: "main", remote: "origin",
+			worktree: "/w/7", ticket: 7, fastCheck: "true", style,
+		}),
+		verifier: assembleVerifierBrief({ task: "audit the logs", worktree: REPO, style }),
+		analyst: assembleAnalystBrief({ focus: "make the install section plain", repoRoot: REPO, planPath: "/p/plan.md", style }),
+		"scenario-writer": assembleScenarioWriterBrief({
+			ticket: 7, title: "Add thing", body: "- [ ] it works", storeDir: "/store", repoRoot: REPO, style,
+		}),
+		role: assembleRoleBrief({ role: "doc-auditor", contract: "status", cwd: REPO, baseBranch: "main", style }),
+	};
+}
+
+test("every brief assembler embeds the resolved style block", () => {
+	for (const [name, brief] of Object.entries(everyBrief(STYLE))) {
+		assert.ok(brief.includes(STYLE), `${name} brief is missing the resolved style block`);
+	}
+});
+
+test("no style block leaves every brief free of it — and of an undefined trace", () => {
+	for (const [name, brief] of Object.entries(everyBrief(undefined))) {
+		assert.ok(!brief.includes("Plain-language style"), `${name} brief shows an empty style block`);
+		assert.ok(!brief.includes("undefined"), `${name} brief leaks undefined where the style block would sit`);
+	}
+});
+
+/** A temp repo root holding templates/style.md with `content` (null = no template file). */
+function tmpRootWithTemplate(content: string | null): string {
+	const root = mkdtempSync(path.join(os.tmpdir(), "multipi-style-"));
+	if (content !== null) {
+		mkdirSync(path.join(root, "templates"), { recursive: true });
+		writeFileSync(path.join(root, "templates", "style.md"), content);
+	}
+	return root;
+}
+
+test("the resolved block names the role's report budget; an unnamed role gets no budget line", () => {
+	const root = tmpRootWithTemplate("# Plain-language style\n\n1. Keep sentences short.\n");
+	const block = (role: string): string | undefined => resolveStyleBlock(root, defaultProseConfig(), role);
+	assert.ok(block("implementer")?.includes("400 words"), block("implementer"));
+	assert.ok(block("code-reviewer")?.includes("600 words"));
+	assert.ok(block("verifier")?.includes("600 words"));
+	assert.ok(block("analyst")?.includes("800 words"));
+	assert.ok(!block("scenario-writer")?.includes("words"), "an unnamed role gets no budget line");
+	assert.ok(block("implementer")?.includes("1. Keep sentences short."), "the template text rides the block verbatim");
+	rmSync(root, { recursive: true, force: true });
+});
+
+test("an explicit report_words map replaces the defaults for the budget line", () => {
+	const root = tmpRootWithTemplate("rules\n");
+	const prose = defaultProseConfig();
+	prose.reportWords = { implementer: 120 };
+	assert.ok(resolveStyleBlock(root, prose, "implementer")?.includes("120 words"));
+	assert.ok(!resolveStyleBlock(root, prose, "code-reviewer")?.includes("words"));
+	rmSync(root, { recursive: true, force: true });
+});
+
+test("prose false, a missing template or an empty template yield no block — dispatch never fails", () => {
+	const withTemplate = tmpRootWithTemplate("# style\n\n1. rule\n");
+	assert.equal(resolveStyleBlock(withTemplate, false, "implementer"), undefined);
+	const roots = [withTemplate, tmpRootWithTemplate(null), tmpRootWithTemplate(""), tmpRootWithTemplate("   \n\n")];
+	for (const root of roots.slice(1)) {
+		assert.equal(resolveStyleBlock(root, defaultProseConfig(), "implementer"), undefined, `root ${root}`);
+	}
+	for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
