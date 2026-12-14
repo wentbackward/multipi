@@ -17,7 +17,8 @@
 # 2026-12-13-plain-language §4.2): scripts/prose-lint.sh --diff <base> on the files of `prose.paths` the
 # train changes (the selector is prose-gate.ts — off | on + files | err); a finding reddens the train
 # (`prose` in the failing list, the finding lines in $logs/train-prose.log), the check runs DIRECTLY
-# (never through heavy.sh), and `prose: false` removes it entirely — no line, no log file. The gate's own git work and every check run with
+# (never through heavy.sh), and `prose: false` removes it entirely — no line, no log file. The gate's own git
+# work and every check run with
 # the dogfood policy-shim dirs SCRUBBED from PATH (entries whose git or gh is an interpreted
 # script, 2-byte `#!` magic — ticket #70, authority separation); the seam
 # MULTIPI_GATE_SCRUB_POLICY_SHIMS controls it (default 1 = scrub; 0 restores the armed PATH).
