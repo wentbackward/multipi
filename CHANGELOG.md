@@ -195,3 +195,23 @@ repository: the state files do not move.
   give no path forward or are not critical. The reason goes on the ticket as a comment; the
   status shows `overruled`. It cannot overrule the batch gate. After the update, run
   `scripts/install.sh <repo>` so that the installed skill has the rule.
+
+### The sanctioned carrier for feature-branch force-push (#199)
+
+The standing rebase instruction ("re-push the rebased branch with force-with-lease") was
+structurally infeasible under the armed policy: the ref-history-rewrite class is denied
+unconditionally, and the trusted-program exemption that lifts it needs a process ancestry
+proof to an installed loop script — which an implementer shell never has. Every rebase
+round stalled the train on a manual operator push.
+
+- New script `scripts/push-rebased.sh <remote> <branch> <expected-remote-oid>`: the
+  sanctioned carrier. It publishes a rebased FEATURE branch under a lease pinned to the
+  exact expected pre-image (`--force-with-lease=<ref>:<oid>`, fully-qualified refspec),
+  refuses the base branch before any push or any ref-mutating git call, and writes one
+  audit line per push attempt
+  to `<logs_dir>/push-rebased-audit.jsonl`. Exit: 0 pushed · 2 usage/config · 3 base
+  refused · anything else git's own (a stale lease lands here).
+- The standing rebase instruction in the devloop skill now names the carrier; a bare
+  `git push --force-with-lease` stays denied under the armed policy.
+- **If your project runs this loop:** re-run `scripts/install.sh <repo>` so the installed
+  scripts gain the carrier.

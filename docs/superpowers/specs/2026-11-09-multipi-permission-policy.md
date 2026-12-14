@@ -105,7 +105,10 @@ to the session PATH (the smoke-test shim idiom, productized):
   Target ∉ allowlist ⇒ exit 126 with a policy line. **Unresolvable ⇒ deny.**
 - **Refspec scope (git push):** base branch of any allowlisted repo ⇒ deny
   (merges travel through `merge-train.sh` only — §5); force flags
-  (`-f`/`--force`/`+` in refspecs) ⇒ deny.
+  (`-f`/`--force`/`+` in refspecs) ⇒ deny. The one sanctioned feature-branch
+  force path is the trusted carrier `scripts/push-rebased.sh` (amendment
+  2026-12-14, §5 below): lease-pinned, feature refs only — it refuses the
+  base branch itself, so this deny stays absolute.
 - **Dangerous classes (gh):** `repo delete`, `pr merge` (any form outside a
   trusted program) ⇒ deny or ask per the ask list.
 - Everything else passes through untouched to the real binary (shim =
@@ -130,6 +133,26 @@ Consequence: anything not implemented inside a trusted script is subject to
 the full policy — freeform `gh pr merge`, freeform tag+push, freeform
 installs into foreign repos all stay denied/ask. Capability lives in
 reviewed code, not in the model.
+
+**Amendment 2026-12-14 (ticket #199) — the sanctioned carrier.** The standing
+rebase instruction (re-push a rebased approved branch with `--force-with-lease`)
+was structurally infeasible for an untrusted caller: the force deny of §4 lifts
+only inside a trusted program, and no loop script carried a feature-branch
+force-push — every rebase round stalled the train on a manual operator push.
+The sanctioned carrier `scripts/push-rebased.sh` IS such a program — installed
+with the loop's scripts (so the identity walk above admits it) — and publishes
+FEATURE refs only, under a lease pinned to the caller's exact expected
+pre-image (`--force-with-lease=<ref>:<oid>`, fully-qualified refspec; a moved
+remote fails the compare-and-set and nothing is written). It refuses the base
+branch before any push or any ref-mutating git call — the base-branch deny stays absolute — and writes
+one audit line per push attempt (`<logs_dir>/push-rebased-audit.jsonl`). The
+exemption is not widened: the repo scope and the dangerous-class rules still
+outrank it, and the tag asks still ride §6. Alternatives declined at raise:
+scoping the force deny to feature refs for every caller (weakens the blanket
+rewrite guarantee that today forces every history rewrite through a reviewed
+path); keeping the deny and routing every rebase publication through the
+operator (a human in the loop for a routine mechanical step the loop was
+designed to run unattended).
 
 ## 6. The ask machinery (approval class)
 

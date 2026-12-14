@@ -4317,6 +4317,62 @@ expect "P3 smoke: an env-marker forgery attempt does not confer trust" "126" "$r
 out=$(PATH="$PSH:$PATH" sh -c 'echo scripts/p3-push-main.sh; git push origin main' 2>&1); rc=$?
 expect "P3 smoke: a shell that merely MENTIONS the script still dies on base" "126" "$rc"
 
+# 6b. The sanctioned carrier (ticket #199): scripts/push-rebased.sh — the trusted program
+#     that publishes a REBASED feature branch under a lease pinned to the exact pre-image
+#     (the standing rebase instruction's whole point; permission-policy spec §5 amendment).
+#     The three legs the ticket pins: the base ref is refused, a stale/mismatched lease is
+#     refused, a feature ref is pushed under a matched lease — plus one audit line per push.
+#     Fixture: a feature branch whose remote tip is A, then a TRUE rewrite (amend — the new
+#     head B is not a descendant of A, so even an unpoliced plain push could not move the
+#     remote: only the carrier's force-with-lease under a matched lease can).
+git checkout -q -b feat/carrier
+echo v1 >carrier.txt && git add carrier.txt && git commit -q -m "chore: carrier v1"
+git push -q origin feat/carrier
+c199_a=$(git rev-parse feat/carrier)
+git commit -q --amend -m "chore: carrier v1 (rebased)"
+c199_b=$(git rev-parse feat/carrier)
+git checkout -q main
+CARRIER_LOG="$work/home/project/logs/push-rebased-audit.jsonl"
+rm -f "$CARRIER_LOG"
+# grep -c exits non-zero on zero matches and prints nothing for a missing file: normalize to 0.
+c199count() { local c; c=$(grep -c "$1" "$CARRIER_LOG" 2>/dev/null); [ -n "$c" ] || c=0; printf '%s' "$c"; }
+# The base ref is refused BEFORE any push or any ref-mutating git call (rc 3); the remote
+# base never moves.
+c199_main_before=$(git -C "$work/origin.git" rev-parse refs/heads/main)
+out=$(PATH="$PSH:$PATH" bash scripts/push-rebased.sh origin main "$c199_b" 2>&1); rc=$?
+expect "P3 smoke: the carrier refuses the base branch with rc 3" "3" "$rc"
+echo "$out" | grep -qiF "base" && pass "P3 smoke: the base refusal names the base branch" ||
+  fail "P3 smoke: the base refusal line is wrong: $out"
+expect "P3 smoke: the base refusal moves nothing on the remote" "$c199_main_before" \
+  "$(git -C "$work/origin.git" rev-parse refs/heads/main)"
+expect "P3 smoke: a pre-push refusal writes no carrier audit line" "0" "$(c199count carrier-push)"
+# A mismatched lease is refused: the caller names B (the new local tip) as the expected
+# pre-image while the remote sits at A — the compare-and-set must fail, the remote not move.
+out=$(PATH="$PSH:$PATH" bash scripts/push-rebased.sh origin feat/carrier "$c199_b" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && pass "P3 smoke: the carrier refuses a mismatched lease (rc $rc)" ||
+  fail "P3 smoke: the mismatched lease was ACCEPTED — the carrier pushed without a matching pre-image"
+expect "P3 smoke: the mismatched lease leaves the remote at the old pre-image" "$c199_a" \
+  "$(git -C "$work/origin.git" rev-parse refs/heads/feat/carrier)"
+echo "$out" | grep -qiE "stale|rejected" && pass "P3 smoke: the lease refusal carries git's rejection" ||
+  fail "P3 smoke: the lease refusal output is unexpected: $out"
+# The matched lease pushes the feature ref: the trusted program's force-with-lease passes
+# the shim (a bare `git push --force-with-lease` from this shell is denied policy:force-push,
+# pinned above), and the remote moves to the rebased head B — a non-fast-forward update.
+n0_tr=$(p3count '\"ruleId\":\"trusted:exemption\",\"verdict\":\"allow\"')
+out=$(PATH="$PSH:$PATH" bash scripts/push-rebased.sh origin feat/carrier "$c199_a" 2>&1); rc=$?
+expect "P3 smoke: the carrier pushes the feature ref under a matched lease (rc 0)" "0" "$rc"
+expect "P3 smoke: the remote feature ref now holds the rebased head" "$c199_b" \
+  "$(git -C "$work/origin.git" rev-parse refs/heads/feat/carrier)"
+expect "P3 smoke: the carrier's push ran under the §5 trusted exemption" "$((n0_tr + 1))" \
+  "$(p3count '\"ruleId\":\"trusted:exemption\",\"verdict\":\"allow\"')"
+# One audit line per push attempt: the refused lease AND the push (the pre-push base
+# refusal wrote none). The last line records the pushed branch and rc 0.
+expect "P3 smoke: the carrier audited exactly the two push attempts" "2" "$(c199count carrier-push)"
+tail -1 "$CARRIER_LOG" | grep -qF '"branch":"feat/carrier"' &&
+  tail -1 "$CARRIER_LOG" | grep -qF '"rc":0' &&
+  pass "P3 smoke: the last audit line records the pushed branch and rc 0" ||
+  fail "P3 smoke: the last audit line is wrong: $(tail -1 "$CARRIER_LOG" 2>/dev/null)"
+
 # 7. Layer-1 honesty: a WRAPPED invocation passes any string pattern but hits Layer 2.
 out=$(PATH="$PSH:$PATH" sh -c 'git push --force origin main' 2>&1); rc=$?
 expect "P3 smoke: the wrapped force push dies at the shim (126)" "126" "$rc"
