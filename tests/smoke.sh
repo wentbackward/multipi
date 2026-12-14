@@ -8172,6 +8172,70 @@ echo "$out" | grep -qF "Tick target" &&
   fail "the mirrored refusal does not name the row: $out"
 rm -f "$GLB" "$GLO" "$GLT"
 
+# --- prose-lint.sh: the STE-lite prose lint CLI (ticket #204) -------------------
+# The engine is extension/src/prose.ts; the CLI drives it through node (the repo's
+# one-shot pattern). Pinned here — through the SHIPPED CLI, the artifact the gate
+# will invoke: the rc contract (0 clean · 1 findings · 2 usage or config), the output
+# shape `<file>:<line>: <rule>: <quote>`, the --diff NEW-TEXT-ONLY contract (a bad
+# sentence untouched against the base stays silent; a reworded one surfaces at its
+# own line) and the `prose: false` off-switch. fake-gh plays no part; the config is
+# the fixture repo's own .devloop.json (backed up and restored, the polish-tail rule).
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP prose-lint section (node not found; the engine cannot run)"
+else
+  BADLINE='Old bad sentence with actually a banned term inside and enough filler words to push the count well past twenty five total words yes ok indeed.'
+  printf 'First line is clean prose here.\n%s\n' "$BADLINE" >prose-fixture.md
+  git add prose-fixture.md && git commit -q -m "test: the prose lint fixture (Refs #204)"
+  cp .devloop.json "$work/.smoke-prose-backup"
+  printf '{}' >.devloop.json # the defaults: prose ON, 25/6, the §1 banned list
+  # Whole-file lint: the bad sentence is line 2 — long-sentence AND banned-word.
+  out=$(bash "$plugin/scripts/prose-lint.sh" prose-fixture.md 2>&1); rc=$?
+  expect "prose-lint exits 1 on findings" "1" "$rc"
+  echo "$out" | grep -q "^prose-fixture.md:2: long-sentence: " &&
+    pass "the long-sentence finding names file, line and rule" ||
+    fail "the long-sentence finding is missing from the output: $out"
+  echo "$out" | grep -q "^prose-fixture.md:2: banned-word: " &&
+    pass "the banned-word finding names file, line and rule" ||
+    fail "the banned-word finding is missing from the output: $out"
+  # Clean text: rc 0, silent.
+  printf 'Short clean prose here. Another short clean sentence.\n' >prose-clean.md
+  out=$(bash "$plugin/scripts/prose-lint.sh" prose-clean.md 2>&1); rc=$?
+  expect "prose-lint exits 0 on clean text" "0" "$rc"
+  [ -z "$out" ] && pass "the clean run is silent" || fail "the clean run printed: $out"
+  # Usage: no files is a named usage error (rc 2).
+  out=$(bash "$plugin/scripts/prose-lint.sh" 2>&1); rc=$?
+  expect "prose-lint with no args is a usage error" "2" "$rc"
+  echo "$out" | grep -qF "usage: prose-lint.sh" && pass "the usage line is printed" ||
+    fail "no usage line: $out"
+  # The off-switch: `prose: false` checks nothing, says nothing.
+  printf '{"prose": false}' >.devloop.json
+  out=$(bash "$plugin/scripts/prose-lint.sh" prose-fixture.md 2>&1); rc=$?
+  expect "prose false is the off-switch (rc 0 on the bad file)" "0" "$rc"
+  [ -z "$out" ] && pass "the off-switch is silent" || fail "the off-switch printed: $out"
+  mv "$work/.smoke-prose-backup" .devloop.json
+  # --diff: NEW text only. The base holds the bad sentence; a clean line is appended
+  # and committed — the bad text is untouched against the base, so it stays silent.
+  PLBASE=$(git rev-parse HEAD)
+  printf 'A brand new clean sentence appended at the end.\n' >>prose-fixture.md
+  git add prose-fixture.md && git commit -q -m "test: append a clean line (Refs #204)"
+  out=$(bash "$plugin/scripts/prose-lint.sh" --diff "$PLBASE" prose-fixture.md 2>&1); rc=$?
+  expect "diff mode: untouched bad text stays rc 0" "0" "$rc"
+  [ -z "$out" ] && pass "diff mode is silent on untouched text" ||
+    fail "diff mode spoke about untouched text: $out"
+  # A reworded bad sentence counts as changed (any of its lines changed) — rc 1 at
+  # the sentence's own line, measured against the commit before the reword.
+  sed -i 's/Old bad sentence with/Old bad sentence now with/' prose-fixture.md
+  git add prose-fixture.md && git commit -q -m "test: reword the fixture line (Refs #204)"
+  out=$(bash "$plugin/scripts/prose-lint.sh" --diff "$(git rev-parse HEAD~1)" prose-fixture.md 2>&1); rc=$?
+  expect "diff mode: a reworded bad sentence is rc 1" "1" "$rc"
+  echo "$out" | grep -q "^prose-fixture.md:2: long-sentence: " &&
+    pass "diff mode names the changed sentence at its own line" ||
+    fail "diff mode output: $out"
+  # Nothing changed against the tip: rc 0.
+  out=$(bash "$plugin/scripts/prose-lint.sh" --diff HEAD prose-fixture.md 2>&1); rc=$?
+  expect "diff mode: no change against the base is rc 0" "0" "$rc"
+fi
+
 git -C "$GP" checkout -q main
 cd "$work/project" || exit 1
 

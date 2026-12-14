@@ -124,6 +124,7 @@ const EXIT_CONTRACTS: { script: string; codes: [number, string][] }[] = [
 	{ script: "multipi-interrupt.sh", codes: [[0, "queued"], [4, "usage"], [5, "session"], [6, "target"]] },
 	{ script: "multipi-board.sh", codes: [[0, "human"], [1, "blocked"], [2, "red"], [4, "usage"]] },
 	{ script: "push-rebased.sh", codes: [[0, "pushed"], [2, "usage"], [3, "refused"]] },
+	{ script: "prose-lint.sh", codes: [[0, "clean"], [1, "findings"], [2, "usage"]] },
 ];
 
 test("SPEC.md's exit-code table carries every pinned per-script rc contract", () => {
