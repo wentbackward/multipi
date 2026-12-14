@@ -434,7 +434,7 @@ at the end of your report. Exact format, tickets in dependency order:
 Why: <one or two sentences, anchored in the spec/feedback>
 Acceptance criteria:
 - [ ] <falsifiable: a test or a command proves it>
-Depends on: <earlier ticket title in this plan, or "none">
+Depends on: <earlier ticket title in this plan, an open ticket #<n>, or "none">
 Size: S|M   (S = one focused implementer pass)
 Visual: yes|no   (yes = the ticket changes what a user sees)
 ${i.stamp ? `${i.stamp}\n` : ""}
@@ -445,8 +445,8 @@ After the tickets:
 ${coverage}${design}
 A machine lints this plan before anyone reads it: a ticket with no criterion, no Size or no
 Visual line, a duplicate title, a title that holds \`,\` or \`;\` (they separate titles in
-\`Depends on\` and Coverage), a \`Depends on\` that names no EARLIER ticket title (verbatim),
-a missing section${i.spec ? ", a spec heading the coverage omits, a ticket no coverage line names" : ""} — each
+\`Depends on\` and Coverage), a \`Depends on\` that names no EARLIER ticket title (verbatim)
+nor an open ticket \`#<n>\`, a missing section${i.spec ? ", a spec heading the coverage omits, a ticket no coverage line names" : ""} — each
 sends the plan back to you. Then a reviewer scores every ticket alone, then the whole plan.
 ${i.stamp ? `\nEVERY ticket ends with this exact line, unchanged (the loop reads it; the lint fails a ticket without it):\n${i.stamp}\n` : ""}
 Rules:

@@ -193,3 +193,43 @@ test("#181 noProgress: the same lint set or the same CHANGES set three rounds in
 	const green: PlanRecord = { ...base, lint: [] };
 	assert.equal(noProgress({ ...green, owed: { round: 1, streak: 2, lint: [], changes: [] } }, owes(green)), null, "a plan that owes nothing is not stuck");
 });
+
+// ---- ticket #190: `Depends on` may name an open ticket #<n> -------------------
+
+test("#190 lint: a `Depends on #<n>` entry passes with the open set, fails naming the number without it, and passes structurally when the tracker was unreadable", () => {
+	const planText = (deps: string) => ["# Plan", "", ticket("Store notes"), ticket("Slice", "", deps), "## Out of scope", "- x", ""].join("\n");
+	const plan = parsePlan(planText("#190"));
+	assert.deepEqual(plan.tickets[1].dependsOn, ["#190"]);
+	// 1: the number is in the open set → the dependency is satisfied, the plan is green
+	assert.deepEqual(lintPlan(plan, { openIssues: new Set([190, 7]) }), [], "the number is open on the tracker");
+	// 2: neither an earlier ticket of the plan nor open → the error names the number
+	const errs = lintPlan(plan, { openIssues: new Set([7]) });
+	assert.equal(errs.length, 1);
+	assert.match(errs[0], /ticket "Slice": `Depends on` names #190/);
+	// 3: the tracker was unreadable at lint time → `#n` passes structurally
+	assert.deepEqual(lintPlan(plan, { openIssues: null }), [], "an unreadable tracker accepts #n structurally");
+	// edges: no open set supplied, or an empty one, fails closed; a # that is not a number stays a title miss
+	assert.match(lintPlan(plan).join("\n"), /names #190/, "no open set supplied fails closed");
+	assert.match(lintPlan(plan, { openIssues: new Set() }).join("\n"), /names #190/, "an empty open set fails closed");
+	assert.match(lintPlan(parsePlan(planText("#x1"))).join("\n"), /names "#x1", which is no earlier ticket/, "a # that is not a number stays a title miss");
+	// an earlier title and an open number mix in one line, in any order
+	assert.deepEqual(lintPlan(parsePlan(planText("Store notes, #190")), { openIssues: new Set([190]) }), []);
+	assert.deepEqual(lintPlan(parsePlan(planText("#190; Store notes")), { openIssues: new Set([190]) }), []);
+});
+
+test("#190 lint: a `Depends on #<n>` entry naming an EARLIER ticket literally titled `#<n>` passes even when the tracker lists no such issue", () => {
+	const planText = (deps: string) => ["# Plan", "", ticket("#190"), ticket("Slice", "", deps), "## Out of scope", "- x", ""].join("\n");
+	// the degenerate title is still a title: an earlier plan ticket satisfies the dependency
+	assert.deepEqual(lintPlan(parsePlan(planText("#190")), { openIssues: new Set([7]) }), [], "an earlier ticket titled #190 satisfies Depends on #190 — no spurious red lint");
+	// the tracker state cannot turn a KNOWN earlier ticket into an error: unreadable, or omitted
+	assert.deepEqual(lintPlan(parsePlan(planText("#190")), { openIssues: null }), [], "an unreadable tracker keeps the title match green");
+	assert.deepEqual(lintPlan(parsePlan(planText("#190"))), [], "a title match needs no tracker read at all");
+	// it mixes with other earlier titles in one line
+	const mixed = ["# Plan", "", ticket("#190"), ticket("Store notes"), ticket("Slice", "", "#190; Store notes"), "## Out of scope", "- x", ""].join("\n");
+	assert.deepEqual(lintPlan(parsePlan(mixed), { openIssues: new Set([7]) }), []);
+	// the fix does not widen the pass: a number matching NEITHER stays an error naming the number
+	const errs = lintPlan(parsePlan(planText("#191")), { openIssues: new Set([7]) });
+	assert.equal(errs.length, 1);
+	assert.match(errs[0], /names #191, which is neither an earlier ticket of this plan nor an open ticket/);
+});
+
