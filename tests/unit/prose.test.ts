@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { lintProse, DEFAULT_BANNED, DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS } from "../../extension/src/prose.ts";
+import { lintProse, lintProseWithTotals, DEFAULT_BANNED, DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS } from "../../extension/src/prose.ts";
 
 /**
  * The STE-lite prose lint engine (spec 2026-12-13-plain-language §1/§3, ticket #204).
@@ -206,4 +206,50 @@ test("a fixture of dense technical nouns yields no finding (no dictionary check)
 test("empty and whitespace-only input yields no finding", () => {
 	assert.deepEqual(lintProse("", {}), []);
 	assert.deepEqual(lintProse("\n\n   \n", {}), []);
+});
+
+// --- the totals surface (ticket #210 — the doctor's trend share denominator) ---------
+
+test("lintProseWithTotals counts every sentence of the text — paragraphs, list items, table cells and the unterminated tail — and never the fences or headings (#210)", () => {
+	const text = [
+		"# Title heading",
+		"",
+		"Intro line one. Intro line two.",
+		"",
+		"- List item alpha.",
+		"- List item beta.",
+		"",
+		"| cell one | cell two |",
+		"| --- | --- |",
+		"",
+		"```js",
+		"fenced = code; not prose;",
+		"```",
+		"",
+		"Tail with no terminator at all",
+	].join("\n");
+	const r = lintProseWithTotals(text, {});
+	assert.equal(r.totalSentences, 7, "2 intro + 2 list items + 2 table cells + 1 unterminated tail; the heading, the separator row and the fence contribute nothing");
+	assert.deepEqual(r.findings, [], "the fixture holds no violation — the count is the surface under test");
+	// The share ingredients: one long sentence among three is 1/3 — the count and the
+	// findings come from ONE pass, so the denominator can never drift from the numerator's.
+	const mix = `Short one here. Another short one here.\n\n${words(30)}.`;
+	const m = lintProseWithTotals(mix, {});
+	assert.equal(m.totalSentences, 3);
+	assert.equal(m.findings.filter((f) => f.rule === "long-sentence").length, 1);
+});
+
+test("a structure-only text (heading, fence, table separator) yields zero sentences — the n/a denominator (#210)", () => {
+	const text = ["# Only structure here", "", "```", "code words are not prose.", "```", "", "| --- | --- |", ""].join("\n");
+	const r = lintProseWithTotals(text, {});
+	assert.equal(r.totalSentences, 0, "structure carries no sentences — the doctor prints n/a, never a share over zero");
+	assert.deepEqual(r.findings, []);
+	assert.equal(lintProseWithTotals("", {}).totalSentences, 0, "the empty file is the zero shape too");
+});
+
+test("lintProse is the findings view of the same pass as lintProseWithTotals (one engine, no divergence) (#210)", () => {
+	for (const text of ["", "Short one here. Another short one here.", `${words(30)}.`, "Actually banned.", "- One.\n- Two.\n- Three."]) {
+		const r = lintProseWithTotals(text, {});
+		assert.deepStrictEqual(lintProse(text, {}), r.findings, `the two views must agree on ${JSON.stringify(text.slice(0, 24))}`);
+	}
 });
