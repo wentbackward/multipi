@@ -57,10 +57,11 @@ Three layers, each independently testable, plus the operator console:
 | Roles | `agents/` (installed to `.pi/agents/`) | System-prompt files per role (frontmatter: `name`, `description`, `tools`, optional `model`, and for project roles `contract` / `cwd` / `inputs`, §8); the project layer shadows the bundled copy and may add roles. |
 | Console | `scripts/multipi` (dispatcher) + `scripts/multipi-*.sh` | Operator surfaces: status, board, interrupt, watch daemon, doctor (§11). |
 
-Install layout: `scripts/install.sh <repo>` copies scripts/ into the target's `scripts/`, and the
-extension (self-contained, with its own `agents/` fallback copy), roles and skills into the
-target's `.pi/` tree; targets become
-self-contained and re-install is a sync. In THIS repo the installed `.pi/` copies are
+Install layout: `scripts/install.sh <repo>` copies scripts/ into the target's `scripts/`. The
+extension (self-contained, with its own `agents/` fallback copy), roles and skills go into the
+target's `.pi/` tree. `templates/style.md` — the plain-language style block every brief carries
+(§8) — goes into the target's `templates/` dir. Targets become self-contained and re-install is
+a sync. In THIS repo the installed `.pi/` copies are
 byte-identical mirrors of their sources, pinned by `tests/unit/installsync.test.ts`.
 
 Where state lives (everything is derivable; nothing is stored that cannot be reconstructed):
@@ -317,7 +318,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `prose.max_paragraph_sentences` | number | `6` | rule 2: the paragraph sentence ceiling |
 | `prose.banned` | string[] | the §1 list of the plain-language spec | rule 5: whole word or phrase, case ignored; an explicit list REPLACES the default |
 | `prose.paths` | glob[] | `["*.md", "docs/**/*.md"]` | the files the gate check reads; expands variables ("Variables" below) |
-| `prose.report_words` | object | `{"implementer": 400, "code-reviewer": 600, "verifier": 600, "analyst": 800}` | per-role report budgets (plain-language spec §5); a role not named has no budget; an explicit map REPLACES the default |
+| `prose.report_words` | object | `{"implementer": 400, "code-reviewer": 600, "verifier": 600, "analyst": 800}` | per-role report budgets (plain-language spec §5). A role not named has no budget; an explicit map REPLACES the default. The style block of every brief (§8) names the role's budget |
 | `prose.report_words.<role>` | number | — | one role's report budget in words |
 | `prose.decision_words` | number | `150` | the longest entry `scripts/decision.sh` accepts (plain-language spec §7.4) |
 | `prose.decision_entries` | number | `60` | entries after Standing decisions before `decisions: compact` (plain-language spec §7.4) |
@@ -569,6 +570,16 @@ open-ticket lookup (default 1500 ms).
 
 Guarded roles (the role guard, §4): every role but `analyst`, `scenario-writer` and
 `scenario-judge` — a project role is always guarded.
+
+**Style block.** Every brief carries the plain-language style block (plain-language spec
+2026-12-13 §5, ticket #207). The block is the repo's `templates/style.md`, resolved at dispatch.
+It carries the template's rules plus a report-budget line when `prose.report_words` names the
+role (§6); a role without a budget gets no line.
+
+`prose: false`, or a missing, empty or unreadable template, yields no block; dispatch never
+fails on the template. `scripts/install.sh` ships `templates/style.md` into the target's
+`templates/` dir. The bundled role files never copy the block — the template is the one place
+to change the rules.
 
 **Project roles.** A project adds a role with one committed file, `.pi/agents/<name>.md`; a
 same-named file overrides a bundled role's prompt, tools and model. The project layer is read
