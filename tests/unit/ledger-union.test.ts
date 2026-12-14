@@ -34,6 +34,18 @@ const BASE = `# Progress — PRD.md
 - Nothing
 `;
 
+/** A three-row ledger (the review-189 round-3 shapes need a middle row: with two rows the
+ * move+delete pair always lands in ONE region and the existing modify/delete refusal sees
+ * it; the resurrection shapes need the moved row's copy to leap PAST the deleting region). */
+const BASE3 = `# Progress — PRD.md
+<!-- multipi:ledger prd=PRD.md -->
+
+## Core
+- [ ] Alpha feature — #61
+- [ ] Beta feature
+- [ ] Gamma feature — #62
+`;
+
 /** Substitute one line of the base ledger (asserting the line exists first). */
 function swap(line: string, replacement: string): string {
 	assert.ok(BASE.includes(line), `the base ledger must carry ${JSON.stringify(line)}`);
@@ -155,6 +167,25 @@ test("the same deletion on both sides drops the row (no resurrection, no false c
 	assert.ok(text.includes("- [ ] Beta feature"), "the rest of the ledger rides");
 });
 
+test("a row both sides deleted does not refuse an unrelated appended row (the resurrection guard is text-scoped)", () => {
+	// The regression the resurrection guard must NOT cause: a lawful deletion and an
+	// unrelated new row far from it must resolve — the refusal is keyed to the REMOVED
+	// ROW'S TEXT reappearing as an insertion, not to a removal and an insertion merely
+	// co-existing. (Adjacent to the deletion the shape is the pre-existing lost-gap
+	// refusal — a reword masquerade — so the append sits at the tail, past the stable
+	// footer: the deletion's region flushes through the empty-slices shortcut, the
+	// append flushes as a trailing gap.)
+	const ours = BASE.replace("- [ ] Beta feature\n", "").replace(
+		"- Nothing\n",
+		"- Nothing\n- [ ] Delta feature — #99\n",
+	);
+	const theirs = BASE.replace("- [ ] Beta feature\n", "");
+	const text = okText(ledgerUnion(BASE, ours, theirs));
+	assert.ok(!text.includes("Beta feature"), "the row both sides deleted is gone");
+	assert.ok(text.includes("- [ ] Delta feature — #99"), `the unrelated appended row survives: ${text}`);
+	assert.ok(text.includes("- [ ] Alpha feature — #61"), "the rest of the ledger rides");
+});
+
 test("a section heading inserted on one side rides the union with the other side's tick", () => {
 	// The regression: a non-row line (a heading) inserted beside a row edit is dropped.
 	const ours = swap("## Core\n", "## Core\n\n### Sub\n");
@@ -199,6 +230,35 @@ test("one side deletes the row the other edited refuses (modify/delete)", () => 
 	const theirs = swap("- [ ] Alpha feature — #61", "- [x] Alpha feature — #61");
 	const reason = conflict(ledgerUnion(BASE, ours, theirs));
 	assert.ok(reason.includes("Alpha feature"), `the reason must name the row: ${reason}`);
+});
+
+test("a row moved to the top on one side and deleted on the other refuses (no resurrection)", () => {
+	// review-189 MUST FIX (round 3): ours MOVES the row, theirs DELETES it. The moving
+	// side's copy surfaces at a stable-span gap flush BEFORE the region that consumes the
+	// deleting side's removal is flushed — a pure insertion that never consults the base
+	// row just dropped: the deleted row came back with status ok, the gate certified it
+	// GREEN and the ledger lied on main. A deletion against the other side's edit is a
+	// refusal exactly like a reword — a move IS that edit.
+	const ours = BASE3.replace(
+		"- [ ] Alpha feature — #61\n- [ ] Beta feature\n- [ ] Gamma feature — #62",
+		"- [ ] Gamma feature — #62\n- [ ] Alpha feature — #61\n- [ ] Beta feature",
+	);
+	const theirs = BASE3.replace("- [ ] Gamma feature — #62\n", "");
+	const reason = conflict(ledgerUnion(BASE3, ours, theirs));
+	assert.ok(reason.includes("Gamma feature"), `the reason must name the row: ${reason}`);
+});
+
+test("a row moved down on one side and deleted on the other refuses (no resurrection — the trailing-gap shape)", () => {
+	// The same ambiguity in its other direction (direction-independent): the moved row's
+	// copy surfaces at the TRAILING gap flush, after the region that dropped the base row
+	// — the deleted row still comes back. One guard, both flush sites.
+	const ours = BASE3.replace(
+		"- [ ] Alpha feature — #61\n- [ ] Beta feature\n- [ ] Gamma feature — #62",
+		"- [ ] Alpha feature — #61\n- [ ] Gamma feature — #62\n- [ ] Beta feature",
+	);
+	const theirs = BASE3.replace("- [ ] Beta feature\n", "");
+	const reason = conflict(ledgerUnion(BASE3, ours, theirs));
+	assert.ok(reason.includes("Beta feature"), `the reason must name the row: ${reason}`);
 });
 
 test("an ambiguous row (two candidates for one base row) refuses", () => {
