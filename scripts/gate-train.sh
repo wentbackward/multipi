@@ -747,7 +747,11 @@ elif ! prose_src=$(dl_ext_src 2>/dev/null) || [ ! -f "$prose_src/prose-gate.ts" 
   prose_mode=error
   prose_err="the prose gate selector (prose-gate.ts) was not found — the extension source is missing or stale"
 else
-  prose_sel=$(node "$prose_src/prose-gate.ts" "$DL_REMOTE/$DL_BASE" 2>/dev/null)
+  # The selector's stderr is CAPTURED, not dropped: a stale/corrupt installed selector
+  # crashes node, and the `*` fallback below names that crash (ticket #206 review round 2).
+  # The mktemp-else-/dev/null fallback is the errf idiom of the ledger step above.
+  prose_sel_stderr=$(mktemp) || prose_sel_stderr=/dev/null
+  prose_sel=$(node "$prose_src/prose-gate.ts" "$DL_REMOTE/$DL_BASE" 2>"$prose_sel_stderr")
   prose_selrc=$?
   prose_lines=()
   while IFS= read -r pline; do prose_lines+=("$pline"); done <<<"$prose_sel"
@@ -767,9 +771,22 @@ else
       ;;
     *)
       prose_mode=error
-      prose_err="the prose selector did not answer (rc $prose_selrc; empty or malformed output)"
+      # Flatten the captured stderr to one line and cap it at 400 chars — a node stack
+      # trace can be long, and the failing-list line must stay readable. Empty stderr
+      # (a silent non-answer) keeps the original generic wording verbatim.
+      prose_crash=$(tr '\n' ' ' <"$prose_sel_stderr")
+      prose_crash="${prose_crash%"${prose_crash##*[![:space:]]}"}"
+      if [ "${#prose_crash}" -gt 400 ]; then
+        prose_crash="${prose_crash:0:400} ..."
+      fi
+      if [ -n "$prose_crash" ]; then
+        prose_err="the prose selector crashed (rc $prose_selrc): $prose_crash"
+      else
+        prose_err="the prose selector did not answer (rc $prose_selrc; empty or malformed output)"
+      fi
       ;;
   esac
+  [ "$prose_sel_stderr" != /dev/null ] && rm -f "$prose_sel_stderr"
 fi
 
 # run_prose_step — the step body; its lines go to stdout (the caller tees them to the
