@@ -427,16 +427,22 @@ test("loadConfig: an invalid prose value falls back to its default WITH a consol
 test("loadConfig: prose.banned REPLACES the default list; an explicit empty list bans nothing", () => {
 	const one = makeFixture('{"prose": {"banned": ["foo"]}}');
 	try {
-		assert.deepEqual(loadConfig(one.repo)?.prose?.banned, ["foo"]);
+		const p = loadConfig(one.repo)?.prose;
+		assert.ok(p !== false && p !== undefined);
+		assert.deepEqual(p.banned, ["foo"]);
 	} finally { one.cleanup(); }
 	const none = makeFixture('{"prose": {"banned": []}}');
 	try {
-		assert.deepEqual(loadConfig(none.repo)?.prose?.banned, [], "an explicit empty list is intentional");
+		const p = loadConfig(none.repo)?.prose;
+		assert.ok(p !== false && p !== undefined);
+		assert.deepEqual(p.banned, [], "an explicit empty list is intentional");
 	} finally { none.cleanup(); }
 	const bad = makeFixture('{"prose": {"banned": "foo"}}');
 	try {
 		const warns = withCapturedWarn(() => {
-			assert.deepEqual(loadConfig(bad.repo)?.prose?.banned, [...DEFAULT_BANNED], "a non-array falls back to the default list");
+			const p = loadConfig(bad.repo)?.prose;
+			assert.ok(p !== false && p !== undefined);
+			assert.deepEqual(p.banned, [...DEFAULT_BANNED], "a non-array falls back to the default list");
 		});
 		assert.ok(warns.some((w) => w.includes("prose.banned")));
 	} finally { bad.cleanup(); }
@@ -445,12 +451,16 @@ test("loadConfig: prose.banned REPLACES the default list; an explicit empty list
 test("loadConfig: prose.paths expands {{variable}} placeholders; an unresolved one warns and stays literal", () => {
 	const ok = makeFixture(JSON.stringify({ vars: { folder: "alpha" }, prose: { paths: ["{{folder}}/notes/*.md"] } }));
 	try {
-		assert.deepEqual(loadConfig(ok.repo)?.prose?.paths, ["alpha/notes/*.md"]);
+		const p = loadConfig(ok.repo)?.prose;
+		assert.ok(p !== false && p !== undefined);
+		assert.deepEqual(p.paths, ["alpha/notes/*.md"]);
 	} finally { ok.cleanup(); }
 	const missing = makeFixture(JSON.stringify({ prose: { paths: ["{{nope}}/*.md"] } }));
 	try {
 		const warns = withCapturedWarn(() => {
-			assert.deepEqual(loadConfig(missing.repo)?.prose?.paths, ["{{nope}}/*.md"], "an unresolved entry stays literal (an inert glob)");
+			const p = loadConfig(missing.repo)?.prose;
+			assert.ok(p !== false && p !== undefined);
+			assert.deepEqual(p.paths, ["{{nope}}/*.md"], "an unresolved entry stays literal (an inert glob)");
 		});
 		assert.ok(warns.some((w) => w.includes("prose.paths") && w.includes("nope")));
 	} finally { missing.cleanup(); }
@@ -460,7 +470,9 @@ test("loadConfig: a malformed report_words entry is dropped with a warning; a ma
 	const partial = makeFixture(JSON.stringify({ prose: { report_words: { implementer: 100, verifier: "lots", analyst: 0 } } }));
 	try {
 		const warns = withCapturedWarn(() => {
-			assert.deepEqual(loadConfig(partial.repo)?.prose?.reportWords, { implementer: 100 }, "only the valid entry survives");
+			const p = loadConfig(partial.repo)?.prose;
+			assert.ok(p !== false && p !== undefined);
+			assert.deepEqual(p.reportWords, { implementer: 100 }, "only the valid entry survives");
 		});
 		assert.equal(warns.filter((w) => w.includes("report_words")).length, 2, "each bad entry is named");
 	} finally { partial.cleanup(); }
