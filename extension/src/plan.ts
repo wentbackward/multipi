@@ -181,8 +181,7 @@ export const isFoundation = (title: string): boolean => /^design foundation\b/i.
  * ticket block when `prose` carries rules (the error names the ticket, the line inside
  * the block, the rule and the quote; a block past the shared 16384-character window is
  * linted to the cut, the cut an error of its own; identical lines carry `[hit i/m]`).
- * Classes 5, 6 and the Coverage
- * half of 4 apply only with `specHeadings`.
+ * Classes 5, 6 and the Coverage half of 4 apply only with `specHeadings`.
  */
 export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 	const errors: string[] = [];
