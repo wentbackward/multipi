@@ -766,6 +766,18 @@ re-arms explicitly, per invocation, on its own fixture's shim dir. `scripts/mult
 single-use ask-tokens (TTL from `policy.token_ttl_minutes`; `MULTIPI_APPROVE_NOW_MS` is the
 issuing-clock test seam). Honest limits are documented in the permission-policy spec §9.
 
+**The sanctioned carrier** (`scripts/push-rebased.sh`, ticket #199) is the trusted program
+that makes the standing rebase instruction executable: a lease-pinned feature-branch
+force-push. It rides the identity model above — install.sh ships it with the loop's
+`scripts/*.sh`, so its push passes the PPID walk — and widens nothing the exemption does
+not already carry: the base branch is refused before any git call (`policy:base-branch`
+stays absolute), the lease is mandatory and pinned to the caller's exact expected pre-image
+(`--force-with-lease=<ref>:<oid>`, fully-qualified refspec — the caller supplies a branch
+name, never a refspec), and every push attempt appends one JSONL audit line to
+`<logs_dir>/push-rebased-audit.jsonl` (a lease-refused attempt is audited with its rc; a
+pre-push refusal is not a push). rc: 0 pushed · 2 usage/config · 3 base-refused · anything
+else the git push's own exit (a stale/mismatched lease lands here).
+
 ## 11. Liveness and operator console
 
 The **sidecar** (per-TUI-session heartbeat document) records session liveness, the in-flight
@@ -918,6 +930,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/multipi-interrupt.sh` | 0 intent queued · 4 bad usage · 5 no live session · 6 no live session to target (kill-and-resume fallback printed) |
 | `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red, over-bound child, or wake-inbox intent past grace · 4 bad usage / unreadable state |
 | `scripts/policy-shims/{git,gh}` | 126 denied, asked or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable) · anything else the real binary's own exit |
+| `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
 
 ## 13. Environment seams

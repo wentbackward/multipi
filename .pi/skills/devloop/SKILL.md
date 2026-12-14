@@ -234,7 +234,12 @@ the implementer. Never skip it; never merge on the implementer's self-review.
   rules (docs/DECISIONS.md = chronological-union, keep both additions ordered by date line;
   tests/smoke.sh = keep both new sections); anything else semantic is a blocker — report
   STATUS: BLOCKED with the file named. Re-run the smoke sections you touched plus
-  `npx tsc --noEmit`, then re-push with force-with-lease. Nothing else." The review then covers
+  `npx tsc --noEmit`, then publish the rebased branch through the sanctioned carrier:
+  `scripts/push-rebased.sh <remote> <branch> <expected-remote-oid>`, the expected oid
+  being the branch's CURRENT remote tip (`git rev-parse <remote>/<branch>` — a local
+  rebase never moves it; if someone else pushed meanwhile the lease fails, which is the
+  protection working). A bare `git push --force-with-lease` stays denied under the armed
+  policy (ticket #199). Nothing else." The review then covers
   the final tree. If you keep the pre-rebase review instead, say so in the review record and the
   DECISIONS entry: "reviewed pre-rebase; rebase was rule-resolved only". When the APPROVE
   carries should-fixes (nothing must-fix), run the polish budget (ticket #105):
