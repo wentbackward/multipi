@@ -16,7 +16,7 @@
  */
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { loadConfig } from "./config.ts";
+import { loadConfig, proseRules } from "./config.ts";
 import { lintProse } from "./prose.ts";
 
 const usage = (): never => {
@@ -45,12 +45,8 @@ if (!cfg) {
 	console.error(`multipi: no .devloop.json found at or above ${cwd}`);
 	process.exit(2);
 }
-if (cfg.prose === false) process.exit(0); // the off-switch: nothing to check, nothing printed
-const rules = {
-	maxSentenceWords: cfg.prose.maxSentenceWords,
-	maxParagraphSentences: cfg.prose.maxParagraphSentences,
-	banned: cfg.prose.banned,
-};
+const rules = proseRules(cfg.prose);
+if (rules === false) process.exit(0); // the off-switch: nothing to check, nothing printed
 
 /** What a file's diff against the base contributes: every line (untracked — wholly
  * new), an explicit set of new-side line numbers, or a skip (deleted in the working

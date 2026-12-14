@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { allStages, loadConfig, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type StageSpec } from "./config.ts";
+import { allStages, loadConfig, proseRules, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type ProseConfig, type StageSpec } from "./config.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
 import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
@@ -58,6 +58,7 @@ import {
 import { runGateTrain, type GateOutcome } from "./gate.ts";
 import { runMergeTrain, type MergeOutcome } from "./merge.ts";
 import { formatTarget, applyFormat } from "./formatter.ts";
+import { lintProse } from "./prose.ts";
 import { resolveToolTimeoutMs, timeoutText, withTimeout } from "./liveness.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -242,15 +243,40 @@ function writeReportFile(ctx: ToolContext, key: string, res: ChildResult): void 
 	renameSync(tmp, p);
 }
 
+/** How many findings the dispatch warning shows (spec §4.4 item 4: "the count and the first 5 findings"). */
+const PROSE_WARNING_SHOWN = 5;
+
+/** The prose warning of an implementer dispatch (spec 2026-12-13 §4.4 item 4, ticket #209):
+ * every ticket passes through dispatch, so the receipt lints the ticket body with the
+ * configured rules and carries a WARNING block — the count and at most the first five
+ * findings — while the dispatch proceeds regardless (tickets opened before the lint existed
+ * must still run). `false` (the off-switch) and a clean body yield no lines. */
+function proseWarningLines(prose: ProseConfig | false, body: string, ticket: number): string[] | undefined {
+	const rules = proseRules(prose);
+	if (rules === false) return undefined;
+	const findings = lintProse(body, rules);
+	if (findings.length === 0) return undefined;
+	const shown = findings.slice(0, PROSE_WARNING_SHOWN);
+	const head = `WARNING prose: the ticket body of #${ticket} holds ${findings.length} finding(s)`;
+	return [
+		findings.length > shown.length ? `${head} — showing the first ${shown.length}:` : `${head}:`,
+		...shown.map((f) => `  line ${f.line} ${f.rule}: ${f.quote}`),
+		"The dispatch proceeds regardless. Rewrite the body, or set prose: false to silence the lint.",
+	];
+}
+
 /** Fire-and-poll receipt (ticket #133): the dispatch contract the orchestrator acts on.
  * The child key, ticket, role, branch, worktree, notes/plan path, the report file path and
  * a duration hint — the session is free again, the child keeps running. */
-function dispatchReceipt(ctx: ToolContext, role: string, key: string, ticket: number | undefined, entry: DispatchEntry, extra: { notes?: string; plan?: string }): AgentToolResult<DispatchDetails | undefined> {
+function dispatchReceipt(ctx: ToolContext, role: string, key: string, ticket: number | undefined, entry: DispatchEntry, extra: { notes?: string; plan?: string; warning?: string[] }): AgentToolResult<DispatchDetails | undefined> {
 	const id = ticket !== undefined ? ` #${ticket}` : "";
 	const branchPart = entry.branch ? ` (${entry.branch})` : "";
 	const minutes = EXPECTED_MINUTES[role] ?? 15;
 	const lines: string[] = [
 		`DISPATCHED ${role}${id}${branchPart} -> running`,
+		// The prose warning (ticket #209) rides right under the header: it is the one piece
+		// of news the receipt adds beyond the standing plumbing lines.
+		...(extra.warning ?? []),
 		`  key: ${key}`,
 	];
 	if (entry.branch) lines.push(`  branch: ${entry.branch}`);
@@ -1702,7 +1728,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 	persistEntry(ctx, key, entry);
 	const ac = spawnAndTrack(ctx, key, role, { task: brief, worktree, signal, onUpdate });
 	attachCompletion(ctx, ac.promise, key, entry, implementerCompletion);
-	return dispatchReceipt(ctx, role.name, key, ticket, entry, { notes: noteFilePath(ctx, branch) });
+	return dispatchReceipt(ctx, role.name, key, ticket, entry, { notes: noteFilePath(ctx, branch), warning: proseWarningLines(ctx.cfg.prose, issue.body, ticket) });
 }
 
 function findRoleNames(ctx: ToolContext): string[] {
