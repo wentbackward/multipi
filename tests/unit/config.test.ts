@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { loadConfig, parseRolesBlock, resolveState, scenariosOn, resolvePaths, repoSlugFromRemote } from "../../extension/src/config.ts";
+import { DEFAULT_BANNED } from "../../extension/src/prose.ts";
 import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
 
 test("loadConfig reads the repo config with defaults filled", () => {
@@ -344,4 +345,138 @@ test("parseRolesBlock: a malformed block is {}, a non-object entry is dropped, a
 		c: { model: undefined, thinking: undefined },
 		d: { model: "m", thinking: undefined },
 	});
+});
+
+// --- prose block (plain-language spec §2/§7.4, ticket #204) ----------------------
+
+/** Run fn with console.warn captured; returns the warnings it printed. */
+function withCapturedWarn(fn: () => void): string[] {
+	const warns: string[] = [];
+	const orig = console.warn;
+	console.warn = (msg?: unknown) => { warns.push(String(msg)); };
+	try { fn(); } finally { console.warn = orig; }
+	return warns;
+}
+
+test("loadConfig: an absent prose block is ON with the §2/§7.4 defaults", () => {
+	const fx = makeFixture("{}");
+	try {
+		assert.deepEqual(loadConfig(fx.repo)?.prose, {
+			maxSentenceWords: 25,
+			maxParagraphSentences: 6,
+			banned: [...DEFAULT_BANNED],
+			paths: ["*.md", "docs/**/*.md"],
+			reportWords: { implementer: 400, "code-reviewer": 600, verifier: 600, analyst: 800 },
+			decisionWords: 150,
+			decisionEntries: 60,
+		});
+	} finally { fx.cleanup(); }
+});
+
+test("loadConfig: prose false is the only off-switch", () => {
+	const fx = makeFixture('{"prose": false}');
+	try {
+		assert.equal(loadConfig(fx.repo)?.prose, false);
+	} finally { fx.cleanup(); }
+});
+
+test("loadConfig: a full prose block parses every key (partial keys keep their default)", () => {
+	const fx = makeFixture(JSON.stringify({
+		prose: {
+			max_sentence_words: 12,
+			banned: ["foo", "bar baz"],
+			paths: ["specs/**/*.md"],
+			report_words: { implementer: 100, analyst: 200 },
+			decision_words: 80,
+			decision_entries: 20,
+		},
+	}));
+	try {
+		assert.deepEqual(loadConfig(fx.repo)?.prose, {
+			maxSentenceWords: 12,
+			maxParagraphSentences: 6,
+			banned: ["foo", "bar baz"],
+			paths: ["specs/**/*.md"],
+			reportWords: { implementer: 100, analyst: 200 },
+			decisionWords: 80,
+			decisionEntries: 20,
+		});
+	} finally { fx.cleanup(); }
+});
+
+test("loadConfig: an invalid prose value falls back to its default WITH a console warning", () => {
+	const fx = makeFixture(JSON.stringify({ prose: { max_sentence_words: "twenty", max_paragraph_sentences: 0, decision_words: -1, decision_entries: 1.5 } }));
+	try {
+		const warns = withCapturedWarn(() => {
+			assert.deepEqual(loadConfig(fx.repo)?.prose, {
+				maxSentenceWords: 25,
+				maxParagraphSentences: 6,
+				banned: [...DEFAULT_BANNED],
+				paths: ["*.md", "docs/**/*.md"],
+				reportWords: { implementer: 400, "code-reviewer": 600, verifier: 600, analyst: 800 },
+				decisionWords: 150,
+				decisionEntries: 60,
+			});
+		});
+		for (const key of ["max_sentence_words", "max_paragraph_sentences", "decision_words", "decision_entries"]) {
+			assert.ok(warns.some((w) => w.includes(key)), `the rejection of prose.${key} must be warned: ${warns.join(" | ")}`);
+		}
+	} finally { fx.cleanup(); }
+});
+
+test("loadConfig: prose.banned REPLACES the default list; an explicit empty list bans nothing", () => {
+	const one = makeFixture('{"prose": {"banned": ["foo"]}}');
+	try {
+		assert.deepEqual(loadConfig(one.repo)?.prose?.banned, ["foo"]);
+	} finally { one.cleanup(); }
+	const none = makeFixture('{"prose": {"banned": []}}');
+	try {
+		assert.deepEqual(loadConfig(none.repo)?.prose?.banned, [], "an explicit empty list is intentional");
+	} finally { none.cleanup(); }
+	const bad = makeFixture('{"prose": {"banned": "foo"}}');
+	try {
+		const warns = withCapturedWarn(() => {
+			assert.deepEqual(loadConfig(bad.repo)?.prose?.banned, [...DEFAULT_BANNED], "a non-array falls back to the default list");
+		});
+		assert.ok(warns.some((w) => w.includes("prose.banned")));
+	} finally { bad.cleanup(); }
+});
+
+test("loadConfig: prose.paths expands {{variable}} placeholders; an unresolved one warns and stays literal", () => {
+	const ok = makeFixture(JSON.stringify({ vars: { folder: "alpha" }, prose: { paths: ["{{folder}}/notes/*.md"] } }));
+	try {
+		assert.deepEqual(loadConfig(ok.repo)?.prose?.paths, ["alpha/notes/*.md"]);
+	} finally { ok.cleanup(); }
+	const missing = makeFixture(JSON.stringify({ prose: { paths: ["{{nope}}/*.md"] } }));
+	try {
+		const warns = withCapturedWarn(() => {
+			assert.deepEqual(loadConfig(missing.repo)?.prose?.paths, ["{{nope}}/*.md"], "an unresolved entry stays literal (an inert glob)");
+		});
+		assert.ok(warns.some((w) => w.includes("prose.paths") && w.includes("nope")));
+	} finally { missing.cleanup(); }
+});
+
+test("loadConfig: a malformed report_words entry is dropped with a warning; a malformed block defaults", () => {
+	const partial = makeFixture(JSON.stringify({ prose: { report_words: { implementer: 100, verifier: "lots", analyst: 0 } } }));
+	try {
+		const warns = withCapturedWarn(() => {
+			assert.deepEqual(loadConfig(partial.repo)?.prose?.reportWords, { implementer: 100 }, "only the valid entry survives");
+		});
+		assert.equal(warns.filter((w) => w.includes("report_words")).length, 2, "each bad entry is named");
+	} finally { partial.cleanup(); }
+	const block = makeFixture('{"prose": "no"}');
+	try {
+		const warns = withCapturedWarn(() => {
+			assert.deepEqual(loadConfig(block.repo)?.prose, {
+				maxSentenceWords: 25,
+				maxParagraphSentences: 6,
+				banned: [...DEFAULT_BANNED],
+				paths: ["*.md", "docs/**/*.md"],
+				reportWords: { implementer: 400, "code-reviewer": 600, verifier: 600, analyst: 800 },
+				decisionWords: 150,
+				decisionEntries: 60,
+			}, "a non-object, non-false block falls back to the defaults");
+		});
+		assert.ok(warns.some((w) => w.includes("prose")));
+	} finally { block.cleanup(); }
 });
