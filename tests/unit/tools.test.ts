@@ -251,6 +251,8 @@ test("dispatch(implementer) warns on the ticket body's prose findings and shows 
 		assert.ok(t.includes("banned-word") && t.includes("Line one is very clear."), `the first finding is shown with its rule:\n${t}`);
 		assert.ok(t.includes("Line five is very clear."), `the fifth finding is shown:\n${t}`);
 		assert.ok(!t.includes("Line six is very clear.") && !t.includes("Line seven is very clear."), `only five findings are shown:\n${t}`);
+		assert.ok(!t.includes("body truncated"), `a body under the cap carries no truncation note:\n${t}`);
+		assert.ok(!t.includes("[hit"), `single-hit lines carry no per-hit marker:\n${t}`);
 	} finally { fx.cleanup(); }
 });
 
@@ -309,6 +311,71 @@ test("dispatch(implementer) never warns while prose is switched off (prose: fals
 		assert.equal(res.isError ?? false, false, `the off-switch never refuses:\n${t}`);
 		assert.ok(t.includes(`DISPATCHED implementer #${n}`), t);
 		assert.ok(!t.includes("WARNING"), `prose: false never warns, findings or not:\n${t}`);
+	} finally { fx.cleanup(); }
+});
+
+/** Clean filler: blank-line-separated short sentences, none flagged by the lint.
+ * Padding that keeps a huge body's linted window free of findings. */
+function cleanFiller(minChars: number): string {
+	const units: string[] = [];
+	let n = 0;
+	while (n < minChars) {
+		const u = `Filler sentence number ${units.length + 1} holds clean words.`;
+		units.push(u);
+		n += u.length + 2;
+	}
+	return units.join("\n\n");
+}
+
+test("dispatch(implementer) lints only the first 16384 characters of a huge body and says so (#209)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The finding sits past the 16384-character cap: the uncapped lint would show it.
+		const n = createIssue(fx, "A huge body", `${cleanFiller(17000)}\n\nLine one is very clear.`);
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		const t = textOf(res);
+		assert.equal(res.isError ?? false, false, t);
+		assert.ok(t.includes("WARNING prose"), `the receipt carries a WARNING block:\n${t}`);
+		assert.ok(t.includes("holds no finding(s)"), `the block reports the empty linted window:\n${t}`);
+		assert.ok(t.includes("body truncated"), `the block names the truncation:\n${t}`);
+		assert.ok(!t.includes("Line one is very clear."), `the finding past the cap is not linted:\n${t}`);
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(implementer) carries the truncation note beside real findings of a huge body (#209)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The finding rides inside the cap; the padding pushes the body past it.
+		const n = createIssue(fx, "Findings then padding", `Line one is very clear.\n\n${cleanFiller(17000)}`);
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		const t = textOf(res);
+		assert.equal(res.isError ?? false, false, t);
+		assert.ok(t.includes("holds 1 finding(s)"), `the block names the finding count:\n${t}`);
+		assert.ok(t.includes("Line one is very clear."), `the in-window finding is shown:\n${t}`);
+		assert.ok(t.includes("body truncated"), `the block names the truncation:\n${t}`);
+		assert.ok(!t.includes("showing the first"), `one finding needs no findings-truncation head:\n${t}`);
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(implementer) marks duplicate receipt lines with a per-hit marker (#209)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// One sentence, the same banned term twice: two findings, one rendered line each.
+		const n = createIssue(fx, "A repeated term", "Line one is very clear, and very obvious.");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		const t = textOf(res);
+		assert.equal(res.isError ?? false, false, t);
+		assert.ok(t.includes("holds 2 finding(s)"), `the count stays correct:\n${t}`);
+		const bannedLines = t.split("\n").filter((l) => l.includes("banned-word"));
+		assert.equal(bannedLines.length, 2, `exactly two finding lines, one per hit:\n${t}`);
+		assert.ok(bannedLines.every((l) => /\[hit \d\/2\]$/.test(l)), `each duplicate line carries a per-hit marker:\n${t}`);
+		assert.notEqual(bannedLines[0], bannedLines[1], `the identical lines stay distinguishable:\n${t}`);
 	} finally { fx.cleanup(); }
 });
 
