@@ -1357,6 +1357,57 @@ test("dispatch(analyst) plans from a spec, writes no ticket, records a done entr
 	} finally { fx.cleanup(); }
 });
 
+// --- the plan lint's prose rule at the call site (#205) -------------------------------
+// Spec 2026-12-13 §4.1: the plan loop lints every ticket block with the configured prose
+// block; a finding is a lint error naming the ticket. These runs prove the config flows
+// through the analystCompletion call site — and that `prose: false` silences it there.
+
+async function analystPlanLint(extraConfig: Record<string, unknown>): Promise<string[]> {
+	const base = { base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" };
+	const fx = makeFixture(JSON.stringify({ ...base, ...extraConfig }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The plan file already exists (the fake analyst writes none): one well-formed
+		// ticket whose Why line holds the banned "very" and "robust", nothing else.
+		const planFile = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(path.dirname(planFile), { recursive: true });
+		writeFileSync(planFile, [
+			"# Plan", "",
+			"## Ticket: Widget", "",
+			"Why: the widget is very robust.", "",
+			"- [ ] it works",
+			"Depends on: none",
+			"Size: S",
+			"Visual: no",
+			"",
+			"## Out of scope",
+			"- sync",
+			"",
+		].join("\n"));
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, "analyst-prd-md");
+		// completeChild finishes the entry BEFORE the completer writes plan.json — poll.
+		const deadline = Date.now() + 20_000;
+		for (;;) {
+			const rec = readPlanRecord(ctx.stateDir);
+			if (rec) return rec.lint;
+			if (Date.now() > deadline) throw new Error("no plan record appeared within 20 s");
+			await new Promise((r) => setTimeout(r, 100));
+		}
+	} finally { fx.cleanup(); }
+}
+
+test("dispatch(analyst) lints the plan with the configured prose block; prose: false silences the findings (#205)", async () => {
+	// the default block is ON: the two banned terms of the Why line are lint errors
+	// naming the ticket, each quoting the whole sentence
+	const msg = 'ticket "Widget": line 3 banned-word: Why: the widget is very robust.';
+	assert.deepEqual(await analystPlanLint({}), [msg, msg]);
+	// `prose: false` removes the rule at the call site: the same plan lints green
+	assert.deepEqual(await analystPlanLint({ prose: false }), []);
+});
+
 // ---------------------------------------------------------------------------
 // Scenario-writer dispatch (dark-factory spec §4; ticket #11).
 // ---------------------------------------------------------------------------
