@@ -434,6 +434,18 @@ THEIRS` — the composed file on stdout rc 0, the conflict reason on stderr rc 1
 loop's `## Ledger` section and the `devloop_status` ledger section arrive with their own
 tickets (spec §3–§7).
 
+The train-shape leg (ticket #215) closes the git-layer hole the row-level checks cannot see.
+Git's line merge can absorb a ledger edit without any conflict: the hunks never touch, so the
+union resolver never runs. One branch deletes a row while another branch's move hunk re-adds
+it elsewhere, and the train carries the deleted row. Opposing moves can likewise leave two
+copies of one row on the train.
+
+The leg reads each branch's OWN stacked range, never the cumulative base..train-top range. A
+key a branch deleted yet the train carries is a RESURRECTION, naming the deleting branch. A
+key counted twice on the train is a DUPLICATION, naming the branch that raised the count — or
+none when the copies predate it. The verdicts live in `extension/src/ledger-train.ts` (pure
+node, unit-tested); an unparsable range snapshot fails closed.
+
 **Session folders** (spec 2026-12-10-state-dir-variables). `notes_dir` and `reports_dir`
 expand project variables, so each product (or each model run) has its own notes and reports:
 `"notes_dir": "~/.multipi/oneshot/notes/{{sandbox}}"`. The state files (`dispatch.json`,
@@ -1083,6 +1095,12 @@ The **batch gate** (`devloop_gate` / `gate-train.sh`) runs the checks from the M
 `heavy.sh`, the scenario stage last (store on). Whenever `docs.prd` is set a built-in `ledger`
 check runs on the train top too (ticket #189, §6): a red ledger is a red check like any other;
 `docs.prd` unset skips it with one line in the gate output and `$logs/train-ledger.log`.
+
+The built-in ledger check carries the train-shape leg (ticket #215). It measures each
+branch's own stacked range — the attribution ranges of #189 — never the cumulative train-top
+range. A deleted row the train carries again, or one row in two copies, reddens the check
+naming the accountable branch. An unparsable range snapshot fails closed. The engine is
+`extension/src/ledger-train.ts`; the gate invokes it on the chain of ledger snapshots.
 
 Whenever the `prose` block is not `false`, a built-in `prose` check runs on the train top too
 (ticket #206, plain-language spec §4.2). It runs `scripts/prose-lint.sh --diff <base>` on the
