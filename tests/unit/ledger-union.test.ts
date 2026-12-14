@@ -261,6 +261,42 @@ test("a row moved down on one side and deleted on the other refuses (no resurrec
 	assert.ok(reason.includes("Beta feature"), `the reason must name the row: ${reason}`);
 });
 
+test("a row BOTH sides moved to the same new position resolves (the coordinated move)", () => {
+	// The guard's boundary in the other direction: a coordinated relocation — both branches
+	// carry the same move (the cherry-pick shape down a stacked train) — RESOLVES at the
+	// moved position. Removal is read from the FILES: a row in both files was removed by
+	// nobody, so the verdict cannot fire. A region-local removal reading false-refused
+	// exactly this shape — the vacated base slot "drops" the row while both sides' copies
+	// re-enter as insertions.
+	const moved = BASE3.replace(
+		"- [ ] Alpha feature — #61\n- [ ] Beta feature\n- [ ] Gamma feature — #62",
+		"- [ ] Gamma feature — #62\n- [ ] Alpha feature — #61\n- [ ] Beta feature",
+	);
+	const text = okText(ledgerUnion(BASE3, moved, moved));
+	assert.ok(
+		text.indexOf("- [ ] Gamma feature — #62\n") < text.indexOf("- [ ] Alpha feature — #61\n"),
+		`the moved row lands ahead of the rows it passed: ${JSON.stringify(text)}`,
+	);
+	assert.equal(text.match(/Gamma feature/g)?.length, 1, `exactly one Gamma row: ${JSON.stringify(text)}`);
+});
+
+test("a row one side moved and the other side left be resolves at the moved position", () => {
+	// The most ordinary stacked-train shape: one branch relocates a row, its sibling never
+	// touches it. The mover's file CARRIES the row (moved, not deleted) and the sibling's
+	// file carries it unchanged — no side removed it — so the move applies. A region-local
+	// removal reading false-refused this shape too (the vacated base slot "dropped" the row
+	// against the mover's own copy).
+	const ours = BASE3.replace(
+		"- [ ] Alpha feature — #61\n- [ ] Beta feature\n- [ ] Gamma feature — #62",
+		"- [ ] Gamma feature — #62\n- [ ] Alpha feature — #61\n- [ ] Beta feature",
+	);
+	const text = okText(ledgerUnion(BASE3, ours, BASE3));
+	assert.ok(
+		text.indexOf("- [ ] Gamma feature — #62\n") < text.indexOf("- [ ] Alpha feature — #61\n"),
+		`the move applies: ${JSON.stringify(text)}`,
+	);
+});
+
 test("an ambiguous row (two candidates for one base row) refuses", () => {
 	// The regression: a split/duplicated row mis-pairs against the other side's edit.
 	const ours = swap(

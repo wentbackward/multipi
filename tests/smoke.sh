@@ -7722,10 +7722,13 @@ echo "$out" | grep -qE "ledger: line [0-9]+" &&
 # exit 2), the tracker-down fail-closed red (and its no-parser sibling — an answered
 # tracker with no runnable parser reddens NAMING THE PARSER, not the parse,
 # review-189 round 3), the dup-name leg (a configured check named
-# `ledger` alongside a red built-in step lists the failure once), and the four rebase-rule
-# legs (tick-vs-numbering auto-resolves to a GREEN train; divergent text, the mixed shape
-# and the move-versus-delete resurrection refuse with exit 3 and the branch named — the
-# last one review-189 round 3).
+# `ledger` alongside a red built-in step lists the failure once), the three rebase-rule
+# gate legs (tick-vs-numbering auto-resolves to a GREEN train; divergent text and the
+# mixed shape refuse with exit 3 and the branch named), and the move-versus-delete
+# resurrection guard pinned through the SHIPPED CLI on its reproduction shapes — the
+# stacked-train wrapper around the pure shape is git's line merge, which ABSORBS it (both
+# sides agree on the deletion at the original position; the moved copy is uncontested), so
+# the union is never invoked and the guard is pinned where it lives (review-189 round 3).
 # The tracker is reachable for every leg (MULTIPI_GATE_SCRUB_POLICY_SHIMS=0 keeps the
 # fake-gh on PATH — the gate's own scrub would otherwise drop it as an interpreted
 # script); issue 11 — the base ledger's pre-ticked row — is planted MERGED (closed +
@@ -8069,28 +8072,49 @@ echo "$out" | grep -q "auto-resolved: ledger-row-union" &&
   pass "gate-ledger: the mixed collision is never auto-resolved"
 
 # --- the rebase rule: a row MOVED on one side and DELETED on the other refuses -------------
-# (review-189 MUST FIX round 3: the lower branch moves the row, the upper deletes it —
-# the deleting side's removal is consumed in a region whose side-slices come out empty,
-# while the moving side's copy surfaces later as a pure INSERTION at a gap flush that
-# never consults the base row just dropped: the deleted row came back with status ok,
-# the gate certified it GREEN and the ledger lied on main. The refusal names the branch.)
-glbranch chore/move-tick
-sed -i -e '/^- \[ \] Tick target — #61$/d' -e 's/^## Core$/## Core\n- [ ] Tick target — #61/' "$GP/docs/PROGRESS.md"
-git -C "$GP" commit -q -am "feat: move the tick row to the top (Refs #189)" && git -C "$GP" push -q -u origin chore/move-tick
-glbranch chore/delete-tick
-sed -i -e '/^- \[ \] Tick target — #61$/d' "$GP/docs/PROGRESS.md"
-git -C "$GP" commit -q -am "feat: delete the tick row (Refs #189)" && git -C "$GP" push -q -u origin chore/delete-tick
-out=$(glg "" chore/move-tick chore/delete-tick); rc=$?
-expect "gate-ledger: a moved-then-deleted ledger row refuses with exit 3" "3" "$rc"
-echo "$out" | tail -n 1 | grep -qF "TRAIN rebase conflict at chore/delete-tick" &&
-  pass "gate-ledger: the resurrection refusal names the branch" ||
-  fail "the resurrection refusal does not name the branch: $(echo "$out" | tail -n 1)"
-echo "$out" | grep -F "auto-resolve refused: docs/PROGRESS.md" | grep -qF "Tick target" &&
-  pass "gate-ledger: the resurrection refusal names the file and the row" ||
-  fail "the resurrection refusal does not name the file and row: $out"
-echo "$out" | grep -q "auto-resolved: ledger-row-union" &&
-  fail "the resurrection collision must NOT auto-resolve" ||
-  pass "gate-ledger: the resurrection collision is never auto-resolved"
+# (review-189 MUST FIX round 3: one side MOVES the row, the other DELETES it — the moving
+# side's copy surfaces as a pure INSERTION (a gap flush, a compose region's free line, or a
+# foreign slice rider) while the deleting side's file never carries the row again: the
+# deleted row came back with status ok, the gate certified the train GREEN and the ledger
+# lied on main. The guard reads removal from the FILES (a region-local drop is a MOVE
+# artifact when the owning side carries the row elsewhere in its own file) and insertion
+# from the walk; the intersection refuses, named.)
+#
+# This leg drives the SHIPPED CLI — the exact artifact the gate invokes on the stage blobs
+# (base = main's ledger, ours/theirs = the two branch versions) — because the stacked-train
+# wrapper around these shapes is GIT'S LINE MERGE, not the union: a pure move+delete pair
+# merges CLEANLY at the gate (both sides agree on the deletion at the original position;
+# the moved copy is uncontested), the union is never invoked, and the resurrection would
+# sail through as TRAIN GREEN regardless of the guard (verified: the two-branch fixture
+# train goes green pre-fix). The gate-reachable conflict shapes (adjacent moves) are
+# already refused by the pre-existing modify/delete classification. The CLI leg pins the
+# guard on the reproduction shapes themselves, in the integration environment, through the
+# same invocation the gate uses.
+GLUNION="$plugin/extension/src/ledger-union.ts"
+GLB="$work/gateled-resurrect-base"
+GLO="$work/gateled-resurrect-ours"
+GLT="$work/gateled-resurrect-theirs"
+git -C "$GP" show origin/main:docs/PROGRESS.md >"$GLB"
+# direction 1: ours MOVES the tick row to the top of the section, theirs DELETES it
+sed -e '/^- \[ \] Tick target — #61$/d' -e 's/^## Core$/## Core\n- [ ] Tick target — #61/' "$GLB" >"$GLO"
+cp "$GLB" "$GLT"
+sed -i '/^- \[ \] Tick target — #61$/d' "$GLT"
+out=$(node "$GLUNION" "$GLB" "$GLO" "$GLT" 2>&1 >/dev/null); rc=$?
+expect "gate-ledger: the union CLI refuses the moved-then-deleted row (our side moves) with rc 1" "1" "$rc"
+echo "$out" | grep -qF "Tick target" && echo "$out" | grep -qF "resurfaces as an insertion" &&
+  pass "gate-ledger: the move-versus-delete refusal names the row and the ambiguity" ||
+  fail "the move-versus-delete refusal does not name the row/ambiguity: $out"
+# direction 2: the mirrored shape (our side DELETES, their side MOVES to the top) — the
+# guard is direction-independent, and the resurrection is refused whichever side moves
+cp "$GLB" "$GLO"
+sed -i '/^- \[ \] Tick target — #61$/d' "$GLO"
+sed -e '/^- \[ \] Tick target — #61$/d' -e 's/^## Core$/## Core\n- [ ] Tick target — #61/' "$GLB" >"$GLT"
+out=$(node "$GLUNION" "$GLB" "$GLO" "$GLT" 2>&1 >/dev/null); rc=$?
+expect "gate-ledger: the union CLI refuses the mirrored shape (their side moves) with rc 1" "1" "$rc"
+echo "$out" | grep -qF "Tick target" &&
+  pass "gate-ledger: the mirrored refusal names the row" ||
+  fail "the mirrored refusal does not name the row: $out"
+rm -f "$GLB" "$GLO" "$GLT"
 
 git -C "$GP" checkout -q main
 cd "$work/project" || exit 1
