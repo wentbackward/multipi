@@ -312,6 +312,15 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `docs` | object | `{}` | the spec-ledger feature (spec 2026-12-12 §1): the PRD file(s) and the ledger file |
 | `docs.prd` | path \| path[] | (unset) | the PRD or spec files — the intent; read-only to the loop; expands variables; unset leaves the whole feature dormant ("The docs keys" below) |
 | `docs.ledger` | path | `docs/PROGRESS.md` when `docs.prd` is set | the ledger file — one markdown row per requirement; expands variables; the default applies only when `docs.prd` is set |
+| `prose` | object \| false | on, with the defaults | the STE-lite prose lint (plain-language spec 2026-12-13 §2): `false` is the only off-switch — it turns every part of the spec off; an absent block is ON with the defaults |
+| `prose.max_sentence_words` | number | `25` | rule 1: the sentence word ceiling |
+| `prose.max_paragraph_sentences` | number | `6` | rule 2: the paragraph sentence ceiling |
+| `prose.banned` | string[] | the §1 list of the plain-language spec | rule 5: whole word or phrase, case ignored; an explicit list REPLACES the default |
+| `prose.paths` | glob[] | `["*.md", "docs/**/*.md"]` | the files the gate check reads; expands variables ("Variables" below) |
+| `prose.report_words` | object | `{"implementer": 400, "code-reviewer": 600, "verifier": 600, "analyst": 800}` | per-role report budgets (plain-language spec §5); a role not named has no budget; an explicit map REPLACES the default |
+| `prose.report_words.<role>` | number | — | one role's report budget in words |
+| `prose.decision_words` | number | `150` | the longest entry `scripts/decision.sh` accepts (plain-language spec §7.4) |
+| `prose.decision_entries` | number | `60` | entries after Standing decisions before `decisions: compact` (plain-language spec §7.4) |
 | `vars` | object | `{}` | project variables for the path keys that expand `{{name}}` ("Variables" below); read from the MAIN repo root; an entry with an invalid or reserved name, or a wrong shape, is dropped with a console warning |
 | `vars.<name>` | string \| object | — | a fixed value, or `{ "file": … }`; `name` matches `[a-z][a-z0-9_]*`; `spec` is reserved |
 | `vars.<name>.file` | string | — | a repo path (relative to the MAIN repo root, inside it): the value is the file's first line, trimmed |
@@ -328,7 +337,7 @@ matching `[a-z][a-z0-9_]*`; a single-brace glob (`*.{html,css}`) and `${name}` a
   file, and a file outside the repo leave the variable UNSET, with a console warning that
   names the variable and never the value. A variable is never the output of a command.
 - **Keys that expand** (a closed list): `plan.design_direction`, `docs.prd`, `docs.ledger`,
-  `stages[].paths`,
+  `prose.paths`, `stages[].paths`,
   `stages[].trusted_paths`. `stages[].prepare` is NOT rewritten: each value is exported to
   the command as `MULTIPI_VAR_<NAME>` (§13). Every other key is literal. No gate key expands
   variables (`checks`, `gate_setup`, `scenarios.*`, `policy.*`, `heavy.*`, `merge.*`,
@@ -932,6 +941,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red, over-bound child, or wake-inbox intent past grace · 4 bad usage / unreadable state |
 | `scripts/policy-shims/{git,gh}` | 126 denied, asked or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable) · anything else the real binary's own exit |
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
+| `scripts/prose-lint.sh` | 0 clean (or `prose: false` — the off-switch checks nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
 
 ## 13. Environment seams
