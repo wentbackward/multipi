@@ -216,6 +216,102 @@ test("dispatch brief carries no review-mission block for a ticket with no stored
 	}
 });
 
+// --- prose findings in the ticket body (#209): the dispatch warns, never refuses -----.
+//
+// Spec 2026-12-13 §4.4 item 4: every ticket passes through dispatch, so the implementer
+// receipt lints the ticket body and carries a WARNING block (the count and the first 5
+// findings); the dispatch proceeds regardless (tickets opened before the lint existed
+// must still run). `prose: false` and a clean body warn nothing.
+
+/** Seven one-sentence units, each holding one banned term ("very"): seven banned-word
+ * findings on lines 1, 3, 5, 7, 9, 11, 13 — blank lines keep every unit alone (one
+ * sentence per unit: no long-paragraph finding, the count is exactly 7). */
+const PROSE_FINDINGS_BODY = [
+	"Line one is very clear.",
+	"Line two is very clear.",
+	"Line three is very clear.",
+	"Line four is very clear.",
+	"Line five is very clear.",
+	"Line six is very clear.",
+	"Line seven is very clear.",
+].join("\n\n");
+
+test("dispatch(implementer) warns on the ticket body's prose findings and shows at most the first five (#209)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "A body the lint flags", PROSE_FINDINGS_BODY);
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		const t = textOf(res);
+		assert.equal(res.isError ?? false, false, t);
+		assert.ok(t.includes("WARNING prose"), `the receipt carries a WARNING block:\n${t}`);
+		assert.ok(t.includes("7 finding(s)"), `the block names the finding count:\n${t}`);
+		assert.ok(t.includes("showing the first 5"), `the block names the truncation:\n${t}`);
+		assert.ok(t.includes("banned-word") && t.includes("Line one is very clear."), `the first finding is shown with its rule:\n${t}`);
+		assert.ok(t.includes("Line five is very clear."), `the fifth finding is shown:\n${t}`);
+		assert.ok(!t.includes("Line six is very clear.") && !t.includes("Line seven is very clear."), `only five findings are shown:\n${t}`);
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(implementer) proceeds despite the findings: the child spawns and the state entry runs (#209)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	// A slow fake child (FAKE_PI_MODE=sleep) keeps the entry observable as running —
+	// the fast default child (0.1 s) could finish before the assertion reads the state.
+	process.env.FAKE_PI_MODE = "slow";
+	process.env.FAKE_PI_SLEEP = "30";
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Proceeds despite findings", PROSE_FINDINGS_BODY);
+		const pending = call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		const res = await pending;
+		const t = textOf(res);
+		assert.equal(res.isError ?? false, false, `the findings do not refuse the dispatch:\n${t}`);
+		assert.ok(t.includes(`DISPATCHED implementer #${n}`), t);
+		assert.ok(t.includes("WARNING prose"), `the warning still rides the receipt:\n${t}`);
+		const entry = readState(ctx.stateDir)[String(n)];
+		assert.equal(entry?.status, "running", "the state entry is running despite the findings");
+		assert.equal(entry?.role, "implementer", "the entry is the implementer");
+		assert.ok((entry?.pid ?? 0) > 0, `the child actually spawned (pid ${entry?.pid})`);
+		// Cleanup: cancel aborts the child's process tree (spawnPi's abort kill), so the
+		// 30 s sleeper does not outlive the test.
+		cancelImpl(ctx, String(n));
+	} finally {
+		delete process.env.FAKE_PI_MODE;
+		delete process.env.FAKE_PI_SLEEP;
+		fx.cleanup();
+	}
+});
+
+test("dispatch(implementer) adds no warning line to a clean ticket body (#209)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "A clean ticket", "Build the widget. It snaps into the bracket.");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		const t = textOf(res);
+		assert.equal(res.isError ?? false, false, t);
+		assert.ok(t.includes(`DISPATCHED implementer #${n}`), t);
+		assert.ok(!t.includes("WARNING"), `a clean body adds no warning line:\n${t}`);
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(implementer) never warns while prose is switched off (prose: false) (#209)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: false, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Findings ignored while off", PROSE_FINDINGS_BODY);
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		const t = textOf(res);
+		assert.equal(res.isError ?? false, false, `the off-switch never refuses:\n${t}`);
+		assert.ok(t.includes(`DISPATCHED implementer #${n}`), t);
+		assert.ok(!t.includes("WARNING"), `prose: false never warns, findings or not:\n${t}`);
+	} finally { fx.cleanup(); }
+});
+
 // --- model inheritance (#130): a child rides the parent session's model ------
 //
 // The verifier path is the lightest end-to-end dispatch (no ticket, no worktree,
