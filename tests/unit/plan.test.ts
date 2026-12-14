@@ -5,6 +5,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, planOwes, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, PLAN_RECORD_FILE, type PlanRecord, type PlanStages } from "../../extension/src/plan.ts";
 import { allStages, defaultProseConfig, parsePlanBlock, proseRules, BUILTIN_PLAN_STAGES } from "../../extension/src/config.ts";
+import { PROSE_LINT_CHAR_CAP } from "../../extension/src/prose.ts";
 
 const ticket = (title: string, extra = "", deps = "none", visual = "no") =>
 	`## Ticket: ${title}\n\nWhy: it is needed.\n\n- [ ] it works\n${extra}\nDepends on: ${deps}\nSize: S\nVisual: ${visual}\n`;
@@ -272,8 +273,8 @@ test("#205 plan lint: each prose finding of a ticket block is an error naming th
 	const errs = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: rules });
 	assert.equal(errs.length, 4);
 	assert.match(errs[0], /^ticket "Widget": line 3 long-sentence: Why: the service is very robust/);
-	assert.match(errs[1], /^ticket "Widget": line 3 banned-word: Why: the service is very robust/);
-	assert.match(errs[2], /^ticket "Widget": line 3 banned-word: Why: the service is very robust/);
+	assert.match(errs[1], /^ticket "Widget": line 3 banned-word: Why: the service is very robust.* \[hit 1\/2\]$/);
+	assert.match(errs[2], /^ticket "Widget": line 3 banned-word: Why: the service is very robust.* \[hit 2\/2\]$/);
 	assert.match(errs[3], /^ticket "Widget": line 3 banned-word: Note that the cache clears every night\.$/);
 	assert.ok(errs.every((e) => e.startsWith('ticket "Widget"')), "the clean ticket adds no error");
 	// custom rules shift the findings: a higher ceiling lifts the long sentence, and the
@@ -294,4 +295,39 @@ test("#205 plan lint: the prose option absent or false yields no prose error; a 
 	const rules = proseRules(defaultProseConfig());
 	if (rules === false) throw new Error("unreachable: the default prose block is on");
 	assert.deepEqual(lintPlan(parsePlan(GOOD), { specHeadings: HEADS, prose: rules }), [], "the GOOD fixture's prose is clean under the configured rules");
+});
+
+// review-205 SHOULD FIX 1: the plan lint inherits #209's quadratic engine shape on a
+// degenerate block, so the block is linted only to the shared character window, and the
+// cut is an error (a silent cap would read as a clean block).
+test("#205 plan lint: a ticket block past the 16 KiB window is linted to the cut, and the cut is an error", () => {
+	const rules = proseRules(defaultProseConfig());
+	if (rules === false) throw new Error("unreachable: the default prose block is on");
+	// The filler is one-sentence paragraphs — clean under the rules. The banned "actually"
+	// sits one paragraph PAST the window: the cut must hide it from the engine.
+	const fillerPara = "The cache clears nightly.";
+	const late = "The widget uses actually.";
+	const fillerCount = Math.ceil(PROSE_LINT_CHAR_CAP / (fillerPara.length + 2)) + 5;
+	const filler = Array.from({ length: fillerCount }, () => fillerPara).join("\n\n");
+	const plan = parsePlan([
+		"# Plan", "",
+		"## Ticket: Widget", "",
+		"Why: the widget is very robust.", "",
+		filler, "",
+		late, "",
+		"- [ ] it works",
+		"Depends on: none",
+		"Size: S",
+		"Visual: no",
+		"",
+		"## Out of scope",
+		"- sync",
+		"",
+	].join("\n"));
+	// fixture sanity: the late banned word really does sit past the window
+	assert.ok(plan.tickets[0].text.indexOf(late) > PROSE_LINT_CHAR_CAP, "fixture: the late banned word sits past the window");
+	const errs = lintPlan(plan, { prose: rules });
+	assert.ok(errs.some((e) => e.includes(`only the first ${PROSE_LINT_CHAR_CAP} characters were linted`)), `the cut is an error: ${errs.join(" | ")}`);
+	assert.ok(errs.some((e) => e.includes("very robust")), "the pre-cut finding still fires");
+	assert.ok(!errs.some((e) => e.includes("actually")), "the post-cut banned word is never linted");
 });

@@ -61,6 +61,12 @@ export interface ProseRules {
 export const DEFAULT_MAX_SENTENCE_WORDS = 25;
 export const DEFAULT_MAX_PARAGRAPH_SENTENCES = 6;
 
+/** The character window an untrusted call site lints (ticket #209 review round; reused
+ * by the plan lint of #205): the engine runs quadratic time on degenerate bodies — a
+ * 64 KB body once blocked the event loop for seconds. The cap bounds that synchronous
+ * cost; a call site reports the cut, never silently drops what lies past it. */
+export const PROSE_LINT_CHAR_CAP = 16 * 1024;
+
 /** The default banned list: the spec §1 list verbatim (sixteen terms — the ticket #204
  * body says "fifteen"; the spec list governs, DECISIONS.md 2026-12-14). */
 export const DEFAULT_BANNED: readonly string[] = [

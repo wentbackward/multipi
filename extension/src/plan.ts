@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { updateJsonFile } from "./state.ts";
-import { lintProse, type ProseRules } from "./prose.ts";
+import { lintProse, PROSE_LINT_CHAR_CAP, type ProseRules } from "./prose.ts";
 
 export const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -179,7 +179,9 @@ export const isFoundation = (title: string): boolean => /^design foundation\b/i.
  * (5) a spec heading the coverage omits, or a coverage line naming no ticket of the plan;
  * (6) a ticket no coverage line names; (7) the design rules; (8) a prose finding of a
  * ticket block when `prose` carries rules (the error names the ticket, the line inside
- * the block, the rule and the quote). Classes 5, 6 and the Coverage
+ * the block, the rule and the quote; a block past the shared 16384-character window is
+ * linted to the cut, the cut an error of its own; identical lines carry `[hit i/m]`).
+ * Classes 5, 6 and the Coverage
  * half of 4 apply only with `specHeadings`.
  */
 export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
@@ -206,9 +208,27 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 		}
 		// The prose rule (plain-language spec 2026-12-13 §4.1, ticket #205): the whole
 		// ticket block is the subject; every finding names the ticket and its line inside.
+		// The window is the shared #209 cap: a degenerate block is linted only to the cut,
+		// and the cut is an error — a silent cap would read as a clean block. Findings
+		// sharing one rendered line carry the #209 `[hit i/m]` marker (review-205 nit).
 		if (o.prose) {
-			for (const f of lintProse(t.text, o.prose)) {
-				errors.push(`${where}: line ${f.line} ${f.rule}: ${f.quote}`);
+			const truncated = t.text.length > PROSE_LINT_CHAR_CAP;
+			if (truncated) {
+				errors.push(`${where}: the block is longer than the prose lint window — only the first ${PROSE_LINT_CHAR_CAP} characters were linted (trim the block)`);
+			}
+			const findings = lintProse(truncated ? t.text.slice(0, PROSE_LINT_CHAR_CAP) : t.text, o.prose);
+			const size = new Map<string, number>();
+			for (const f of findings) {
+				const key = `${f.line}|${f.rule}|${f.quote}`;
+				size.set(key, (size.get(key) ?? 0) + 1);
+			}
+			const seenKey = new Map<string, number>();
+			for (const f of findings) {
+				const key = `${f.line}|${f.rule}|${f.quote}`;
+				const n = (seenKey.get(key) ?? 0) + 1;
+				seenKey.set(key, n);
+				const line = `${where}: line ${f.line} ${f.rule}: ${f.quote}`;
+				errors.push((size.get(key) ?? 1) > 1 ? `${line} [hit ${n}/${size.get(key)}]` : line);
 			}
 		}
 		seen.push(norm(t.title));

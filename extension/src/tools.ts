@@ -58,7 +58,7 @@ import {
 import { runGateTrain, type GateOutcome } from "./gate.ts";
 import { runMergeTrain, type MergeOutcome } from "./merge.ts";
 import { formatTarget, applyFormat } from "./formatter.ts";
-import { lintProse, type ProseFinding } from "./prose.ts";
+import { lintProse, PROSE_LINT_CHAR_CAP, type ProseFinding } from "./prose.ts";
 import { resolveToolTimeoutMs, timeoutText, withTimeout } from "./liveness.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -245,12 +245,6 @@ function writeReportFile(ctx: ToolContext, key: string, res: ChildResult): void 
 
 /** How many findings the dispatch warning shows (spec §4.4 item 4: "the count and the first 5 findings"). */
 const PROSE_WARNING_SHOWN = 5;
-
-/** The body window the dispatch lints (#209 review round): the lint engine runs quadratic
- * time on degenerate bodies, and a 64 KB body blocked the event loop for seconds per
- * dispatch. The cap bounds that synchronous cost; findings past the cut are reported as
- * not linted, never silently dropped. */
-const PROSE_LINT_CHAR_CAP = 16 * 1024;
 
 /** Render the findings as receipt lines. Findings sharing one rendered line (the same
  * line, rule and quote — one sentence holding the same banned term twice) form a group,

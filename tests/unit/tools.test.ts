@@ -1403,7 +1403,9 @@ test("dispatch(analyst) lints the plan with the configured prose block; prose: f
 	// the default block is ON: the two banned terms of the Why line are lint errors
 	// naming the ticket, each quoting the whole sentence
 	const msg = 'ticket "Widget": line 3 banned-word: Why: the widget is very robust.';
-	assert.deepEqual(await analystPlanLint({}), [msg, msg]);
+	// the two banned terms of one sentence share the line, rule and quote: they group,
+	// and each carries the #209 [hit i/m] marker (review-205 nit)
+	assert.deepEqual(await analystPlanLint({}), [`${msg} [hit 1/2]`, `${msg} [hit 2/2]`]);
 	// `prose: false` removes the rule at the call site: the same plan lints green
 	assert.deepEqual(await analystPlanLint({ prose: false }), []);
 });
