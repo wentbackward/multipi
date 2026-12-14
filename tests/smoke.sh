@@ -994,14 +994,21 @@ EOF
 # candidate ($scripts_dir/../extension/src) is absent, leaving one INCOMPLETE candidate
 # (config.ts only) in the project: a probe that accepts config.ts alone reads it as
 # runnable and dies inside the stage (exit 2); the symmetric probe degrades to
-# pre-stage behaviour and the train still gates green.
+# pre-stage behaviour and the train still gates green. The incomplete candidate ALSO
+# carries the modules the gate's BUILT-IN checks resolve (ticket #206: vars-cli.ts
+# anchors dl_ext_src; prose-gate.ts and its import closure feed the prose selector) —
+# in the wild the extension source is always present, so the built-in checks find
+# their engine even while the stage probe degrades. What the candidate must NOT carry
+# is the stage's scenarios.ts / scenario-run.ts: those are what keep it incomplete.
 git checkout -q -B feat/11-probe origin/main
 gate_store_cfg
 git add -A && git commit -q -m "feat: store on, probe pin (Refs #11)" && git push -q -u origin feat/11-probe
 rm -rf "$work/scriptscopy" && cp -r "$plugin/scripts" "$work/scriptscopy"
 probe_ext="$work/project/.pi/extensions/multipi-devloop/src"
 mkdir -p "$probe_ext"
-cp "$plugin/extension/src/config.ts" "$probe_ext/config.ts"
+for f in vars-cli.ts prose-gate.ts config.ts vars.ts prose.ts stages.ts state.ts; do
+  cp "$plugin/extension/src/$f" "$probe_ext/$f"
+done
 rm -f "$work/gjudge-ran" "$work/home/project/train-green.txt"
 out=$(bash "$work/scriptscopy/gate-train.sh" feat/11-probe 2>&1)
 rc=$?
