@@ -7719,10 +7719,13 @@ echo "$out" | grep -qE "ledger: line [0-9]+" &&
 # (the skip line in BOTH the gate output and $logs/train-ledger.log, located through the
 # logdir= field of gate-last.txt), the both-sides-absent red, the deletion red, the
 # unresolvable-placeholder red (rc 1 — the gate's exit table is unchanged, NOT a config
-# exit 2), the tracker-down fail-closed red, the dup-name leg (a configured check named
-# `ledger` alongside a red built-in step lists the failure once), and the three rebase-rule
-# legs (tick-vs-numbering auto-resolves to a GREEN train; divergent text and the mixed shape
-# refuse with exit 3 and the branch named).
+# exit 2), the tracker-down fail-closed red (and its no-parser sibling — an answered
+# tracker with no runnable parser reddens NAMING THE PARSER, not the parse,
+# review-189 round 3), the dup-name leg (a configured check named
+# `ledger` alongside a red built-in step lists the failure once), and the four rebase-rule
+# legs (tick-vs-numbering auto-resolves to a GREEN train; divergent text, the mixed shape
+# and the move-versus-delete resurrection refuse with exit 3 and the branch named — the
+# last one review-189 round 3).
 # The tracker is reachable for every leg (MULTIPI_GATE_SCRUB_POLICY_SHIMS=0 keeps the
 # fake-gh on PATH — the gate's own scrub would otherwise drop it as an interpreted
 # script); issue 11 — the base ledger's pre-ticked row — is planted MERGED (closed +
@@ -7914,6 +7917,40 @@ echo "$out" | grep -qF "simulated transient failure" &&
   pass "gate-ledger: the tracker-down red carries the tracker's own error line" ||
   fail "the tracker-down red does not carry the tracker error: $out"
 
+# --- (d) no-parser honesty: the tracker answered but no JSON parser is runnable -----------
+# (review-189 SHOULD FIX round 3: with dl_have_jq false AND python3 absent the named cause
+# read "the closed-issue list does not parse" — the real cause was the missing parser
+# (rc 127); the verdict was already the correct fail-closed red, the cause line lied.)
+# With ZERO parsers the gate dies EARLIER at its config check (fail-closed, rc 2 — the
+# checks list cannot be read), so the (d) shape is exercised end-to-end with a python3
+# stand-in that serves the gate's config reads and answers 127 — the command-not-found
+# shape — for the tracker-answer parse. The discriminator: the (d) block's merged-set
+# query is the ONLY python3 call in the gate flow whose -c script mentions dl/merged
+# (json_get/json_len never do); if the (d) script ever changes shape the stand-in
+# misfires LOUDLY (the gate would answer the merged set and go green — the rc pin fails).
+# MULTIPI_NO_JQ=1 forces the python3 path in dl_have_jq's consumers.
+GLNPDIR="$work/gateled-noparser"
+mkdir -p "$GLNPDIR"
+GLREALPY=$(command -v python3)
+[ -n "$GLREALPY" ] || { echo "smoke: no python3 on PATH; cannot test the no-parser case"; exit 1; }
+cat >"$GLNPDIR/python3" <<EOF
+#!/bin/sh
+case "\$3" in
+  *dl/merged*) exit 127 ;;
+esac
+exec "$GLREALPY" "\$@"
+EOF
+chmod +x "$GLNPDIR/python3"
+out=$(cd "$GP" && env PATH="$GLNPDIR:$PATH" MULTIPI_NO_JQ=1 FAKE_GH_DIR="$GL" MULTIPI_GATE_SCRUB_POLICY_SHIMS=0 \
+  bash "$plugin/scripts/gate-train.sh" feat/30-delta 2>&1); rc=$?
+expect "gate-ledger: an answered tracker with no runnable parser is TRAIN RED" "1" "$rc"
+echo "$out" | grep -qF "no JSON parser" &&
+  pass "gate-ledger: the no-parser red names the missing parser" ||
+  fail "the no-parser red does not name the parser: $out"
+echo "$out" | grep -qF "does not parse" &&
+  fail "gate-ledger: the no-parser cause must not read 'does not parse'" ||
+  pass "gate-ledger: the no-parser cause is truthful (not the parse failure)"
+
 # --- (a): an unparseable train ledger reddens, the parser line named ----------------------
 glbranch feat/40-epsilon
 printf 'just prose\n' >>"$GP/docs/PROGRESS.md"
@@ -8030,6 +8067,30 @@ echo "$out" | tail -n 1 | grep -qF "TRAIN rebase conflict at feat/81-omicron" &&
 echo "$out" | grep -q "auto-resolved: ledger-row-union" &&
   fail "the mixed collision must NOT auto-resolve" ||
   pass "gate-ledger: the mixed collision is never auto-resolved"
+
+# --- the rebase rule: a row MOVED on one side and DELETED on the other refuses -------------
+# (review-189 MUST FIX round 3: the lower branch moves the row, the upper deletes it —
+# the deleting side's removal is consumed in a region whose side-slices come out empty,
+# while the moving side's copy surfaces later as a pure INSERTION at a gap flush that
+# never consults the base row just dropped: the deleted row came back with status ok,
+# the gate certified it GREEN and the ledger lied on main. The refusal names the branch.)
+glbranch chore/move-tick
+sed -i -e '/^- \[ \] Tick target — #61$/d' -e 's/^## Core$/## Core\n- [ ] Tick target — #61/' "$GP/docs/PROGRESS.md"
+git -C "$GP" commit -q -am "feat: move the tick row to the top (Refs #189)" && git -C "$GP" push -q -u origin chore/move-tick
+glbranch chore/delete-tick
+sed -i -e '/^- \[ \] Tick target — #61$/d' "$GP/docs/PROGRESS.md"
+git -C "$GP" commit -q -am "feat: delete the tick row (Refs #189)" && git -C "$GP" push -q -u origin chore/delete-tick
+out=$(glg "" chore/move-tick chore/delete-tick); rc=$?
+expect "gate-ledger: a moved-then-deleted ledger row refuses with exit 3" "3" "$rc"
+echo "$out" | tail -n 1 | grep -qF "TRAIN rebase conflict at chore/delete-tick" &&
+  pass "gate-ledger: the resurrection refusal names the branch" ||
+  fail "the resurrection refusal does not name the branch: $(echo "$out" | tail -n 1)"
+echo "$out" | grep -F "auto-resolve refused: docs/PROGRESS.md" | grep -qF "Tick target" &&
+  pass "gate-ledger: the resurrection refusal names the file and the row" ||
+  fail "the resurrection refusal does not name the file and row: $out"
+echo "$out" | grep -q "auto-resolved: ledger-row-union" &&
+  fail "the resurrection collision must NOT auto-resolve" ||
+  pass "gate-ledger: the resurrection collision is never auto-resolved"
 
 git -C "$GP" checkout -q main
 cd "$work/project" || exit 1
