@@ -1,0 +1,263 @@
+/**
+ * The STE-lite prose lint engine (spec 2026-12-13-plain-language §1/§3, ticket #204).
+ * PURE NODE: no IO, no dictionary, no model — `lintProse(text, rules)` is a function of
+ * its two arguments, and the rule ids below are the ONE vocabulary every later consumer
+ * (plan lint, gate, dispatch, decision.sh) quotes. The spec's Non-goals bind: technical
+ * names are allowed in any case (a word check gives false alarms), so no dictionary;
+ * no model judges style anywhere in the module.
+ *
+ * What the lint counts (spec §1), and the reading of each clause this engine pins:
+ * - Code fences, inline code, URLs, headings and table separator rows are removed
+ *   before counting. A heading is an ATX heading (`#`…`######` + space/EOL); a table
+ *   separator row is a line of `|`, `-`, `:` and spaces carrying at least one `|` and
+ *   one `-` (a bare `---` thematic break is left as inert zero-word text). A whole-line
+ *   removal (fence, heading, separator) BREAKS the paragraph — removed lines are
+ *   structure, never join two paragraphs.
+ * - Inline code counts as ONE word: each span becomes an opaque sentinel character
+ *   (private-use area, U+E000) — one per span, adjacent spans stay distinct words —
+ *   its content is never judged for banned terms, its characters never end a sentence,
+ *   and it is dropped from quotes.
+ * - URLs: `http:`/`https:` URLs are removed (one space); a markdown link's TEXT stays
+ *   (it is prose).
+ * - A list item and a table cell are each their own paragraph; a table row splits on
+ *   unescaped `|` (an escaped `\|` is cell content).
+ * - A sentence ends at `.`, `!`, `?`, a blank line or a list item. Punctuation ends a
+ *   sentence when a run of terminators and closing quotes/brackets after it reaches
+ *   whitespace or the end; a `.` followed by a DIGIT never ends (`1.5`, `v2.0` are one
+ *   word). An abbreviation ("e.g. ") falsely splits — harmless: false splits only
+ *   shorten sentences, they can never invent a finding.
+ * - The banned matcher is whole word or phrase, case ignored: phrase words are joined
+ *   by flexible whitespace (a phrase may span a line break), and a letter/digit/underscore
+ *   on either side refuses the match ("every" ≠ "very", "robustness" ≠ "robust").
+ *
+ * Findings carry `line` (the offending unit's first line; banned-word: the match's
+ * first line), `endLine` (the unit's last line — the `--diff` consumers filter on the
+ * span; equal to `line` for a single-line unit) and a quote of at most 60 characters,
+ * whitespace-normalized to one line.
+ */
+
+/** The rule ids — the one vocabulary the later consumers quote (spec §1, §3). */
+export type ProseRuleId = "long-sentence" | "long-paragraph" | "banned-word";
+
+/** One finding: the line span, the rule and a ≤60-character normalized quote. */
+export interface ProseFinding {
+	/** 1-based line the finding starts on (banned-word: the line of the match). */
+	line: number;
+	/** 1-based last line of the offending unit (equal to `line` for a single-line unit). */
+	endLine: number;
+	rule: ProseRuleId;
+	/** At most 60 characters, whitespace-normalized, no newline. */
+	quote: string;
+}
+
+/** The effective rules; `lintProse` fills every missing field with its §1 default. */
+export interface ProseRules {
+	maxSentenceWords: number;
+	maxParagraphSentences: number;
+	banned: readonly string[];
+}
+
+/** §1 defaults (pinned here so config.ts and the tests share one source). */
+export const DEFAULT_MAX_SENTENCE_WORDS = 25;
+export const DEFAULT_MAX_PARAGRAPH_SENTENCES = 6;
+
+/** The default banned list: the spec §1 list verbatim (sixteen terms — the ticket #204
+ * body says "fifteen"; the spec list governs, DECISIONS.md 2026-12-14). */
+export const DEFAULT_BANNED: readonly string[] = [
+	"basically", "essentially", "actually", "very", "really",
+	"in order to", "it is important to note", "it should be noted", "note that",
+	"utilize", "leverage", "robust", "seamless", "comprehensive", "holistic",
+	"going forward",
+];
+
+/** Opaque stand-in for an inline-code span (private-use area: not a letter, not a digit). */
+const SENTINEL = "\uE000";
+const QUOTE_MAX = 60;
+const TERMINATORS = ".!?";
+const CLOSERS = /["')\]]/;
+
+/** A cleaned source line: its text (URLs removed, code spans sentinelized) and the
+ * ORIGINAL line number it came from (removals never shift the numbering). */
+interface Line { n: number; text: string }
+/** A paragraph unit: consecutive lines that form one paragraph (a list item, a table
+ * cell or a run of prose lines). */
+interface Unit { lines: Line[] }
+/** One sentence of a unit, as an offset range of the unit's joined text. */
+interface Sentence { text: string; startIdx: number; endIdx: number }
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The banned-term matcher: whole word or phrase, case ignored, flexible inner
+ * whitespace. An empty term never matches. */
+function bannedPattern(term: string): RegExp | null {
+	const parts = term.trim().split(/\s+/).filter(Boolean);
+	if (parts.length === 0) return null;
+	return new RegExp(`(?<![\\p{L}\\p{N}_])${parts.map(escapeRe).join("\\s+")}(?![\\p{L}\\p{N}_])`, "giu");
+}
+
+/** One cleaned line: URLs removed (one space), inline-code spans sentinelized. */
+function cleanLine(line: string): string {
+	return line.replace(/https?:\/\/[^\s)>\]]+/g, " ").replace(/`[^`]+`/g, SENTINEL);
+}
+
+/** A table row (`| … |`) splits on unescaped `|`; `\|` is cell content. */
+function splitCells(row: string): string[] {
+	const inner = row.slice(1, -1);
+	const cells: string[] = [];
+	let cur = "";
+	for (let i = 0; i < inner.length; i++) {
+		if (inner[i] === "\\" && inner[i + 1] === "|") { cur += "|"; i++; continue; }
+		if (inner[i] === "|") { cells.push(cur.trim()); cur = ""; continue; }
+		cur += inner[i];
+	}
+	cells.push(cur.trim());
+	return cells;
+}
+
+const isTableSeparator = (t: string): boolean => t.includes("|") && t.includes("-") && /^[\s|:-]+$/.test(t);
+const isListItem = (line: string): boolean => /^\s*([-*+]|\d+[.)])(\s|$)/.test(line);
+
+/** The paragraph units of the text, in order: fences, headings and separator rows are
+ * removed as structural breaks; list items and table cells become their own units. */
+function parseUnits(text: string): Unit[] {
+	const raw = text.split("\n");
+	const units: Unit[] = [];
+	let cur: Line[] | null = null;
+	let inFence = false;
+	let fenceChar = "";
+	const close = (): void => { if (cur !== null && cur.length > 0) units.push({ lines: cur }); cur = null; };
+	for (let i = 0; i < raw.length; i++) {
+		const line = raw[i];
+		const n = i + 1;
+		const fence = /^(\s{0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+		if (fence) {
+			// An opening fence takes an info string; a closing fence carries none.
+			if (!inFence) { inFence = true; fenceChar = fence[2][0]; close(); }
+			else if (fence[2][0] === fenceChar && fence[3].trim() === "") { inFence = false; close(); }
+			continue; // the fence line and everything inside the fence are removed
+		}
+		if (inFence) continue;
+		if (/^\s*$/.test(line)) { close(); continue; }
+		if (/^\s{0,3}#{1,6}(\s|$)/.test(line)) { close(); continue; } // ATX heading
+		const t = line.trim();
+		if (isTableSeparator(t)) { close(); continue; }
+		if (t.startsWith("|") && t.endsWith("|") && t.length > 1) {
+			close();
+			for (const cell of splitCells(t)) {
+				if (cell !== "") units.push({ lines: [{ n, text: cleanLine(cell) }] });
+			}
+			continue;
+		}
+		if (isListItem(line)) { close(); cur = [{ n, text: cleanLine(line) }]; continue; }
+		if (cur === null) cur = [];
+		cur.push({ n, text: cleanLine(line) });
+	}
+	close();
+	return units;
+}
+
+/** Offset → 1-based line number over a unit's joined text. */
+function lineFinder(unit: Unit): (idx: number) => number {
+	const starts: number[] = [];
+	let acc = 0;
+	for (const l of unit.lines) { starts.push(acc); acc += l.text.length + 1; }
+	return (idx: number): number => {
+		let n = 0;
+		for (let k = 0; k < starts.length; k++) { if (starts[k] <= idx) n = k; else break; }
+		return unit.lines[n].n;
+	};
+}
+
+/** True when the punctuation at `i` ends a sentence: `.`, `!` or `?` whose terminator
+ * run (+ closing quotes/brackets) reaches whitespace or the end; `.` before a digit
+ * never does (`1.5`, `v2.0`). */
+function endsSentence(text: string, i: number): boolean {
+	const c = text[i];
+	if (c !== "." && c !== "!" && c !== "?") return false;
+	if (c === ".") {
+		const next = i + 1 < text.length ? text[i + 1] : "";
+		if (next >= "0" && next <= "9") return false;
+	}
+	let j = i;
+	while (j < text.length && TERMINATORS.includes(text[j])) j++;
+	while (j < text.length && CLOSERS.test(text[j])) j++;
+	const after = j < text.length ? text[j] : "";
+	return j >= text.length || /\s/.test(after);
+}
+
+/** The sentences of a unit's joined text: tiled terminator-delimited ranges plus the
+ * unterminated tail. A sentence ends only inside the unit — blank lines and list items
+ * already broke the units. */
+function splitSentences(text: string): Sentence[] {
+	const out: Sentence[] = [];
+	let start = 0;
+	for (let i = 0; i < text.length; i++) {
+		if (!endsSentence(text, i)) continue;
+		let j = i;
+		while (j < text.length && TERMINATORS.includes(text[j])) j++;
+		while (j < text.length && CLOSERS.test(text[j])) j++;
+		out.push({ text: text.slice(start, j), startIdx: start, endIdx: j });
+		start = j;
+		i = j - 1; // the consumed run is scanned, not re-tested char by char
+	}
+	if (start < text.length) out.push({ text: text.slice(start), startIdx: start, endIdx: text.length });
+	return out;
+}
+
+/** Words in a sentence text: whitespace tokens holding a letter/digit count as one
+ * word; every sentinel (inline-code span) counts as one more (adjacent spans = adjacent
+ * words); bare punctuation counts as none. */
+function countWords(text: string): number {
+	let n = 0;
+	for (const tok of text.split(/\s+/)) {
+		if (tok === "") continue;
+		if (/[\p{L}\p{N}]/u.test(tok)) n++;
+		n += tok.split(SENTINEL).length - 1;
+	}
+	return n;
+}
+
+/** The ≤60-character quote of a text: sentinels dropped, whitespace collapsed to one
+ * line, ellipsised when truncated. */
+function toQuote(text: string): string {
+	let q = text.split(SENTINEL).join("").replace(/\s+/g, " ").trim();
+	if (q.length > QUOTE_MAX) q = q.slice(0, QUOTE_MAX - 1) + "…";
+	return q;
+}
+
+/**
+ * Lint one text. Every missing rule field takes its §1 default. Findings come in
+ * document order: per paragraph unit, its over-long sentences and the banned terms
+ * they hold (position order), then the over-long-paragraph finding for the unit.
+ */
+export function lintProse(text: string, rules: Partial<ProseRules> = {}): ProseFinding[] {
+	const maxSentenceWords = rules.maxSentenceWords ?? DEFAULT_MAX_SENTENCE_WORDS;
+	const maxParagraphSentences = rules.maxParagraphSentences ?? DEFAULT_MAX_PARAGRAPH_SENTENCES;
+	const banned = rules.banned ?? DEFAULT_BANNED;
+	const patterns = banned.map(bannedPattern).filter((p): p is RegExp => p !== null);
+	const findings: ProseFinding[] = [];
+	for (const unit of parseUnits(text.replace(/\r\n/g, "\n"))) {
+		const joined = unit.lines.map((l) => l.text).join("\n");
+		const lineOf = lineFinder(unit);
+		const sentences = splitSentences(joined);
+		for (const s of sentences) {
+			if (countWords(s.text) > maxSentenceWords) {
+				findings.push({ line: lineOf(s.startIdx), endLine: lineOf(s.endIdx - 1), rule: "long-sentence", quote: toQuote(s.text) });
+			}
+			const hits: { index: number; length: number }[] = [];
+			for (const p of patterns) {
+				p.lastIndex = 0;
+				let m: RegExpExecArray | null;
+				while ((m = p.exec(s.text)) !== null) hits.push({ index: m.index, length: m[0].length });
+			}
+			hits.sort((a, b) => a.index - b.index);
+			for (const h of hits) {
+				findings.push({ line: lineOf(s.startIdx + h.index), endLine: lineOf(s.startIdx + h.index + h.length - 1), rule: "banned-word", quote: toQuote(s.text) });
+			}
+		}
+		if (sentences.length > maxParagraphSentences) {
+			findings.push({ line: unit.lines[0].n, endLine: unit.lines[unit.lines.length - 1].n, rule: "long-paragraph", quote: toQuote(joined) });
+		}
+	}
+	return findings;
+}
