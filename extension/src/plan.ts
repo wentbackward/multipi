@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { updateJsonFile } from "./state.ts";
-import { type ProseRules } from "./prose.ts";
+import { lintProse, type ProseRules } from "./prose.ts";
 
 export const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -177,7 +177,9 @@ export const isFoundation = (title: string): boolean => /^design foundation\b/i.
  * open ticket (`openIssues`; `null` accepts it structurally); (4) no Out of scope /
  * Coverage section;
  * (5) a spec heading the coverage omits, or a coverage line naming no ticket of the plan;
- * (6) a ticket no coverage line names; (7) the design rules. Classes 5, 6 and the Coverage
+ * (6) a ticket no coverage line names; (7) the design rules; (8) a prose finding of a
+ * ticket block when `prose` carries rules (the error names the ticket, the line inside
+ * the block, the rule and the quote). Classes 5, 6 and the Coverage
  * half of 4 apply only with `specHeadings`.
  */
 export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
@@ -200,6 +202,13 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 				if (o.openIssues !== null && !o.openIssues?.has(n)) errors.push(`${where}: \`Depends on\` names #${n}, which is neither an earlier ticket of this plan nor an open ticket on the tracker`);
 			} else {
 				errors.push(`${where}: \`Depends on\` names "${d}", which is no earlier ticket of this plan`);
+			}
+		}
+		// The prose rule (plain-language spec 2026-12-13 §4.1, ticket #205): the whole
+		// ticket block is the subject; every finding names the ticket and its line inside.
+		if (o.prose) {
+			for (const f of lintProse(t.text, o.prose)) {
+				errors.push(`${where}: line ${f.line} ${f.rule}: ${f.quote}`);
 			}
 		}
 		seen.push(norm(t.title));

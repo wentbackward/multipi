@@ -1202,6 +1202,7 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 				stamp: formatStamp(values) ?? undefined,
 				unresolved: ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values).missing : [],
 				openIssues: openIssueNumbers(ctx.repoSlug),
+				prose: proseRules(ctx.cfg.prose),
 			});
 		const sourceSha = planSourceSha(ctx, spec, focus);
 		updatePlanRecord(ctx.stateDir, (prev) => {
