@@ -234,21 +234,36 @@ function toQuote(text: string): string {
 	return q;
 }
 
+/** The lint result WITH its denominator (ticket #210): the findings plus the total
+ * sentence count the text yielded — the doctor's trend share divides a file's
+ * long-sentence count by `totalSentences`, and a zero total prints its `n/a`
+ * placeholder instead of a share. One pass produces both views, so the denominator
+ * can never drift from the numerator's. */
+export interface ProseLintTotals {
+	findings: ProseFinding[];
+	/** Every sentence the engine counted (fences, headings and separator rows excluded;
+	 * list items and table cells are paragraphs of their own — #204's counting contract). */
+	totalSentences: number;
+}
+
 /**
- * Lint one text. Every missing rule field takes its §1 default. Findings come in
- * document order: per paragraph unit, its over-long sentences and the banned terms
- * they hold (position order), then the over-long-paragraph finding for the unit.
+ * Lint one text and count its sentences in ONE pass. Every missing rule field takes
+ * its §1 default. Findings come in document order: per paragraph unit, its over-long
+ * sentences and the banned terms they hold (position order), then the over-long-
+ * paragraph finding for the unit.
  */
-export function lintProse(text: string, rules: Partial<ProseRules> = {}): ProseFinding[] {
+export function lintProseWithTotals(text: string, rules: Partial<ProseRules> = {}): ProseLintTotals {
 	const maxSentenceWords = rules.maxSentenceWords ?? DEFAULT_MAX_SENTENCE_WORDS;
 	const maxParagraphSentences = rules.maxParagraphSentences ?? DEFAULT_MAX_PARAGRAPH_SENTENCES;
 	const banned = rules.banned ?? DEFAULT_BANNED;
 	const patterns = banned.map(bannedPattern).filter((p): p is RegExp => p !== null);
 	const findings: ProseFinding[] = [];
+	let totalSentences = 0;
 	for (const unit of parseUnits(text.replace(/\r\n/g, "\n"))) {
 		const joined = unit.lines.map((l) => l.text).join("\n");
 		const lineOf = lineFinder(unit);
 		const sentences = splitSentences(joined);
+		totalSentences += sentences.length;
 		for (const s of sentences) {
 			if (countWords(s.text) > maxSentenceWords) {
 				findings.push({ line: lineOf(s.lineIdx), endLine: lineOf(s.endIdx - 1), rule: "long-sentence", quote: toQuote(s.text) });
@@ -268,5 +283,12 @@ export function lintProse(text: string, rules: Partial<ProseRules> = {}): ProseF
 			findings.push({ line: unit.lines[0].n, endLine: unit.lines[unit.lines.length - 1].n, rule: "long-paragraph", quote: toQuote(joined) });
 		}
 	}
-	return findings;
+	return { findings, totalSentences };
+}
+
+/** The findings-only view of the lint (the #204 surface — prose-cli, the later gate
+ * and dispatch consumers); `lintProseWithTotals` is the same pass with the sentence
+ * denominator attached (ticket #210). */
+export function lintProse(text: string, rules: Partial<ProseRules> = {}): ProseFinding[] {
+	return lintProseWithTotals(text, rules).findings;
 }
