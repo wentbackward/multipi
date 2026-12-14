@@ -71,6 +71,12 @@ remote=$1
 branch=$2
 expected=$3
 
+# The remote: non-empty, never flag-shaped (a leading '-' would turn the remote slot
+# into an option and silently shift the real remote into a refspec slot).
+case "$remote" in
+  "" | -*) refuse 2 "refusing remote '$remote' — must be a non-empty remote name or URL, never flag-shaped" ;;
+esac
+
 # Repo + config context (dl_die: rc 2 when absent). The carrier acts on the repository it
 # is INVOKED in — the implementer's worktree — and reads the base branch from that repo's
 # config (DL_BASE, default main — the shim's posture). Not the shim's install-root rule:
