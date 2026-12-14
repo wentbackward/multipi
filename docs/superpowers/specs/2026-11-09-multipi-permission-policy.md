@@ -105,7 +105,10 @@ to the session PATH (the smoke-test shim idiom, productized):
   Target ∉ allowlist ⇒ exit 126 with a policy line. **Unresolvable ⇒ deny.**
 - **Refspec scope (git push):** base branch of any allowlisted repo ⇒ deny
   (merges travel through `merge-train.sh` only — §5); force flags
-  (`-f`/`--force`/`+` in refspecs) ⇒ deny.
+  (`-f`/`--force`/`+` in refspecs) ⇒ deny. The one sanctioned feature-branch
+  force path is the trusted carrier `scripts/push-rebased.sh` (amendment
+  2026-12-14, §5 below): lease-pinned, feature refs only — it refuses the
+  base branch itself, so this deny stays absolute.
 - **Dangerous classes (gh):** `repo delete`, `pr merge` (any form outside a
   trusted program) ⇒ deny or ask per the ask list.
 - Everything else passes through untouched to the real binary (shim =
