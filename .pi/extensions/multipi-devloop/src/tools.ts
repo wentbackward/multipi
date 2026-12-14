@@ -1105,6 +1105,20 @@ function appendToReport(ctx: ToolContext, key: string, block: string): void {
 }
 
 /**
+ * The tracker's open issue numbers for the plan lint's `Depends on #<n>` rule (ticket
+ * #190): ONE `gh issue list` read. `null` when the tracker cannot be read — the lint then
+ * accepts `#<n>` entries structurally, because dependency states are enforced at dispatch
+ * (the filed ticket body's own `Depends on` line), never in the lint.
+ */
+function openIssueNumbers(repoSlug: string): Set<number> | null {
+	try {
+		return new Set(listOpenIssues(repoSlug).map((i) => i.number));
+	} catch {
+		return null;
+	}
+}
+
+/**
  * The analyst finished (spec §4.2): lint the plan — the machine, no model time — and store
  * the plan record. A red lint is the result `plan-invalid`; the next step rides the report.
  * A BLOCKED, interrupted or crashed analyst changes no record. An analyst that ended normally
@@ -1128,6 +1142,7 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 				design: !!ctx.cfg.plan.designDirection,
 				stamp: formatStamp(values) ?? undefined,
 				unresolved: ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values).missing : [],
+				openIssues: openIssueNumbers(ctx.repoSlug),
 			});
 		const sourceSha = planSourceSha(ctx, spec, focus);
 		updatePlanRecord(ctx.stateDir, (prev) => {
