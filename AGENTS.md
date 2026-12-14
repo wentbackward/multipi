@@ -73,7 +73,9 @@ bootstrap another project, the **`devloop-setup` skill**.
   serialize in-flight implementers (skill §2 policy, orchestrator discipline). An approved branch
   on a stale base is rebased onto origin/main pre-gate by its owning implementer under the standing
   rebase instruction (skill §4); the gate's rebase step then auto-resolves only the codified
-  classes — `docs/DECISIONS.md` chronological-union and `tests/smoke.sh` additive-both, logged
+  classes — `docs/DECISIONS.md` chronological-union, `tests/smoke.sh` additive-both and the
+  resolved `docs.ledger` path ledger-row-union (every row of both sides survives, a tick on
+  either side ticks, a number on either side keeps — ticket #189), logged
   `auto-resolved: <rule> on <file>` — while a semantic conflict still refuses with the named
   branch (exit 3).
 - **Operator console** (spec 2026-11-15): one command — `scripts/multipi` (the dogfood

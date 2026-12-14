@@ -7,7 +7,12 @@
 # branch's rebased head as train-<branch>. A branch already stacked on the previous one in the train replays
 # only its own commits (rebase --onto), so no branch ever carries foreign commits. Then it runs every check
 # of .devloop.json "checks" once on the top of the stack; heavy checks run through heavy.sh, so the
-# machine-wide slot limit and memory cap apply. The gate's own git work and every check run with
+# machine-wide slot limit and memory cap apply. Whenever docs.prd is set a BUILT-IN check named `ledger`
+# runs on the stacked train too (ticket #189, spec 2026-12-12-spec-ledger §5): the ledger parses and is
+# present fail-closed, every train-ticket row is ticked, no base-ticked row is unticked on the train, and
+# no row is ticked whose ticket is neither in the train nor merged on the tracker; its output lands in
+# $logs/train-ledger.log (the same per-check log pattern) and on the gate output, a red step joins the
+# failing list, and docs.prd unset skips it with one line in BOTH places. The gate's own git work and every check run with
 # the dogfood policy-shim dirs SCRUBBED from PATH (entries whose git or gh is an interpreted
 # script, 2-byte `#!` magic — ticket #70, authority separation); the seam
 # MULTIPI_GATE_SCRUB_POLICY_SHIMS controls it (default 1 = scrub; 0 restores the armed PATH).
@@ -62,6 +67,59 @@ mkdir -p "$logs" "$DL_STATE" || dl_die "cannot create $logs"
 train_file=$(dl_train_file)
 rm -f "$train_file"
 last_file="$DL_STATE/gate-last.txt"
+
+# --- the spec ledger surface (ticket #189) -----------------------------------------------
+# docs.prd SET arms the built-in `ledger` check and the ledger-row-union rebase rule;
+# docs.prd unset ⇒ both dormant (the check skips with one line, never a silent no-op).
+# The surface resolves through the ONE resolver (vars-cli path) from the MAIN worktree's
+# config — the same single source ledger.sh, the doctor and the stage read. LEDGER_MODE:
+# dormant | active (LEDGER_REL = the repo-relative ledger path) | error (the check
+# reddens naming LEDGER_ERR — an undeterminable ledger is never a green light).
+LEDGER_MODE=dormant
+LEDGER_REL=""
+LEDGER_ERR=""
+LEDGER_UNION=""
+if [ -n "$(cfg docs.prd "")" ]; then
+  if ! ledger_src=$(dl_ext_src 2>/dev/null); then
+    LEDGER_MODE=error
+    LEDGER_ERR="the extension source (vars-cli.ts) was not found — the docs keys cannot resolve"
+  elif ! command -v node >/dev/null 2>&1; then
+    LEDGER_MODE=error
+    LEDGER_ERR="node is not installed — the docs keys cannot resolve"
+  else
+    lprd=$(cd "$DL_ROOT" && node "$ledger_src/vars-cli.ts" path docs.prd 2>&1)
+    lrc=$?
+    if [ "$lrc" -ne 0 ]; then
+      LEDGER_MODE=error
+      LEDGER_ERR="${lprd#multipi: }"
+    elif [ -z "$lprd" ]; then
+      : # docs.prd configured but empty — the resolver's off: dormant
+    else
+      lled=$(cd "$DL_ROOT" && node "$ledger_src/vars-cli.ts" path docs.ledger 2>&1)
+      llrc=$?
+      if [ "$llrc" -ne 0 ]; then
+        LEDGER_MODE=error
+        LEDGER_ERR="${lled#multipi: }"
+      elif [ -z "$lled" ]; then
+        LEDGER_MODE=error
+        LEDGER_ERR="docs.ledger did not resolve although docs.prd is set"
+      else
+        case "$lled" in
+          "$DL_ROOT"/*)
+            LEDGER_MODE=active
+            LEDGER_REL=${lled#"$DL_ROOT"/}
+            [ -f "$ledger_src/ledger-union.ts" ] && LEDGER_UNION="$ledger_src/ledger-union.ts"
+            ;;
+          *)
+            LEDGER_MODE=error
+            LEDGER_ERR="docs.ledger resolves outside the repository ($lled) — the ledger must ride a branch inside it"
+            ;;
+        esac
+      fi
+    fi
+  fi
+fi
+
 # The train's branch names in stacking order (ticket #176): filled BEFORE each branch stacks,
 # so a rebase-conflict record names the conflicting branch too — "the current/last train".
 stacked=()
@@ -117,6 +175,13 @@ upstream_of() {
 #     rebase) instead of refusing.
 #   tests/smoke.sh — smoke-additive-both: an additive hunk on either side survives
 #     (`git merge-file --union` keeps both, in file order, lower branch first).
+#   the resolved docs.ledger path (when docs.prd is set) — ledger-row-union: the spec
+#     ledger's rows compose — every row of both sides survives, a row one side ticked is
+#     ticked, a row one side numbered keeps its number; anything else (row text changed
+#     on both sides, two different numbers, a modify/delete inside the region) is a
+#     semantic conflict and the whole conflict refuses with the branch named. The union
+#     itself lives in extension/src/ledger-union.ts (pure node, unit-tested);
+#     a delete/modify shape never reaches it (the missing-stage refusal above).
 # Each resolution is logged `auto-resolved: <rule> on <file>` (the gate output) and
 # the resolved file is kept beside the gate logs. An uncovered file, or one with no
 # stage blob at all, refuses exactly as before. Only a missing BASE stage (add/add)
@@ -126,12 +191,18 @@ upstream_of() {
 
 RULE_DECISIONS="decisions-chronological-union"
 RULE_SMOKE="smoke-additive-both"
+RULE_LEDGER="ledger-row-union"
 
 # conflict_rule FILE — echo the rule covering FILE, or nothing.
 conflict_rule() {
   case "$1" in
     docs/DECISIONS.md) printf '%s\n' "$RULE_DECISIONS" ;;
     tests/smoke.sh) printf '%s\n' "$RULE_SMOKE" ;;
+    *)
+      if [ "$LEDGER_MODE" = active ] && [ -n "$LEDGER_UNION" ] && [ "$1" = "$LEDGER_REL" ]; then
+        printf '%s\n' "$RULE_LEDGER"
+      fi
+      ;;
   esac
 }
 
@@ -265,7 +336,7 @@ resolve_decisions() {
 # conflicts (logging each), refuse everything else (exit 3, branch named — the
 # original contract). $logs holds the resolved-file artifacts.
 stack_branch() {
-  local branch=$1 advance rule file entry sb so st d unmerged unresolved refused
+  local branch=$1 advance rule file entry sb so st d unmerged unresolved refused refuse_why
   local -a covered=()
   advance=rebase
   while :; do
@@ -280,6 +351,7 @@ stack_branch() {
     covered=()
     unresolved=""
     refused=""
+    refuse_why=""
     while IFS= read -r file; do
       [ -n "$file" ] || continue
       rule=$(conflict_rule "$file")
@@ -311,10 +383,21 @@ stack_branch() {
             # dated-entry line — a mid-file shape the rule cannot re-emit in order:
             # UNCOVERED, refuse exactly like an uncovered file.
             refused=$file
+            refuse_why="mid-file divergence — not a tail-append shape"
             break
           }
           ;;
         "$RULE_SMOKE") git merge-file -p --union "$d/ours" "$d/base" "$d/theirs" >"$d/resolved" ;;
+        "$RULE_LEDGER")
+          # The row union (extension/src/ledger-union.ts): rc 0 = composed (stdout),
+          # rc 1 = semantic conflict (the reason on stderr — the refusal names it).
+          if ! node "$LEDGER_UNION" "$d/base" "$d/ours" "$d/theirs" >"$d/resolved" 2>"$d/why"; then
+            refused=$file
+            refuse_why=$(head -n 1 "$d/why" 2>/dev/null)
+            [ -n "$refuse_why" ] || refuse_why="the two sides changed a ledger row in ways the row union cannot compose"
+            break
+          fi
+          ;;
       esac
       cp -f "$d/resolved" "$file"
       git add -- "$file"
@@ -323,7 +406,7 @@ stack_branch() {
     done
     if [ -n "$refused" ]; then
       rm -rf "$d"
-      printf 'auto-resolve refused: %s (mid-file divergence — not a tail-append shape)\n' "$refused"
+      printf 'auto-resolve refused: %s (%s)\n' "$refused" "$refuse_why"
       break
     fi
     rm -rf "$d"
@@ -375,9 +458,266 @@ check_field() {
   esac
 }
 
+# --- the built-in ledger step (ticket #189) ---------------------------------------------
+# A BUILT-IN check named `ledger` running on the stacked train whenever docs.prd is set
+# (the surface resolved above): its output lands in $logs/train-ledger.log — the same
+# per-check log pattern as a configured check — and on the gate output; a red step is a
+# red check like any other (`ledger` in the failing list, TRAIN RED). docs.prd unset ⇒
+# one skip line in BOTH places. The checks (spec 2026-12-12-spec-ledger §5), on the
+# stacked train:
+#   (a) the ledger parses (dl_ledger_parse) and presence is fail-closed: ABSENT on base
+#       AND train ⇒ red naming the path; PRESENT on base, ABSENT on train ⇒ red naming
+#       the path (a train that deletes the ledger never passes). Absence is never a
+#       benign skip — the skip belongs to unset config only.
+#   (b) every train ticket having a row has it ticked.
+#   (c) no row [x] on base becomes [ ] on the train.
+#   (d) no row ticked whose ticket is neither in the train nor merged (closed +
+#       dl/merged on the tracker — queried lazily, fail-closed: an unanswered tracker
+#       reddens naming the cause). Every failure names the row and the branch.
+
+# in_list VALUE ITEMS... — membership (set -u safe with the +@ guard at the call site).
+in_list() {
+  local x=$1 y
+  shift
+  for y in "$@"; do
+    [ "$y" = "$x" ] && return 0
+  done
+  return 1
+}
+
+# num_canon N — the canonical decimal of a ticket number (leading zeros stripped; the
+# same shape stopgate.ts's ticketFromBranch and the ledger writer use).
+num_canon() {
+  printf '%s' "$1" | sed -E 's/^0+([0-9])/\1/'
+}
+
+# ledger_owner_branch -> the topmost train branch whose OWN stacked range touched the
+# ledger (the branch a ledger failure names — the one most recently responsible for the
+# ledger's current shape); nothing when no branch in the train touched it. Stacking replays
+# each branch onto the previous train head, so a branch's FULL range from the base also
+# contains every branch below it: a topmost-first full-range scan always blamed the TOPMOST
+# branch whenever ANY branch touched the ledger (review-189 MUST FIX — an innocent bystander
+# was named for a lower branch's edit). The owner is decided per-branch range:
+# train-<below>..train-<self>, base..train-<bottom> for the lowest, scanned topmost first.
+ledger_owner_branch() {
+  local b prev i
+  i=$((${#stacked[@]} - 1))
+  while [ "$i" -ge 0 ]; do
+    b=${stacked[$i]}
+    if [ "$i" -eq 0 ]; then
+      prev="$DL_REMOTE/$DL_BASE"
+    else
+      prev="train-${stacked[$((i - 1))]}"
+    fi
+    if [ -n "$(git rev-list "$prev..train-$b" -- "$LEDGER_REL" 2>/dev/null | head -n 1)" ]; then
+      printf '%s\n' "$b"
+      return 0
+    fi
+    i=$((i - 1))
+  done
+  return 0
+}
+
+# run_ledger_step — the step body; its lines go to stdout (the caller tees them to the
+# log AND the gate output). rc 0 = pass or skip, rc 1 = red.
+run_ledger_step() {
+  if [ "$LEDGER_MODE" = dormant ]; then
+    echo "ledger skipped (docs.prd unset — the spec ledger is dormant)"
+    return 0
+  fi
+  if [ "$LEDGER_MODE" = error ]; then
+    echo "ledger: $LEDGER_ERR"
+    return 1
+  fi
+  # (a) presence is fail-closed.
+  if [ ! -f "$PWD/$LEDGER_REL" ]; then
+    if git cat-file -e "$DL_REMOTE/$DL_BASE:$LEDGER_REL" 2>/dev/null; then
+      echo "ledger: $LEDGER_REL is on the base ($DL_REMOTE/$DL_BASE) but the train deletes it — a train that deletes the ledger never passes (main would lose the ledger)"
+    else
+      echo "ledger: $LEDGER_REL is missing on both the base ($DL_REMOTE/$DL_BASE) and the train — docs.prd is set, the ledger must exist (scripts/ledger.sh seed)"
+    fi
+    return 1
+  fi
+  local parsed base_parsed="" has_base=no base_file="" rc2=0 bad=0 owner="" owner_done=no
+  if ! parsed=$(dl_ledger_parse "$PWD/$LEDGER_REL" 2>&1); then
+    echo "ledger: the train ledger does not parse"
+    echo "$parsed"
+    return 1
+  fi
+  if git cat-file -e "$DL_REMOTE/$DL_BASE:$LEDGER_REL" 2>/dev/null; then
+    has_base=yes
+    base_file=$(mktemp) || { echo "ledger: cannot create a temporary file"; return 1; }
+    if ! git show "$DL_REMOTE/$DL_BASE:$LEDGER_REL" >"$base_file" 2>/dev/null; then
+      rc2=1
+    else
+      base_parsed=$(dl_ledger_parse "$base_file" 2>&1) || rc2=1
+    fi
+    if [ "$rc2" -ne 0 ]; then
+      rm -f "$base_file"
+      echo "ledger: the base ledger does not parse — the train cannot be verified against it (fail-closed)"
+      [ -n "$base_parsed" ] && echo "$base_parsed"
+      return 1
+    fi
+  fi
+  # The train's tickets (feat/<n>[-slug] heads — the stopgate grammar, canonically).
+  local -a train_tickets=()
+  local b nt
+  for b in ${stacked[@]+"${stacked[@]}"}; do
+    if [[ $b =~ ^feat/([0-9]+)(-.*)?$ ]]; then
+      train_tickets+=("$(num_canon "${BASH_REMATCH[1]}")")
+    fi
+  done
+  # (b) every train ticket having a row has it ticked.
+  local kind state ticket text tbranch
+  while IFS=$'\t' read -r kind state ticket text; do
+    [ "$kind" = row ] || continue
+    [ "$state" = ticketed ] || continue
+    nt=$(num_canon "$ticket")
+    if in_list "$nt" ${train_tickets[@]+"${train_tickets[@]}"}; then
+      tbranch=""
+      for b in ${stacked[@]+"${stacked[@]}"}; do
+        [[ $b =~ ^feat/$nt(-.*)?$ ]] && { tbranch=$b; break; }
+      done
+      echo "ledger: row \"$text\" carries #$nt, a ticket of this train (${tbranch:-the train}) but is not ticked — every train ticket with a row must be ticked (scripts/ledger.sh tick $nt)"
+      bad=1
+    fi
+  done <<<"$parsed"
+  # (c) no row [x] on base becomes [ ] on the train. Keyed by requirement text AND by
+  # ticket number when present (review-189 SHOULD FIX #1): a branch that REWORDS a
+  # completed row and unticks it evades a text-only match — the number ties the two rows
+  # together. Numbers compare canonically (num_canon, the (b) shape).
+  if [ "$has_base" = yes ]; then
+    local -A base_merged=() base_merged_num=()
+    while IFS=$'\t' read -r kind state ticket text; do
+      [ "$kind" = row ] && [ "$state" = merged ] || continue
+      base_merged["$text"]=1
+      # The parser's missing-ticket sentinel is `-`, never "" (review-189 nit: the old
+      # `[ -z ]` guard was dead) — and a merged row always names its ticket (the parser
+      # refuses a merged row without one), so `-` never enters this map: the number key
+      # matches only real numbers.
+      [ "$ticket" = "-" ] || base_merged_num["$(num_canon "$ticket")"]=1
+    done <<<"$base_parsed"
+    local hit=""
+    while IFS=$'\t' read -r kind state ticket text; do
+      [ "$kind" = row ] || continue
+      [ "$state" = merged ] && continue
+      hit=""
+      [ -z "${base_merged["$text"]+set}" ] || hit=yes
+      [ "$ticket" = "-" ] || [ -z "${base_merged_num["$(num_canon "$ticket")"]+set}" ] || hit=yes
+      [ -n "$hit" ] || continue
+      if [ "$owner_done" = no ]; then owner_done=yes; owner=$(ledger_owner_branch); fi
+      echo "ledger: row \"$text\" is [x] on the base but [ ] on the train — a completed requirement was unticked (branch ${owner:-unknown})"
+      bad=1
+    done <<<"$parsed"
+  fi
+  # (d) no row ticked whose ticket is neither in the train nor merged.
+  local -a stray_n=() stray_t=()
+  while IFS=$'\t' read -r kind state ticket text; do
+    [ "$kind" = row ] || continue
+    [ "$state" = merged ] || continue
+    nt=$(num_canon "$ticket")
+    in_list "$nt" ${train_tickets[@]+"${train_tickets[@]}"} && continue
+    in_list "$nt" ${stray_n[@]+"${stray_n[@]}"} && continue
+    stray_n+=("$nt")
+    stray_t+=("$text")
+  done <<<"$parsed"
+  if [ "${#stray_n[@]}" -gt 0 ]; then
+    local rows="" qcause="" merged_nums="" answered=no errf merged_rc
+    if ! command -v gh >/dev/null 2>&1; then
+      qcause="gh is not on PATH"
+    else
+      errf=$(mktemp) || errf=/dev/null
+      if rows=$(gh issue list --state closed --limit 200 --json number,labels 2>"$errf"); then
+        if [ -z "$rows" ]; then
+          qcause="the tracker returned an empty body"
+        elif dl_have_jq; then
+          if merged_nums=$(printf '%s\n' "$rows" | jq -r 'if type == "array" then (.[] | select((.labels // []) | any(.name == "dl/merged")) | .number | tostring) else empty end' 2>/dev/null); then
+            answered=yes
+          else
+            qcause="the closed-issue list does not parse"
+          fi
+        else
+          # The truthful cause (review-189 round 3): the python3 probe below exits 0
+          # or 1 by construction — 126/127 is the SHELL answering "no runnable
+          # parser" (python3 absent, or present but not executable), which is NOT a
+          # parse failure: the list may parse just fine, there is simply nothing to
+          # parse it. Conflating the two lied about the cause while the fail-closed
+          # verdict was already correct.
+          merged_rc=0
+          merged_nums=$(printf '%s\n' "$rows" | python3 -I -c '
+import json, sys
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+if not isinstance(rows, list):
+    sys.exit(1)
+for r in rows:
+    if isinstance(r, dict) and any(isinstance(l, dict) and l.get("name") == "dl/merged" for l in (r.get("labels") or [])):
+        n = r.get("number")
+        if isinstance(n, int):
+            print(n)
+' 2>/dev/null) || merged_rc=$?
+          if [ "$merged_rc" -eq 0 ]; then
+            answered=yes
+          elif [ "$merged_rc" -eq 126 ] || [ "$merged_rc" -eq 127 ]; then
+            qcause="no JSON parser (python3 is not runnable — the closed-issue list cannot be parsed)"
+          else
+            qcause="the closed-issue list does not parse"
+          fi
+        fi
+      else
+        # The tracker itself failed: its own error line IS the named cause (the
+        # fail-closed verdict below still stands — the check cannot pass).
+        qcause=$(head -n 1 "$errf" 2>/dev/null)
+        [ -n "$qcause" ] || qcause="gh exited non-zero"
+      fi
+      [ "$errf" != /dev/null ] && rm -f "$errf"
+    fi
+    if [ "$answered" != yes ]; then
+      if [ "$owner_done" = no ]; then owner_done=yes; owner=$(ledger_owner_branch); fi
+      echo "ledger: the tracker did not answer the merged set — ${qcause:-unknown}; ${#stray_n[@]} ticked row(s) carry a ticket that is not a train ticket (${stray_n[*]}; branch ${owner:-unknown}) — fail-closed, the check cannot pass"
+      bad=1
+    else
+      local i=0
+      while [ "$i" -lt "${#stray_n[@]}" ]; do
+        if ! printf '%s\n' "$merged_nums" | grep -qxF -- "${stray_n[$i]}"; then
+          if [ "$owner_done" = no ]; then owner_done=yes; owner=$(ledger_owner_branch); fi
+          echo "ledger: row \"${stray_t[$i]}\" is ticked for #${stray_n[$i]} — neither a ticket of this train nor merged (closed + dl/merged) on the tracker (branch ${owner:-unknown})"
+          bad=1
+        fi
+        i=$((i + 1))
+      done
+    fi
+  fi
+  [ "$has_base" = yes ] && rm -f "$base_file"
+  if [ "$bad" -ne 0 ]; then
+    return 1
+  fi
+  local nrows=0 nticked=0
+  while IFS=$'\t' read -r kind state ticket text; do
+    [ "$kind" = row ] || continue
+    nrows=$((nrows + 1))
+    [ "$state" = merged ] && nticked=$((nticked + 1))
+  done <<<"$parsed"
+  echo "ledger ok ($nrows row(s), $nticked ticked; train tickets: ${train_tickets[*]:-none})"
+  return 0
+}
+
 all_green=yes
 summary=""
 failures=""
+# The built-in ledger step (ticket #189): detail lines to $logs/train-ledger.log AND the
+# gate output; a red step joins the failing list like any configured check.
+ledger_out=$(run_ledger_step 2>&1)
+ledger_rc=$?
+printf '%s\n' "$ledger_out" >"$logs/train-ledger.log"
+[ -n "$ledger_out" ] && printf '%s\n' "$ledger_out"
+echo "ledger rc=$ledger_rc (log: $logs/train-ledger.log)"
+if [ "$ledger_rc" -ne 0 ]; then
+  all_green=""
+  failures="${failures:+$failures,}ledger"
+fi
 count=$(cfg_len checks)
 for ((i = 0; i < count; i++)); do
   name=$(check_field "$i" name "check-$((i + 1))")
@@ -391,7 +731,13 @@ for ((i = 0; i < count; i++)); do
   fi
   rc=$?
   echo "$name rc=$rc (log: $log)"
-  [ "$rc" -eq 0 ] || { all_green=""; failures="${failures:+$failures,}$name"; }
+  [ "$rc" -eq 0 ] || {
+    all_green=""
+    case ",$failures," in
+      *",$name,"*) ;; # already listed — the built-in ledger step and a configured check can share the name
+      *) failures="${failures:+$failures,}$name" ;;
+    esac
+  }
   pattern=$(check_field "$i" summary "")
   if [ -n "$pattern" ]; then
     summary+="$(grep -E -- "$pattern" "$log" | tail -n 3)"$'\n'

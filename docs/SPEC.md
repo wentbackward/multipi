@@ -106,7 +106,7 @@ registration, the bounded-run labels, the provider grammar probe and the pins be
 | `devloop_dispatch` | `{role?: "implementer"|"code-reviewer"|"verifier"|"analyst"|"scenario-writer"|"<project role>", stage?, ticket?, branch?, worktree?, task?, spec?, focus?}` | Spawns the role as an isolated headless child with its role prompt. `role` is a plain string validated in the handler (never a per-session enum — the provider grammar): any discovered role (§8) is accepted, an unknown name is an error result that lists the known names, and `scenario-judge` is refused (the stage spawns it). A project role takes the generic path: at least one of `ticket` / `task` / `spec` / `focus`, the generic brief, key `<role>-<ticket>` (no ticket: `<role>-<timestamp>`), no implementer slot. An implementer dispatch is refused with `plan-pending` while a ticket plan is drafted and not approved (§8 "The plan loop"). With `stage` the role comes from the configured stage (a differing `role` is an error) and the tool runs the review stage for the ticket (§8 "Review stages"); a `ticket` or `plan` stage takes no ticket and runs the plan loop's review (§8 "The plan loop"): `skipped` and `already approved` return at once with no child; **fire-and-poll**: returns a receipt immediately (key, branch, worktree, notes/report paths, duration hint) and the child runs in the background — the report lands on the next `devloop_status` late-report ledger (presented exactly once) and the watchdog wakes the session when a report lands. Capacity: at most `heavy.slots` in-flight implementers (state file; a further dispatch is refused with the in-flight list). A dependency counts as done only when its ticket is MERGED — closed and carrying `dl/merged` — or its implementer is in flight (the stacking allowance): an implementer dispatch whose ticket has an unmerged dependency is refused with `deps-unmerged`, naming each unmerged dependency and its state (`open` or `closed, not merged`), BEFORE any worktree/branch/label side effect. The resolution is local-first: the dispatch state answers first (a running implementer entry; the merged-train record `<state>/train-green.txt`; the merge follow-ups ledger `<state>/merge-followups.json`), the tracker is queried only for dependencies the state cannot answer, and a dependency neither can answer refuses the dispatch (fail-closed — an unreachable tracker is never a pass). Branch, worktree, port range, notes path and brief are computed deterministically from the ticket. Local refusals (busy ticket, capacity, startability with the scenario store on) precede any remote call. The `orchestrator.tool_timeout_minutes` bound remains as the preflight safety net only. |
 | `devloop_cancel` | `{ticket}` | Kills one running child (SIGTERM to its process group, SIGKILL after the grace); the worktree and branch survive, a re-dispatch resumes. A pid<=0 entry (the spawn placeholder that never landed) is never signalled — `process.kill(0, …)` would target the caller's own process group; the cancel simply marks it interrupted (the same reclaim `pruneDead`'s grace applies later) and the result says so (#171; `devloop_pause` guards its kill sites identically). |
 | `devloop_pause` | — | Operator checkpoint: terminates every running child (bounded 15 s kill-wait, laggards reported), writes `HANDOFF.md` to the notes dir (per-child positions + open-board snapshot), comments each interrupted ticket. Resume = fresh session reading the handoff. |
-| `devloop_gate` | `{branches: string[]}` (merge order) | Local refusal first — `stage-pending`: a branch whose REQUIRED review stage is not satisfied for its current content (§8) is named with its stages, and nothing runs (no script, no check, no remote call of the gate). Then wraps `scripts/gate-train.sh`: stacks the branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`), then the scenario stage (store on). Result: green / red (failing tail) / conflict (branch named) / error. |
+| `devloop_gate` | `{branches: string[]}` (merge order) | Local refusal first — `stage-pending`: a branch whose REQUIRED review stage is not satisfied for its current content (§8) is named with its stages, and nothing runs (no script, no check, no remote call of the gate). Then wraps `scripts/gate-train.sh`: stacks the branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`) — plus, whenever `docs.prd` is set, the built-in `ledger` check on the stacked train (§6: a red ledger is a red check like any other, `ledger` in the failing list; unset ⇒ one skip line in the gate output and its log) — then the scenario stage (store on). Result: green / red (failing tail) / conflict (branch named) / error. |
 | `devloop_merge` | `{branches: string[]}` (same order as the gate) | Wraps `scripts/merge-train.sh`: replays each branch on the current base, asserts the replayed tree is exactly the gated tree, opens the PR from the notes file, squash-merges, deletes branches and worktrees (clean ones). Refusals: replay-conflict / tree-differs / notes-missing / branch-changed / pr-not-merged / not-gated-green. On success the tool books the merge itself (ticket #186): every merged branch's ticket is labelled `dl/merged` and closed (the result names it); a label/close failure is reported as `MERGE FOLLOW-UP #<n>` and ledgred in `<state>/merge-followups.json` — the merge outcome never changes; `devloop_status` retries the ledger. |
 | `devloop_status` | `{scope?: "focused"|"full"}` (default `"focused"`) | Derived snapshot for recovery and reporting: in-flight children, late reports (terminals since the last status, acked into the ledger), open tickets with `dl/` labels, dependencies, polish depth, last green gate record. Reclaims orphaned children (dead pid → `crashed`, slot freed) as it runs. Retries pending merge follow-ups (ticket #186) before rendering — each ledgred ticket is re-read from the tracker first (an operator's manual label/close completes it too), the missing bookkeeping is attempted, completed entries leave the ledger; the `## Merge follow-ups` section renders until the ledger is empty. The open-tickets table marks a merged dependency with `✓` (done = closed + `dl/merged`). The children TABLE renders per `scope` (ticket #167): `focused` (default) keeps current work only — in-flight children, anomalous terminals (`crashed`/`interrupted`/`blocked`, any age) and terminals within the last 48 h (legacy entries measure from `startedAt`) — with a note naming the hidden count; `full` renders the complete children history. An unknown scope is an error result (never a silent guess); every other section is identical, and the `dispatch.json` read path is untouched by either. |
 | `devloop_overrule` | `{ticket, stage?, reason}` | The orchestrator sets aside a `CHANGES REQUIRED` verdict of a reviewer (ticket #185): the code review (no `stage`) or one `review` stage. Refusals (error results, nothing changes): a reason under 20 characters; a running implementer, code review or stage child of the ticket; no stored review, a review with no verdict, an `APPROVE`; an unknown stage; a stage whose state is not `changes` for the current content (so a verdict that does not exist cannot be overruled); a ticket comment that cannot be written. Effect: one ticket comment (`devloop: OVERRULED — …` with the reason and the path of the report that was set aside), then the record — a stage record gets the result `OVERRULED` and the reason (same fingerprint: a content change makes the stage `pending` again); a code review gets an entry in `<state>/review-overrules.json` bound to the sha256 of the stored report (a new review report ends it; a `VERDICT: OVERRULED` line that a child writes in its own report is no verdict). An overruled review counts as passed wherever the stored verdict is read (the implementer mission, the stop gate, the gate pipeline); an overruled stage is satisfied (§8). The tool sets no label, and it cannot overrule the batch gate, the scenario stage or the plan loop. |
@@ -385,9 +385,40 @@ an absent ledger the note "ledger not seeded yet" (the normal phase-0 state), ne
 PROBLEM. A resolver that cannot run at all — any failure other than its named rc 2 (a broken
 extension copy, a node crash) — is a note carrying the reason, the factory posture, never a
 PROBLEM, and a dormant config stays silent even then. The writers (`scripts/ledger.sh`:
-seed/tickets/tick/add, ticket #188) ship; the gate's ledger check and the `ledger-row-union`
-rebase rule, the plan loop's `## Ledger` section and the `devloop_status` ledger section
-arrive with their own tickets (spec §3–§7).
+seed/tickets/tick/add, ticket #188) and the gate surface (ticket #189) ship. The gate surface,
+on the stacked train whenever `docs.prd` is set: a built-in check named `ledger` — the train
+ledger parses (`dl_ledger_parse`) and PRESENCE IS FAIL-CLOSED (absent on base AND train, or
+present on base but deleted by the train ⇒ red naming the path — absence is never a benign
+skip; the skip belongs to unset config only), every train ticket having a row has it ticked,
+no row `[x]` on the base is `[ ]` on the train — keyed by ticket number when the row carries
+one, requirement text otherwise (a reworded-and-unticked completed row is still caught),
+and no row is ticked whose ticket is neither
+in the train nor MERGED (closed + `dl/merged` on the tracker — the same query shape as the
+merged signal, `gh issue list --state closed --limit 200 --json number,labels`, queried
+lazily only when a stray tick exists and FAIL-CLOSED: an unanswered tracker reddens naming
+its own error line — and likewise when the tracker ANSWERED but no runnable JSON parser
+exists (jq off, python3 absent): the cause names the missing parser, never the parse (the
+list may parse fine; there is nothing to parse it — review-189 round 3); every failure
+names the row and the branch that last touched the ledger
+in the train, `ledger` joins the failing checks, the train goes RED. The step's output lands
+in `$logs/train-ledger.log` (the same per-check log pattern, located through the `logdir=`
+field of `gate-last.txt`) and on the gate output; `docs.prd` unset skips it with one line in
+BOTH places. An unresolvable `docs.ledger` placeholder is a RED CHECK (the gate's rc 1), not
+the gate's config exit 2 — the exit table is pinned and the docs surface is a check surface.
+The rebase rule `ledger-row-union` (next to `decisions-chronological-union` and
+`smoke-additive-both`) covers the resolved ledger path when both sides change it: the result
+carries every row of both sides, a row one side ticked is ticked, a row one side numbered
+keeps its number; anything else — row text changed on both sides, two different numbers, a
+modify/delete inside the region, a row one side deleted whose copy the other side's file
+carries resurfacing as an insertion (the deletion-vs-move shape: removal is read from the
+FILES — a row in both files was removed by nobody, so a coordinated move resolves and a
+one-sided move against a deletion refuses) — is a semantic conflict: the train refuses with
+exit 3 naming the branch, and each auto-resolution logs `auto-resolved: ledger-row-union on <file>`
+with the resolved file kept beside the gate logs. The union itself lives in
+`extension/src/ledger-union.ts` (pure node, unit-tested; CLI `ledger-union.ts BASE OURS
+THEIRS` — the composed file on stdout rc 0, the conflict reason on stderr rc 1). The plan
+loop's `## Ledger` section and the `devloop_status` ledger section arrive with their own
+tickets (spec §3–§7).
 
 **Session folders** (spec 2026-12-10-state-dir-variables). `notes_dir` and `reports_dir`
 expand project variables, so each product (or each model run) has its own notes and reports:
@@ -979,8 +1010,11 @@ what the batch gate runs.
 
 The **batch gate** (`devloop_gate` / `gate-train.sh`) runs the checks from the MAIN repo's
 `.devloop.json` ONCE per train — never per branch — in the gate worktree, heavy checks through
-`heavy.sh`, the scenario stage last (store on). Green writes the train record the merge-train
-verifies against. A branch that ADDs a check gets it at the gate only after it lands on main.
+`heavy.sh`, the scenario stage last (store on). Whenever `docs.prd` is set a built-in `ledger`
+check runs on the train top too (ticket #189, §6): a red ledger is a red check like any other;
+`docs.prd` unset skips it with one line in the gate output and `$logs/train-ledger.log`.
+Green writes the train record the merge-train verifies against. A branch that ADDs a check gets
+it at the gate only after it lands on main.
 
 **Post-merge verification** (default ON): `scripts/verify-brief.sh <pre>..<post> [exercise]`
 classifies a merged train against the shared contracts (extension incl. its `.pi` mirror,
