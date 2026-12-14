@@ -35,7 +35,13 @@
  *    STABLE span (between two stably-matched base lines, no region open) resolves as a
  *    region over an EMPTY base slice, and a trailing gap after the last stable line flushes
  *    the same way — the stable leap never skips past a pending insertion (the review-189
- *    MUST FIX: the same-position add/add shape lost BOTH sides' rows);
+ *    MUST FIX: the same-position add/add shape lost BOTH sides' rows). An inserted row
+ *    whose requirement text is a base row SOME side's file no longer carries — the
+ *    deletion-vs-move shape (the review-189 round-3 MUST FIX: a moved row came back as a
+ *    pure insertion with status ok) — refuses, exactly like a reword. Removal is read from
+ *    the FILES, never from a region's local drop (a region whose slot empties because the
+ *    owning side moved the row is a MOVE artifact); a row both sides carry (a coordinated
+ *    move) is in both files and the verdict cannot fire on it.
  *  - a deletion is NOT a tick or a number: a row one side removed against the other side's
  *    edit refuses, exactly like a reword.
  *
@@ -181,8 +187,9 @@ function baseGapKey(anchors: Anchor[], bi: number): number {
 export type LedgerUnionResult = { status: "ok"; text: string } | { status: "conflict"; reason: string };
 
 /** The internal region outcome: the same verdict shape, carrying LINES (the caller joins
- * the regions and the stable chunks into the file). */
-type RegionResult = { status: "ok"; lines: string[] } | { status: "conflict"; reason: string };
+ * the regions and the stable chunks into the file) and the row texts it INSERTED (free
+ * lines and foreign slice riders — the file-level deletion-vs-move guard reads them). */
+type RegionResult = { status: "ok"; lines: string[]; inserted: string[] } | { status: "conflict"; reason: string };
 
 /** Resolve a three-way ledger merge. `reason` names the row (its text) and the base line
  * number so the gate's refusal line is actionable for the human who resolves it. */
@@ -197,6 +204,54 @@ export function ledgerUnion(base: string, ours: string, theirs: string): LedgerU
 	const bt = lcsMatch(B, T);
 
 	const out: string[] = [];
+	// The file-level deletion-vs-move guard (review-189 MUST FIX round 3): one side can drop
+	// a base row while the OTHER side's copy of the SAME row surfaces elsewhere as a pure
+	// insertion — a moved row: the deleting side's removal is consumed in a region whose
+	// side-slices come out empty, and the moving side's copy re-enters at a gap flush (or as
+	// a foreign slice rider, or a compose region's free line) that never consults the dropped
+	// base row. The deleted row would come back with status ok (reproduced at unit AND gate
+	// level, both movement directions — the gate certified the resurrection GREEN and the
+	// ledger lied on main).
+	//
+	// The deletion side is FILE-LEVEL: a base row counts as removed only when SOME side's
+	// file no longer carries its requirement text as a row (deleted, or reworded away — the
+	// union's own "removed or reworded" vocabulary). Region-local drops are NOT evidence of
+	// removal: a region whose base slot empties because the OWNING side moved the row
+	// elsewhere in the same file is a MOVE artifact — counting it as a removal false-refuses
+	// every one-sided move (a branch relocating a row while the other side leaves it be —
+	// the most ordinary stacked-train shape there is). The file answers it directly: a
+	// moved-but-kept row is in BOTH files; a deleted row is absent from the deleting side's.
+	//
+	// The insertion side is WALK-LEVEL: the texts the walk emits as not derived from the
+	// region's base slice. The order of the removal and the insertion in the file is
+	// immaterial — the move-to-top shape emits the insertion BEFORE the drop is flushed, the
+	// move-down shape the reverse — so no per-flush adjacency check can see both; the
+	// ambiguity is between the two EDITS, not between two positions. No side attribution is
+	// needed on the insertion set: a row BOTH sides inserted (a coordinated move) is in both
+	// files, never enters the removed set, and the verdict cannot fire on it.
+	const removedRows = new Map<string, number>();
+	const insertedRows = new Set<string>();
+	{
+		const oursTexts = new Set<string>();
+		for (const l of O) {
+			const r = rowOf(l);
+			if (r) oursTexts.add(r.text);
+		}
+		const theirsTexts = new Set<string>();
+		for (const l of T) {
+			const r = rowOf(l);
+			if (r) theirsTexts.add(r.text);
+		}
+		for (let bi = 0; bi < B.length; bi++) {
+			const r = rowOf(B[bi]);
+			if (r && (!oursTexts.has(r.text) || !theirsTexts.has(r.text)) && !removedRows.has(r.text)) {
+				removedRows.set(r.text, bi + 1);
+			}
+		}
+	}
+	const rememberInserted = (texts: string[]): void => {
+		for (const t of texts) insertedRows.add(t);
+	};
 	let i = 0;
 	let oi = 0;
 	let ti = 0;
@@ -207,6 +262,7 @@ export function ledgerUnion(base: string, ours: string, theirs: string): LedgerU
 	const flush = (endB: number, endO: number, endT: number): LedgerUnionResult | null => {
 		const res = resolveRegion(B.slice(rs, endB), O.slice(ros, endO), T.slice(rts, endT), rs + 1);
 		if (res.status === "conflict") return { status: "conflict", reason: res.reason };
+		rememberInserted(res.inserted);
 		out.push(...res.lines);
 		return null;
 	};
@@ -220,6 +276,9 @@ export function ledgerUnion(base: string, ours: string, theirs: string): LedgerU
 	const flushInsertionGap = (endO: number, endT: number, baseNo: number): LedgerUnionResult | null => {
 		const res = resolveRegion([], O.slice(oi, endO), T.slice(ti, endT), baseNo);
 		if (res.status === "conflict") return { status: "conflict", reason: res.reason };
+		// The gap's inserted rows join the guard's insertion set through the region's own
+		// report (the base slice is empty, so every row the region emits is an insertion).
+		rememberInserted(res.inserted);
 		out.push(...res.lines);
 		return null;
 	};
@@ -259,15 +318,55 @@ export function ledgerUnion(base: string, ours: string, theirs: string): LedgerU
 	}
 
 	const nl = bs.nl || os.nl || ts.nl;
+	// The deletion-vs-move verdict (the guard's two sets): an inserted row — a gap-flush
+	// emission, a region free line, or a foreign row riding a kept slice — whose requirement
+	// text is a base row SOME side's file no longer carries is the ambiguity the `lost` gap
+	// rule refuses inside a region ("a reword cannot be told from a deletion here") — here
+	// told from a DELETION: one side removed the row, the other side's copy resurfaces as an
+	// insertion. Refuse with the same named-reason shape so the gate exits 3 naming the
+	// branch.
+	for (const text of insertedRows) {
+		const line = removedRows.get(text);
+		if (line !== undefined) {
+			return {
+				status: "conflict",
+				reason: `row "${text}": one side removed the row and the other side's copy resurfaces as an insertion — a deletion cannot be told from a move here (near base line ${line})`,
+			};
+		}
+	}
 	return { status: "ok", text: out.join("\n") + (nl ? "\n" : "") };
 }
 
 /** Resolve ONE unstable region. `baseNo` is the 1-based line number of the region's first
  * base line (the reasons name it so the human can find the spot). */
 function resolveRegion(Bq: string[], Oq: string[], Tq: string[], baseNo: number): RegionResult {
-	if (eq(Oq, Tq)) return { status: "ok", lines: Oq.slice() };
-	if (eq(Oq, Bq)) return { status: "ok", lines: Tq.slice() };
-	if (eq(Tq, Bq)) return { status: "ok", lines: Oq.slice() };
+	/** The requirement texts a kept slice carries that are NOT one of the region's own
+	 * base-slice row texts: a FOREIGN row riding the slice — a moved or re-inserted row whose
+	 * base line belongs to another region (possibly one whose side deleted it) — or a
+	 * genuinely new row. Those are the region's insertions for the guard's set. A kept line
+	 * whose text IS one of the region's base texts is base-derived and stays out (the
+	 * duplicate-text shape: one region legitimately keeps the base row another drops). An
+	 * empty base slice (a gap flush) marks every kept row — all of it is insertion. */
+	const foreignOf = (kept: string[]): string[] => {
+		const baseTexts = new Set<string>();
+		for (const l of Bq) {
+			const r = rowOf(l);
+			if (r) baseTexts.add(r.text);
+		}
+		const texts: string[] = [];
+		for (const l of kept) {
+			const r = rowOf(l);
+			if (r && !baseTexts.has(r.text)) texts.push(r.text);
+		}
+		return texts;
+	};
+	// Shortcut resolutions: one side's slice wins verbatim; its foreign rows are the
+	// region's insertions. (Deletion is NOT read from the region — the guard reads it from
+	// the FILES: a region-local drop is a move artifact when the owning side carries the
+	// row elsewhere, and only the file answer is trustworthy.)
+	if (eq(Oq, Tq)) return { status: "ok", lines: Oq.slice(), inserted: foreignOf(Oq) };
+	if (eq(Oq, Bq)) return { status: "ok", lines: Tq.slice(), inserted: foreignOf(Tq) };
+	if (eq(Tq, Bq)) return { status: "ok", lines: Oq.slice(), inserted: foreignOf(Oq) };
 
 	const bo2 = lcsMatch(Bq, Oq);
 	const bt2 = lcsMatch(Bq, Tq);
@@ -420,7 +519,21 @@ function resolveRegion(Bq: string[], Oq: string[], Tq: string[], baseNo: number)
 	}
 	const tail = byBoundary.get(-1);
 	if (tail) lines.push(...tail);
-	return { status: "ok", lines };
+	// The free lines the assembly placed (insertions neither side anchors to a base row): a
+	// region can resurrect a row another region's file deletes right here, without any gap
+	// flush being involved (the composite shape: the moved row rides a compose region's
+	// free-line placement while the deleting side's file never carries it). Same ambiguity,
+	// same verdict.
+	const inserted: string[] = [];
+	for (const j of freeO) {
+		const r = rowOf(Oq[j]);
+		if (r) inserted.push(r.text);
+	}
+	for (const j of freeT) {
+		const r = rowOf(Tq[j]);
+		if (r) inserted.push(r.text);
+	}
+	return { status: "ok", lines, inserted };
 }
 
 // --- the CLI (this file run directly — the vars-cli.ts pattern) ----------------------------
