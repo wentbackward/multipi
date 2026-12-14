@@ -1101,10 +1101,11 @@ git ls-remote --exit-code origin feat/11-probe >/dev/null 2>&1 &&
 # prose.paths files the train changes — one finding line per output in
 # $logs/train-prose.log, `prose` joining the failing list exactly like a configured
 # check, run DIRECTLY (never through heavy.sh). `prose: false` is the only off-switch
-# and it removes the check ENTIRELY: no line, no log file. Three legs on a fake train:
+# and it removes the check ENTIRELY: no line, no log file. Four legs on a fake train:
 # red on a banned word added to a tracked markdown file, green on a clean change
-# outside prose.paths, absent when the config sets `prose: false`. The first two legs
-# run on the DEFAULT config (no `prose` key — spec §2's default is ON), the state the
+# outside prose.paths, absent when the config sets `prose: false`, and a crashing
+# selector that still reddens fail-closed while naming its captured stderr. The first two
+# legs run on the DEFAULT config (no `prose` key — spec §2's default is ON), the state the
 # gate finds in the wild; the off leg commits its own config on its branch (the fixture
 # checks the gated branch out in the main worktree — the config readers resolve the
 # main-root working tree, the scenario section's rule).
@@ -1191,6 +1192,36 @@ EOF
     pass "prose: false carries no prose check at all"
   [ ! -f "$prose_log" ] && pass "the off-switch config leaves no prose log" ||
     fail "the off-switch config wrote a prose log"
+
+  # Leg 4 — CRASH: the installed selector crashes (the stale/corrupt prose-gate.ts shape,
+  # review-206 round 2). Fail-closed holds — rc 1, prose in the failing list — AND the
+  # gate reason carries the crash's captured stderr, not the generic malformed wording.
+  # The crashing stub rides the candidate dir dl_ext_src reads FIRST (the probe section's
+  # mechanism): vars-cli.ts anchors it, prose-gate.ts is the stub that dies on stderr.
+  git checkout -q -B feat/206-crash origin/main
+  echo "a clean change for the crash leg" >>src.txt
+  git commit -q -am "chore: ride the crash leg (Refs #206)" && git push -q -u origin feat/206-crash
+  mkdir -p "$work/project/.pi/extensions/multipi-devloop/src"
+  cp "$plugin/extension/src/vars-cli.ts" "$work/project/.pi/extensions/multipi-devloop/src/"
+  cat >"$work/project/.pi/extensions/multipi-devloop/src/prose-gate.ts" <<'EOF'
+console.error("STUB-SELECTOR-CRASH corrupted installed selector");
+process.exit(2);
+EOF
+  rm -f "$prose_log"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/206-crash 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a crashing selector still reddens the train (fail-closed)" "1" "$rc"
+  echo "$out" | grep -q "prose rc=1" &&
+    pass "the crashed selector reports its rc like a configured check" ||
+    fail "no prose rc=1 line on the gate output: $out"
+  echo "$out" | grep -qF "STUB-SELECTOR-CRASH" &&
+    pass "the crash's stderr text reaches the gate reason" ||
+    fail "the crash reason is missing from the gate output: $out"
+  echo "$out" | grep -qF "empty or malformed output" &&
+    fail "the generic malformed wording replaced the captured crash reason" ||
+    pass "the captured crash reason replaced the generic malformed wording"
+  rm -rf "$work/project/.pi"
 
   # Leave the fixture as the sections below expect it: the main checkout back on main
   # (the config readers resolve the main-root working tree) and no gated train record
