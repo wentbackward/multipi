@@ -144,7 +144,7 @@ with the loop's scripts (so the identity walk above admits it) — and publishes
 FEATURE refs only, under a lease pinned to the caller's exact expected
 pre-image (`--force-with-lease=<ref>:<oid>`, fully-qualified refspec; a moved
 remote fails the compare-and-set and nothing is written). It refuses the base
-branch before any git call — the base-branch deny stays absolute — and writes
+branch before any push or any ref-mutating git call — the base-branch deny stays absolute — and writes
 one audit line per push attempt (`<logs_dir>/push-rebased-audit.jsonl`). The
 exemption is not widened: the repo scope and the dangerous-class rules still
 outrank it, and the tag asks still ride §6. Alternatives declined at raise:

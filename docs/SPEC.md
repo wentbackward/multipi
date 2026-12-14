@@ -770,7 +770,8 @@ issuing-clock test seam). Honest limits are documented in the permission-policy 
 that makes the standing rebase instruction executable: a lease-pinned feature-branch
 force-push. It rides the identity model above — install.sh ships it with the loop's
 `scripts/*.sh`, so its push passes the PPID walk — and widens nothing the exemption does
-not already carry: the base branch is refused before any git call (`policy:base-branch`
+not already carry: the base branch is refused before any push or any ref-mutating git call
+(`policy:base-branch`
 stays absolute), the lease is mandatory and pinned to the caller's exact expected pre-image
 (`--force-with-lease=<ref>:<oid>`, fully-qualified refspec — the caller supplies a branch
 name, never a refspec), and every push attempt appends one JSONL audit line to

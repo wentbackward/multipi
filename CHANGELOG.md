@@ -207,7 +207,8 @@ round stalled the train on a manual operator push.
 - New script `scripts/push-rebased.sh <remote> <branch> <expected-remote-oid>`: the
   sanctioned carrier. It publishes a rebased FEATURE branch under a lease pinned to the
   exact expected pre-image (`--force-with-lease=<ref>:<oid>`, fully-qualified refspec),
-  refuses the base branch before any git call, and writes one audit line per push attempt
+  refuses the base branch before any push or any ref-mutating git call, and writes one
+  audit line per push attempt
   to `<logs_dir>/push-rebased-audit.jsonl`. Exit: 0 pushed · 2 usage/config · 3 base
   refused · anything else git's own (a stale lease lands here).
 - The standing rebase instruction in the devloop skill now names the carrier; a bare

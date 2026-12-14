@@ -12,7 +12,7 @@
 # pins — the exemption must not widen them:
 #
 #   - FEATURE REFS ONLY — the base branch (config base_branch, default main) is refused
-#     before any git call; policy:base-branch stays absolute.
+#     before any push or any ref-mutating git call; policy:base-branch stays absolute.
 #   - MANDATORY LEASE — the expected remote pre-image is a required argument (a FULL
 #     object id) and rides as --force-with-lease=<ref>:<oid>; a remote that moved fails
 #     the compare-and-set and nothing is written.
@@ -101,7 +101,7 @@ if [ "${#expected}" -ne 40 ] && [ "${#expected}" -ne 64 ]; then
   refuse 2 "refusing '$expected' — the expected pre-image must be 40 or 64 hex digits, got ${#expected}"
 fi
 
-# --- feature refs only: the base branch is refused before any git call ---------------
+# --- feature refs only: base refusal precedes any push or ref-mutating git call ------
 if [ "$branch" = "$DL_BASE" ]; then
   refuse 3 "refusing to push the base branch '$branch' — the carrier is FEATURE refs only; policy:base-branch stays absolute (permission-policy spec §4-L2)"
 fi

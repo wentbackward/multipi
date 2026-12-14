@@ -4336,7 +4336,8 @@ CARRIER_LOG="$work/home/project/logs/push-rebased-audit.jsonl"
 rm -f "$CARRIER_LOG"
 # grep -c exits non-zero on zero matches and prints nothing for a missing file: normalize to 0.
 c199count() { local c; c=$(grep -c "$1" "$CARRIER_LOG" 2>/dev/null); [ -n "$c" ] || c=0; printf '%s' "$c"; }
-# The base ref is refused BEFORE any git call (rc 3); the remote base never moves.
+# The base ref is refused BEFORE any push or any ref-mutating git call (rc 3); the remote
+# base never moves.
 c199_main_before=$(git -C "$work/origin.git" rev-parse refs/heads/main)
 out=$(PATH="$PSH:$PATH" bash scripts/push-rebased.sh origin main "$c199_b" 2>&1); rc=$?
 expect "P3 smoke: the carrier refuses the base branch with rc 3" "3" "$rc"
