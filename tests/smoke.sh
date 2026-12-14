@@ -1680,6 +1680,52 @@ echo "$out" | grep -qF "docs.prd" &&
 rm -f "$work/project/DOCS_SANDBOX" "$work/project/docs/PROGRESS.md"
 rm -rf "$work/project/docs/alpha" "$work/project/models"
 
+# --- doctor.sh: the prose trend line (plain-language spec §4.5, ticket #210) ---------
+# ONE information line — never a PROBLEM, never counted: the ready count and the rc
+# are untouched whatever the content (long text does not stop the loop). The share
+# comes from the ONE engine over the WHOLE file (lintProseWithTotals — no second
+# sentence splitter); a zero-sentence file prints the pinned `n/a` placeholder — never
+# NaN or Infinity; the open-ticket count lints each open body with all three rule ids
+# (fake-gh offline); gh unusable degrades that part to an explicit unavailable note
+# while the file shares still print; `prose: false` prints no line at all. Fixtures:
+# prose-doctor/mixed.md = 3 sentences, 1 over the limit; prose-doctor/empty.md =
+# heading + fence + separator structure ONLY (zero sentences). The two pinned issues
+# ride the shared fake tracker and are dropped again below (the lc-section discipline).
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP doctor prose-trend section (node not found; the engine cannot run)"
+else
+  mkdir -p prose-doctor
+  printf 'Short one here. Another short one here.\n\nOld bad sentence with actually a banned term inside and enough filler words to push the count well past twenty five total words yes ok indeed.\n' >prose-doctor/mixed.md
+  printf '# Only structure here\n\n```\ncode words are not prose.\n```\n\n| --- | --- |\n' >prose-doctor/empty.md
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={paths:["prose-doctor/*.md"]};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/prose-cfg.json"
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose=false;fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/prose-off-cfg.json"
+  pd_pin=$(gh issue create --title "Prose doctor pin" --body "$(printf 'First line actually carries a banned term here.\nSecond line stays clean indeed.')" | sed 's|.*/issues/||')
+  pd_clean=$(gh issue create --title "Prose doctor clean" --body "Clean body with nothing to flag." | sed 's|.*/issues/||')
+  out=$(MULTIPI_CONFIG="$work/prose-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+  expect "the prose trend line keeps the doctor ready (findings present, content never blocks)" "0" "$rc"
+  echo "$out" | grep -qF "info prose: prose-doctor/empty.md n/a; prose-doctor/mixed.md 1/3 (33%); open tickets with findings: 1" &&
+    pass "the info prose line pins the zero-sentence n/a, the 1/3 share and the findings-ticket count" ||
+    fail "the info prose line is missing or misworded: $(echo "$out" | grep '^info prose:' || echo '<no line>')"
+  echo "$out" | grep "^info prose:" | grep -qiE "nan|infinity" &&
+    fail "the info prose line carries NaN or Infinity" || pass "the info prose line carries no NaN or Infinity"
+  # gh unusable (the list query failing): the ticket part notes unavailable, the file
+  # shares still print, and the rc is STILL untouched (the failure seam is fake-gh's
+  # documented one; the stale-label scan above degrades silently on the same failure).
+  out=$(FAKE_GH_FAIL_ISSUE_LIST=1 MULTIPI_CONFIG="$work/prose-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+  expect "an unusable tracker keeps the doctor ready" "0" "$rc"
+  echo "$out" | grep -qF "info prose: prose-doctor/empty.md n/a; prose-doctor/mixed.md 1/3 (33%); open tickets: unavailable (gh)" &&
+    pass "the unavailable tracker is noted while the file shares still print" ||
+    fail "the gh-unavailable leg is missing or misworded: $(echo "$out" | grep '^info prose:' || echo '<no line>')"
+  # The off-switch: `prose: false` prints no line at all.
+  out=$(MULTIPI_CONFIG="$work/prose-off-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+  expect "prose false keeps the doctor ready" "0" "$rc"
+  echo "$out" | grep -q "info prose:" &&
+    fail "prose false printed an info prose line" || pass "prose false prints no info prose line"
+  # Tidy the fixture (the section's own files and pinned issues only).
+  rm -rf prose-doctor "$work/prose-cfg.json" "$work/prose-off-cfg.json"
+  rm -f "$FAKE_GH_DIR/issues/$pd_pin" "$FAKE_GH_DIR/issues/$pd_clean"
+fi
+
 # --- doctor.sh: provider tool-name grammar probe (ticket #107) --------------------
 # The static, OFFLINE operational half of the #99 pin: the registered control-plane
 # tool names are validated against the strictest common provider grammar. The healthy
