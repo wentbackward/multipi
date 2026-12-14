@@ -16,8 +16,9 @@
  *                    at all and the gate must stay entirely silent about it.
  *   line 1  `on`   — the check runs; the following lines are the selected files,
  *                    repo-relative, one per line (zero or more).
- *   line 1  `err`  — the check cannot be determined; the second line is a one-line
- *                    reason (the gate reddens naming it — fail-closed).
+ *   line 1  `err`  — the check cannot be determined, or the call was a usage error;
+ *                    the second line is a one-line reason (the gate reddens naming
+ *                    it — fail-closed).
  *
  * rc: 0 for `off`/`on` · 2 for `err` and for a usage error (the protocol line still
  * prints — a caller that cannot parse it reads the rc).
@@ -26,10 +27,9 @@ import { spawnSync } from "node:child_process";
 import { loadConfig } from "./config.ts";
 import { matchesAny } from "./stages.ts";
 
-const usage = (): never => {
-	console.error("usage: prose-gate.ts <base-ref>");
-	process.exit(2);
-};
+/** A usage error answers the protocol like every other failure: `err` + the one-line
+ * reason on stdout (the only channel), rc 2 — the header's promise, kept. */
+const usage = (): never => emit("err", ["usage: prose-gate.ts <base-ref>"]);
 
 const argv = process.argv.slice(2);
 if (argv.length !== 1 || argv[0] === "" || argv[0].startsWith("-")) usage();
