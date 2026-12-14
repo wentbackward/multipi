@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/push-rebased.sh — the sanctioned carrier for feature-branch force-push
-# (ticket #199; permission-policy spec §4-L2/§5, amendment 2026-12-13).
+# (ticket #199; permission-policy spec §4-L2/§5, amendment 2026-12-14).
 #
 # Why this script exists: the standing rebase instruction (devloop skill §4) asks an
 # implementer to re-push a rebased approved branch with --force-with-lease — structurally

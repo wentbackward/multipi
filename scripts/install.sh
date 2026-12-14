@@ -21,8 +21,8 @@ git -C "$target" rev-parse --git-common-dir >/dev/null 2>&1 || { echo "install: 
 #    the plugin into itself)
 if [ "$(realpath "$plugin_root/scripts")" != "$(realpath "$target/scripts" 2>/dev/null || echo "$target/scripts")" ]; then
 	mkdir -p "$target/scripts"
-	# The wildcard is the trusted-program set: every scripts/*.sh below earns the §5
-	# identity (PPID walk) from this copy — including the sanctioned carrier
+	# The wildcard is the trusted-program set: every scripts/*.sh copied below earns
+	# the §5 identity (PPID walk) from this copy — including the sanctioned carrier
 	# scripts/push-rebased.sh (ticket #199), the only feature-branch force-push path;
 	# its own base-ref/lease guards keep the widening scoped (permission-policy spec
 	# §5 amendment 2026-12-14).
