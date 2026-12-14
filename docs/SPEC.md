@@ -686,9 +686,11 @@ accept it (spec 2026-12-09 §4). The order is fixed and the dispatch tool enforc
    lint is the result `plan-invalid`: no review runs.
 
    With the `prose` block on, every ticket block is prose-linted too (plain-language spec
-   §4.1, ticket #205). Each finding is an error naming the ticket, shaped `line <n>
-   <rule>: <quote>` — the line counts inside the ticket block. `prose: false` or an absent
-   block yields no prose error.
+   §4.1, ticket #205). Each finding is an error naming the ticket, shaped
+   `line <n> <rule>: <quote>` — the line counts inside the ticket block. `prose: false` is
+   the only off-switch; an absent config block runs the default rules (Configuration table).
+   Identical finding lines carry a `[hit i/m]` marker. A block past the 16384-character
+   lint window is linted only to the cut, and the cut is an error.
 3. **Ticket review** — `devloop_dispatch {stage: "ticket-review"}`: one child per planned
    ticket that has no result for its CURRENT text (sha256 of the ticket block), at most
    `heavy.slots` at a time, keys `stage-<name>-t<n>`. Each child gets that ticket and nothing
