@@ -24,6 +24,7 @@ import {
 	parseScenarioLines,
 	scenarioLinesForTicket,
 	buildScenarioComment,
+	resolveStyleBlock,
 	type OutstandingReview,
 } from "./brief.ts";
 import * as childreg from "./childreg.ts";
@@ -904,6 +905,7 @@ async function dispatchStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole
 				stageFiles: listFiles(outDir),
 				textMode: role.textMode,
 				designDirection: designDirectionOnBase(ctx, ticketValues(ctx, issue.body)),
+				style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name),
 			}),
 			worktree: cwd,
 			signal,
@@ -1199,7 +1201,7 @@ async function dispatchPlanStage(ctx: ToolContext, stage: StageSpec, role: Spawn
 	}
 	const design = plan.designDirection ? `\n\nThe plan's design direction (context):\n${plan.designDirection}` : "";
 	const brief = (task: string): string =>
-		assembleRoleBrief({ role: role.name, contract: role.contract, cwd: ctx.cfg.root, baseBranch: ctx.cfg.baseBranch, spec: rec.spec, task, rubric: stage.rubric, needsImage: stage.needsImage, textMode: role.textMode });
+		assembleRoleBrief({ role: role.name, contract: role.contract, cwd: ctx.cfg.root, baseBranch: ctx.cfg.baseBranch, spec: rec.spec, task, rubric: stage.rubric, needsImage: stage.needsImage, textMode: role.textMode, style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name) });
 
 	if (next.step.kind === "plan-stage") {
 		const key = prefix;
@@ -1415,7 +1417,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		};
 		persistEntry(ctx, key, entry);
 		const ac = spawnAndTrack(ctx, key, role, {
-			task: assembleVerifierBrief({ task: params.task, worktree }),
+			task: assembleVerifierBrief({ task: params.task, worktree, style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name) }),
 			worktree,
 			signal,
 			onUpdate,
@@ -1468,7 +1470,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		};
 		persistEntry(ctx, key, analystEntry);
 		const ac = spawnAndTrack(ctx, key, role, {
-			task: assembleAnalystBrief({ spec: params.spec, focus: params.focus, repoRoot: ctx.cfg.root, planPath, repoSlug: ctx.repoSlug, designDirection: design && design.missing.length === 0 ? design.text : undefined, round, stamp: formatStamp(values) ?? undefined }),
+			task: assembleAnalystBrief({ spec: params.spec, focus: params.focus, repoRoot: ctx.cfg.root, planPath, repoSlug: ctx.repoSlug, designDirection: design && design.missing.length === 0 ? design.text : undefined, round, stamp: formatStamp(values) ?? undefined, style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name) }),
 			worktree: ctx.cfg.root,
 			signal,
 			onUpdate,
@@ -1506,6 +1508,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 			body: issue.body,
 			storeDir: ctx.paths.scenariosDir,
 			repoRoot: ctx.cfg.root,
+			style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name),
 		});
 		const ac = spawnAndTrack(ctx, key, role, { task: brief, worktree: ctx.cfg.root, signal, onUpdate, ticket });
 		attachCompletion(ctx, ac.promise, key, entry, scenarioWriterCompletion);
@@ -1540,6 +1543,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 				worktree,
 				ticket,
 				fastCheck: ctx.cfg.fastCheck ?? "",
+				style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name),
 			}),
 			worktree,
 			signal,
@@ -1603,6 +1607,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 				spec: params.spec,
 				focus: params.focus,
 				textMode: role.textMode,
+				style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name),
 			}),
 			worktree: cwd,
 			signal,
@@ -1692,6 +1697,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		reviewNote,
 		outstandingReview,
 		designDirection: designDirectionOnBase(ctx, ticketValues(ctx, issue.body)),
+		style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name),
 	});
 	persistEntry(ctx, key, entry);
 	const ac = spawnAndTrack(ctx, key, role, { task: brief, worktree, signal, onUpdate });
