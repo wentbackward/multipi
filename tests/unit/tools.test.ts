@@ -259,7 +259,7 @@ test("dispatch(implementer) warns on the ticket body's prose findings and shows 
 test("dispatch(implementer) proceeds despite the findings: the child spawns and the state entry runs (#209)", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
-	// A slow fake child (FAKE_PI_MODE=sleep) keeps the entry observable as running —
+	// A slow fake child (FAKE_PI_MODE=slow) keeps the entry observable as running —
 	// the fast default child (0.1 s) could finish before the assertion reads the state.
 	process.env.FAKE_PI_MODE = "slow";
 	process.env.FAKE_PI_SLEEP = "30";
