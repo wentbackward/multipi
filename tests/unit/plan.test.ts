@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, planOwes, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, PLAN_RECORD_FILE, type PlanRecord, type PlanStages } from "../../extension/src/plan.ts";
-import { allStages, parsePlanBlock, BUILTIN_PLAN_STAGES } from "../../extension/src/config.ts";
+import { allStages, defaultProseConfig, parsePlanBlock, proseRules, BUILTIN_PLAN_STAGES } from "../../extension/src/config.ts";
 
 const ticket = (title: string, extra = "", deps = "none", visual = "no") =>
 	`## Ticket: ${title}\n\nWhy: it is needed.\n\n- [ ] it works\n${extra}\nDepends on: ${deps}\nSize: S\nVisual: ${visual}\n`;
@@ -233,3 +233,65 @@ test("#190 lint: a `Depends on #<n>` entry naming an EARLIER ticket literally ti
 	assert.match(errs[0], /names #191, which is neither an earlier ticket of this plan nor an open ticket/);
 });
 
+// ---- ticket #205: the plan lint's prose rule (plain-language spec 2026-12-13 §4.1) -----
+
+// One well-formed ticket block whose Why line carries a 28-word sentence holding the
+// banned "very" and "robust", plus a 7-word sentence holding "note that"; the second
+// ticket is clean, so every error must name the first.
+const BAD_PROSE_PLAN = [
+	"# Plan",
+	"",
+	"## Ticket: Widget",
+	"",
+	"Why: the service is very robust and it will handle every request that the system receives during a single day of heavy operation without any failures at all. Note that the cache clears every night.",
+	"",
+	"- [ ] it works",
+	"Depends on: none",
+	"Size: S",
+	"Visual: no",
+	"",
+	"## Ticket: Gadget",
+	"",
+	"Why: it is needed.",
+	"",
+	"- [ ] it works",
+	"Depends on: none",
+	"Size: S",
+	"Visual: no",
+	"",
+	"## Out of scope",
+	"- sync",
+	"",
+].join("\n");
+
+test("#205 plan lint: each prose finding of a ticket block is an error naming that ticket, and custom rules shift the findings", () => {
+	const rules = proseRules(defaultProseConfig());
+	if (rules === false) throw new Error("unreachable: the default prose block is on");
+	// the default rules fire four findings, all on the Why line, all naming Widget:
+	// the long sentence, its two banned terms, then the second sentence's banned term
+	const errs = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: rules });
+	assert.equal(errs.length, 4);
+	assert.match(errs[0], /^ticket "Widget": line 3 long-sentence: Why: the service is very robust/);
+	assert.match(errs[1], /^ticket "Widget": line 3 banned-word: Why: the service is very robust/);
+	assert.match(errs[2], /^ticket "Widget": line 3 banned-word: Why: the service is very robust/);
+	assert.match(errs[3], /^ticket "Widget": line 3 banned-word: Note that the cache clears every night\.$/);
+	assert.ok(errs.every((e) => e.startsWith('ticket "Widget"')), "the clean ticket adds no error");
+	// custom rules shift the findings: a higher ceiling lifts the long sentence, and the
+	// custom banned list replaces the default one — only "cache" fires, in sentence two
+	const shifted = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 40, banned: ["cache"] } });
+	assert.deepEqual(shifted, ['ticket "Widget": line 3 banned-word: Note that the cache clears every night.']);
+	// a ceiling above every sentence and an empty banned list leave the plan green
+	assert.deepEqual(lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 100, banned: [] } }), []);
+});
+
+test("#205 plan lint: the prose option absent or false yields no prose error; a clean plan stays green with the rules on", () => {
+	const plan = parsePlan(BAD_PROSE_PLAN);
+	assert.deepEqual(lintPlan(plan), [], "the option absent: the plan lints exactly as before #205");
+	assert.deepEqual(lintPlan(plan, { prose: false }), [], "prose: false is the off-switch: no prose error");
+	// the off-switch does not mask the other classes either — they still fire without prose
+	assert.match(lintPlan(parsePlan("## Ticket: Bare\nWhy.\n\n## Out of scope\n"), { prose: false }).join("\n"), /no acceptance criterion/);
+	// and the rules do not fire spuriously on an ordinary plan
+	const rules = proseRules(defaultProseConfig());
+	if (rules === false) throw new Error("unreachable: the default prose block is on");
+	assert.deepEqual(lintPlan(parsePlan(GOOD), { specHeadings: HEADS, prose: rules }), [], "the GOOD fixture's prose is clean under the configured rules");
+});

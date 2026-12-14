@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { updateJsonFile } from "./state.ts";
+import { type ProseRules } from "./prose.ts";
 
 export const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -127,6 +128,10 @@ export interface LintOptions {
 	 * so a `#<n>` entry fails as unknown — a caller that never consults the tracker cannot
 	 * smuggle an unverified dependency past the lint. */
 	openIssues?: Set<number> | null;
+	/** The prose rules of the configured `prose` block (plain-language spec 2026-12-13
+	 * §4.1, ticket #205): every ticket block is linted with them, and each finding is an
+	 * error naming the ticket. Absent, or `false` (the off-switch): no prose rule. */
+	prose?: ProseRules | false;
 }
 
 /** Letters and digits only, lower case: what two headings share when only marks differ. */
