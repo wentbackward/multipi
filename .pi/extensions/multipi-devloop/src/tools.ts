@@ -1855,8 +1855,9 @@ export function finishEntry(ctx: ToolContext, key: string, entry: DispatchEntry,
 		if (cur && cur.startedAt !== entry.startedAt) return;
 		entry.report = res.finalText || res.stderr || res.errorMessage || "";
 		// The report-budget count (ticket #208, spec §5): the child's report words without
-		// code fences. `prose: false` is the off-switch — no count, no budget, no swap.
-		if (ctx.cfg.prose !== false) entry.reportWords = countReportWords(entry.report);
+		// code fences. `prose: false` is the off-switch — no count, no budget, no swap. A
+		// ctx without cfg (the minimal-ctx callers) reads as the config default: ON.
+		if (ctx.cfg?.prose !== false) entry.reportWords = countReportWords(entry.report);
 		entry.stopReason = res.stopReason;
 		if (res.errorMessage) entry.error = res.errorMessage;
 		// The report's claim, against the role's contract (`classifyReport`). No valid marker:
