@@ -8442,31 +8442,54 @@ git -C "$GP" checkout -q main
 # A mktemp failure there used to `return 1` past the `$base_file` cleanup further down:
 # one temp file leaked per red run.
 
-# The fixture mktemp stand-in fails the run's THIRD call. Call one is the base-file temp.
-# Call two is leg (d)'s tracker-query stderr temp — leg (d) always queries, because the
-# seeded ledger's ticked #11 row is never a train ticket. Call three is the first chain
-# snapshot, where the injection lands. The leg pins both halves of the contract: the run
-# stays RED and names the cause, and no temp file survives it. Pre-fix evidence: the
-# base-file temp remained afterwards; post-fix: none remains.
-
-# The stand-in is scoped to this one gate run through PATH. No other process calls mktemp
-# between the three. resolve_decisions stays idle — no DECISIONS conflict in this train.
-# prose's temp comes later, and the step removes it. The count is exact.
+# The fixture mktemp stand-in arms on CONTENT, not on a call ordinal (review-215
+# follow-up): the leg writes an arm file just before invoking the gate, and the stand-in
+# fails the first mktemp call that finds a handed-out temp already holding
+# $MKTEMP_SHIM_SIG — the ledger's signature row, a snapshot's mark — while the MOST
+# RECENT handout sits unused (empty) or consumed-and-removed (gone). Under the current
+# gate that is the chain builder's first call: the base-file temp holds the signature,
+# and leg (d)'s stderr temp was queried and removed before the chain loop starts. There
+# is no ordinal to shift. A mktemp call added before the base snapshot cannot redirect
+# the injection. If a future geometry ever defeats the arming, the `.fired` assertion
+# below fails loudly instead of passing vacuously.
+# The stand-in is scoped to this one gate run through PATH. The leg pins the contract:
+# the run stays RED and names the cause, no temp file survives it, and the injection
+# demonstrably fired. Pre-fix evidence: the base-file temp remained afterwards;
+# post-fix: none remains.
 GKM="$work/gatemktemp"
 mkdir -p "$GKM"
 cat >"$GKM/mktemp" <<'EOF'
 #!/usr/bin/env bash
 # Fixture mktemp stand-in — NOT a loop script, a test fixture for the leg below.
-# Hands out $MKTEMP_SHIM_DIR/tmp.<n>; fails once, at call $MKTEMP_SHIM_FAIL_AT.
-n_file="$MKTEMP_SHIM_DIR/.count"
-n=$(cat "$n_file" 2>/dev/null) || n=0
+# Hands out $MKTEMP_SHIM_DIR/tmp.<n>. The arm file in $MKTEMP_SHIM_DIR arms it; the leg
+# touches it just before invoking the gate. While armed and unfired, the stand-in fails
+# the first call that finds a handed-out temp already holding $MKTEMP_SHIM_SIG (the
+# ledger's signature row) while the MOST RECENT handout is empty (unused) or gone
+# (consumed and removed): the chain builder's first mktemp, reached after the base
+# snapshot and leg (d)'s removed stderr temp. No call ordinals. Fires at most once;
+# .fired records the shot. Unarmed or fired, it is a plain mktemp.
+d="$MKTEMP_SHIM_DIR"
+n=$(cat "$d/.count" 2>/dev/null) || n=
+case "$n" in ''|*[!0-9]*) n=0 ;; esac
 n=$((n + 1))
-printf '%s' "$n" >"$n_file"
-if [ "$n" = "$MKTEMP_SHIM_FAIL_AT" ]; then
-  printf 'mktemp: injected failure (test fixture)\n' >&2
-  exit 1
+printf '%s' "$n" >"$d/.count"
+if [ -f "$d/arm" ] && [ ! -f "$d/.fired" ]; then
+  sig_seen=no; i=1
+  while [ "$i" -lt "$n" ]; do
+    p="$d/tmp.$i"
+    if [ -f "$p" ] && grep -qF -- "$MKTEMP_SHIM_SIG" "$p" 2>/dev/null; then
+      sig_seen=yes
+    fi
+    i=$((i + 1))
+  done
+  prev="$d/tmp.$((n - 1))"
+  if [ "$sig_seen" = yes ] && { [ ! -e "$prev" ] || [ ! -s "$prev" ]; }; then
+    : >"$d/.fired"
+    printf 'mktemp: injected failure (test fixture)\n' >&2
+    exit 1
+  fi
 fi
-f="$MKTEMP_SHIM_DIR/tmp.$n"
+f="$d/tmp.$n"
 : >"$f"
 printf '%s\n' "$f"
 EOF
@@ -8475,11 +8498,16 @@ glbranch feat/93-tmpfail
 echo "a line" >>"$GP/src.txt"
 git -C "$GP" commit -q -am "chore: fixture work for the chain-failure leg (Refs #215)"
 git -C "$GP" push -q -u origin feat/93-tmpfail
-rm -f "$GKM"/tmp.* "$GKM/.count"
+rm -f "$GKM"/tmp.* "$GKM/.count" "$GKM/.fired" "$GKM/arm"
+touch "$GKM/arm" # the leg arms the stand-in immediately before the gate invocation
 out=$(cd "$GP" && env FAKE_GH_DIR="$GL" MULTIPI_GATE_SCRUB_POLICY_SHIMS=0 \
-  MKTEMP_SHIM_DIR="$GKM" MKTEMP_SHIM_FAIL_AT=3 PATH="$GKM:$PATH" \
+  MKTEMP_SHIM_DIR="$GKM" MKTEMP_SHIM_SIG='Delta feature is done — #11' \
+  PATH="$GKM:$PATH" \
   bash "$plugin/scripts/gate-train.sh" feat/93-tmpfail) 2>&1
 rc=$?
+[ -f "$GKM/.fired" ] &&
+  pass "gate-ledger: the content-armed injection fired on the chain build" ||
+  fail "the injected mktemp failure never fired — the arming missed the chain builder: $out"
 expect "gate-ledger: a failed chain build is TRAIN RED" "1" "$rc"
 echo "$out" | grep -qF "cannot build the train-shape chain" &&
   pass "gate-ledger: the chain-build failure names its cause" ||
