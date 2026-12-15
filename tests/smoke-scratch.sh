@@ -18,9 +18,10 @@
 # FOREIGN FIXTURE CONTRACT (#227 review): a suite that spawns a process and a root
 # OUTSIDE the scratch root may publish them as FOREIGN_WD (a pid) and FOREIGN_HOME (a
 # directory). The four traps below call smoke_scratch_foreign_teardown on every exit
-# path: TERM, a bounded wait, KILL, then rm -rf. Unset variables = never published =
-# no-op, so a run that never spawned them touches no stale path. A SIGKILLed suite runs
-# NOTHING; reclaiming after SIGKILL needs an init-time pidfile sweep — future work.
+# path: TERM, a bounded wait, KILL, rm -rf, then the unset that retires the publication.
+# Unset variables = never published = no-op, so a run that never spawned them touches no
+# stale path. A SIGKILLed suite runs NOTHING; reclaiming after SIGKILL needs an init-time
+# pidfile sweep — future work.
 #
 # An operator relocates ALL smoke scratch — the root AND every nested tool's temp — by
 # exporting TMPDIR before the run. There is deliberately no root-only seam: a
@@ -50,8 +51,11 @@ smoke_sweep_stale() { # [TMPROOT] — default ${TMPDIR:-/tmp}; strictly-older-th
 smoke_scratch_foreign_teardown() { # TERM + bounded KILL + rm the foreign fixture, if published
   # Contract: FOREIGN_WD (pid) + FOREIGN_HOME (root), published by the spawning suite
   # (the d3 leg, #227). Called by the four traps below AND by the leg's happy path — one
-  # implementation, both paths. The leg UNSETS the variables after its own call: a pid
-  # the kernel can recycle onto an innocent process must never meet the trap later.
+  # implementation, both paths. SELF-RETIRES: the unset of both variables is this
+  # function's LAST act, after the TERM/wait/KILL/rm sequence. A signal landing after
+  # the call re-enters a trap that reads empty variables and no-ops. A pid the kernel
+  # can recycle onto an innocent process never meets the trap a second time — the leg's
+  # own unset was the old shape's two-statement gap (review-227 round 2).
   # LIMIT: SIGKILL runs nothing — see the header; an init-time sweep is future work.
   local wd=${FOREIGN_WD:-} home=${FOREIGN_HOME:-} i=0
   [ -n "$wd" ] || return 0
@@ -60,6 +64,7 @@ smoke_scratch_foreign_teardown() { # TERM + bounded KILL + rm the foreign fixtur
   kill -9 "$wd" 2>/dev/null || true
   wait "$wd" 2>/dev/null || true
   [ -n "$home" ] && rm -rf "$home"
+  unset FOREIGN_WD FOREIGN_HOME
   return 0
 }
 

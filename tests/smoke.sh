@@ -275,11 +275,12 @@ sleep 30 & FOREIGN_WD=\$!
 smoke_scratch_foreign_teardown
 [ -z "\${FOREIGN_WD+set}" ] && [ -z "\${FOREIGN_HOME+set}" ] && echo RETIRE=OK || echo RETIRE=LEAK
 # The re-entry shape a late signal takes after retirement: both variables read empty, so the
-# second call must be a silent no-op. The decoy below must survive it.
-mkdir -p "\$FOREIGN_HOME/reentry"
-printf 'decoy' >"\$FOREIGN_HOME/reentry/marker"
+# second call must be a silent no-op. The decoy sits at the retired root, addressed by the
+# driver's own argument (the variable is gone by design). It must survive the second call.
+mkdir -p "\$1/reentry"
+printf 'decoy' >"\$1/reentry/marker"
 smoke_scratch_foreign_teardown
-[ -f "\$FOREIGN_HOME/reentry/marker" ] && echo REENTRY=OK || echo REENTRY=HARM
+[ -f "\$1/reentry/marker" ] && echo REENTRY=OK || echo REENTRY=HARM
 EOF
 rm -f "$work/retire-out.txt"
 bash "$retire_driver" "$work/retire-home" >"$work/retire-out.txt" 2>&1
@@ -6854,15 +6855,16 @@ if mkdir -p "$FOREIGN_HOME/project" 2>/dev/null; then
     && fail "concurrent-run collision: the own daemon left its pidfile behind" \
     || pass "concurrent-run collision: the own daemon's pidfile was released with it"
   # Teardown: the foreign fixture is MINE to remove (created above, outside this run's
-  # scratch root). The shared teardown TERM-s, waits bounded, KILL-s, then drops the root.
-  # The run's four traps call the SAME function on every exit path. A run that dies
-  # between spawn and here no longer leaks the daemon or the root (review-227).
+  # scratch root). The shared teardown TERM-s, waits bounded, KILL-s, drops the root, then
+  # UNSETS both variables — its last act. The run's four traps call the SAME function on
+  # every exit path. A run that dies between spawn and here no longer leaks the daemon or
+  # the root (review-227).
   # LIMIT: a SIGKILLed suite runs NOTHING. Reclaiming after SIGKILL needs an init-time
   # pidfile sweep — recorded future work, not built here.
-  # The unset retires the publication: a pid the kernel recycles onto an innocent
-  # process must never meet the trap later.
+  # The self-retiring unset closes the old two-statement gap. A signal landing after the
+  # call re-enters a trap that reads empty variables and no-ops. A pid the kernel
+  # recycles onto an innocent process never meets the trap later (review-227 round 2).
   smoke_scratch_foreign_teardown
-  unset FOREIGN_WD FOREIGN_HOME
 else
   fail "concurrent-run collision: the foreign fixture root could not be created at $FOREIGN_HOME"
 fi
