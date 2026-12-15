@@ -97,7 +97,8 @@ wait_for() {
 # suite had NO cleanup at all, and ~270 dirs drove /tmp's inodes to 100% (ticket #224).
 # The fixtures drive tests/smoke-scratch.sh — the SAME code path the suite's own init uses.
 # The sweep fixture: old roots die; young roots, foreign prefixes and files live. The trap
-# fixtures: a normally-exiting run AND a SIGTERM'd run both leave no root behind.
+# fixtures: a normally-exiting run AND a SIGTERM'd run both leave no root behind. The (c)
+# fixtures extend the trap pins to the d3 leg's FOREIGN fixture (#227 review round 1).
 
 # (a) The sweep. Four fixtures: an old smoke root, a young smoke root, an old
 # multipi-ledger.* root, and an OLD plain FILE named multipi-smoke.not-a-dir. The file is a
@@ -167,6 +168,83 @@ expect "a SIGTERM'd run exits 143" "143" "$term_rc"
 [ -n "$term_work" ] && [ ! -e "$term_work" ] &&
   pass "a SIGTERM'd run removes its own scratch root" ||
   fail "the scratch root survived SIGTERM: $term_work"
+
+# (c) The foreign fixture's crash-path coverage (ticket #227, review round 1). The (d3)
+# leg spawns a FOREIGN watch daemon and a fixture root OUTSIDE this run's scratch. A run
+# that died between spawn and teardown leaked both forever: no trap covered them, and the
+# sweep matches a different prefix. The fix publishes them as FOREIGN_WD / FOREIGN_HOME;
+# the four traps tear them down. These fixtures drive that SAME public surface: a driver
+# inits through the lib, publishes the foreign fixture like the leg does, then takes the
+# suite's own SIGTERM. After the driver exits, the daemon must be dead and the root gone.
+# LIMIT: a SIGKILLed suite runs NOTHING. Reclaiming after SIGKILL needs an init-time
+# pidfile sweep — recorded future work, not built here.
+foreign_pin_driver="$work/foreign-trap-driver.sh"
+cat >"$foreign_pin_driver" <<EOF
+#!/usr/bin/env bash
+. "$plugin/tests/smoke-scratch.sh"
+smoke_scratch_init || exit 1
+FOREIGN_HOME="\$1"
+mkdir -p "\$FOREIGN_HOME/project" || exit 1
+env MULTIPI_HOME="\$FOREIGN_HOME" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 &
+FOREIGN_WD=\$!
+i=0
+while [ "\$i" -lt 50 ] && [ ! -s "\$FOREIGN_HOME/project/watch.pid" ]; do sleep 0.1; i=\$((i + 1)); done
+[ -s "\$FOREIGN_HOME/project/watch.pid" ] || exit 1
+printf '%s\n' "\$SMOKE_WORK" >"\$3"
+printf '%s\n' "\$FOREIGN_WD" >"\$2"
+while :; do sleep 0.2; done
+EOF
+
+mkdir -p "$work/foreign-pin-tmp"
+foreign_pin_home="$work/foreign-pin-tmp/foreign-home"
+rm -f "$work/foreign-pin-wd.txt" "$work/foreign-pin-work.txt"
+TMPDIR="$work/foreign-pin-tmp" bash "$foreign_pin_driver" "$foreign_pin_home" \
+  "$work/foreign-pin-wd.txt" "$work/foreign-pin-work.txt" >/dev/null 2>&1 &
+fpin_pid=$!
+wait_for 10000 test -s "$work/foreign-pin-wd.txt" \
+  || fail "the foreign-trap driver never reported its daemon pid"
+fpin_wd=$(cat "$work/foreign-pin-wd.txt" 2>/dev/null)
+fpin_work=$(cat "$work/foreign-pin-work.txt" 2>/dev/null)
+kill -TERM "$fpin_pid" 2>/dev/null
+wait "$fpin_pid"
+_i=0
+while [ "$_i" -lt 50 ] && [ -n "$fpin_wd" ] && kill -0 "$fpin_wd" 2>/dev/null; do sleep 0.1; _i=$((_i + 1)); done
+[ -n "$fpin_work" ] && [ ! -e "$fpin_work" ] &&
+  pass "the extended trap still removes the driver's OWN scratch root (the #224 body)" ||
+  fail "the driver's own scratch root survived the extended trap: $fpin_work"
+[ -n "$fpin_wd" ] && ! kill -0 "$fpin_wd" 2>/dev/null &&
+  pass "the trap-driven teardown killed the FOREIGN watch daemon (review-227)" ||
+  fail "the FOREIGN watch daemon survived the trap-driven teardown (the review-227 leak)"
+[ ! -e "$foreign_pin_home" ] &&
+  pass "the trap-driven teardown removed the FOREIGN fixture root" ||
+  fail "the FOREIGN fixture root survived the trap-driven teardown: $foreign_pin_home"
+# Backstop: a red run must not leak the very fixture it pins.
+kill -9 "$fpin_wd" 2>/dev/null || true
+rm -rf "$foreign_pin_home"
+
+# The guard (review-227): a run that never published the fixture touches no stale path.
+# A decoy wearing the fixture's NAME under TMPDIR must survive a TERM'd run that published
+# nothing — the teardown acts only on this run's own published variables.
+foreign_decoy="${TMPDIR:-/tmp}/multipi-foreign-fixture.decoy.$$"
+mkdir -p "$foreign_decoy"
+printf 'decoy' >"$foreign_decoy/marker"
+cat >"$work/foreign-nospawn-driver.sh" <<EOF
+#!/usr/bin/env bash
+. "$plugin/tests/smoke-scratch.sh"
+smoke_scratch_init || exit 1
+printf '%s\n' "\$SMOKE_WORK" >"$work/foreign-nospawn-path.txt"
+while :; do sleep 0.2; done
+EOF
+rm -f "$work/foreign-nospawn-path.txt"
+bash "$work/foreign-nospawn-driver.sh" >/dev/null 2>&1 & fnsp_pid=$!
+wait_for 10000 test -f "$work/foreign-nospawn-path.txt" \
+  || fail "the never-spawn driver never started"
+kill -TERM "$fnsp_pid" 2>/dev/null
+wait "$fnsp_pid"
+[ -f "$foreign_decoy/marker" ] &&
+  pass "a run that published no fixture spares a stale foreign-named decoy (the tight guard)" ||
+  fail "the TERM'd run touched the stale decoy — the guard regressed"
+rm -rf "$foreign_decoy"
 
 # The project: one source file, a check that fails when the source contains BROKEN.
 git init -q --bare "$work/origin.git"
