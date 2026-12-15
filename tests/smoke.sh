@@ -6289,6 +6289,65 @@ if wait_for 200 [ -f "$work/lv-waitfor-never" ]; then
 else
   pass "bounded poll: a condition that never arrives exhausts the 200 ms bound with rc 1 (finite, no hang)"
 fi
+# --- concurrent-run isolation of the watch-daemon pins (ticket #227) --------------------
+# Every fixture daemon this suite starts carries its ownership in MULTIPI_HOME: a path
+# under this run's private scratch root ($work — one mktemp per run). The old hygiene
+# lines killed by a MACHINE-WIDE cmdline pattern (`pkill -f 'multipi-watch.sh --daemon
+# --interval 1'`): two concurrent smoke runs on one host killed each other's daemons
+# mid-run — symmetric spurious FAILs on untouched sections, and failures that LOOKED like
+# product defects (the two 2026-12-14 incidents). Every count and kill below resolves
+# candidates through /proc and keeps ONLY processes whose MULTIPI_HOME is under $work:
+# a foreign suite's daemon can never match, however identical its cmdline. /proc is the
+# same surface the product's own pidfile identity check reads (lv_watch_daemon). The
+# reads are pure bash (no per-pid fork): the count feeds a 0.2 s poll loop.
+lv_owned_pids() { # lv_owned_pids FRAGMENT — one pid per line: every process whose
+  # cmdline carries FRAGMENT (literal substring) AND whose MULTIPI_HOME is under this
+  # run's scratch root. A process outside the root — a foreign suite's — is never listed,
+  # whatever its cmdline (#227). An unreadable environ (another user's process) reads as
+  # unowned: exclusion is the fail-safe direction.
+  local frag=$1 p arg cmd mh
+  for p in /proc/[0-9]*; do
+    p=${p#/proc/}
+    cmd=
+    while IFS= read -r -d '' arg; do cmd+="$arg "; done 2>/dev/null <"/proc/$p/cmdline" || continue
+    case "$cmd" in
+      *"$frag"*) ;;
+      *) continue ;;
+    esac
+    mh=
+    while IFS= read -r -d '' arg; do
+      case "$arg" in
+        MULTIPI_HOME=*) mh=${arg#MULTIPI_HOME=} ;;
+      esac
+    done 2>/dev/null <"/proc/$p/environ" || continue
+    case "$mh" in
+      "$work"/*) printf '%s\n' "$p" ;;
+    esac
+  done
+}
+daemon_loop_count() { # 0-safe: an empty candidate list counts 0 — pgrep -fc's contract
+  # (it PRINTS 0 at zero matches), ownership-scoped per #227.
+  local n=0 p
+  while read -r p; do n=$((n + 1)); done < <(lv_owned_pids 'multipi-watch.sh --daemon --interval 1')
+  printf '%s' "$n"
+}
+lv_hygiene_kill() { # lv_hygiene_kill FRAGMENT — TERM then a bounded KILL to every watch
+  # daemon THIS run owns (lv_owned_pids): the hygiene goal is unchanged — no stray daemon
+  # leaks past the section — but the signal set is ownership-scoped: a foreign suite's
+  # matching process is never signalled (#227).
+  local frag=$1 p _i alive
+  while read -r p; do kill "$p" 2>/dev/null || true; done < <(lv_owned_pids "$frag")
+  _i=0
+  while [ "$_i" -lt 25 ]; do
+    alive=0
+    while read -r p; do kill -0 "$p" 2>/dev/null && alive=1; done < <(lv_owned_pids "$frag")
+    [ "$alive" = 0 ] && return 0
+    sleep 0.2
+    _i=$((_i + 1))
+  done
+  while read -r p; do kill -9 "$p" 2>/dev/null || true; done < <(lv_owned_pids "$frag")
+}
+
 # (d) watch --daemon: single instance, the pidfile, and a loop that actually checks
 unset LV_NOW   # wall clock for the daemon (LV_NOW only bound the one-shot runs above)
 mkstate idle 1000 0 0
@@ -6307,12 +6366,6 @@ echo "$dl_daemon_second" | grep -qF "already running" && pass "watch daemon: the
 # (or a first-1 poll) is racy under load. Require the count to hold at exactly 1 across
 # CONSECUTIVE reads inside a bound: the steady state is one persistent loop; anything else
 # is the startup/teardown transient, which consecutive-stable reads outlast.
-daemon_loop_count() { # 0-safe: pgrep -fc PRINTS 0 and exits 1 at zero matches, so a
-  # `|| echo 0` backstop would double-print ("0\n0") — capture rc, don't append.
-  local n
-  n=$(pgrep -fc 'multipi-watch.sh --daemon --interval 1' 2>/dev/null) || n=0
-  printf '%s' "$n"
-}
 settle_one_loop() { # settle_one_loop — 0 once the count is 1 for 5 consecutive 0.2s reads
   local stable=0 i=0
   while [ "$i" -lt 50 ]; do
@@ -6348,7 +6401,7 @@ while [ "$_i" -lt 25 ] && kill -0 "$WD_PID" 2>/dev/null; do sleep 0.2; _i=$((_i 
 kill -9 "$WD_PID" 2>/dev/null || true
 wait "$WD_PID" 2>/dev/null || true
 [ -f "$lvstate/watch.pid" ] && fail "the daemon left its pidfile behind" || pass "watch daemon: the pidfile is released on exit"
-pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true   # no stragglers may leak past this section
+lv_hygiene_kill 'multipi-watch.sh --daemon --interval 1'   # no stragglers may leak past this section (#227: ownership-scoped)
 # (d2) watch --daemon: the pidfile is VERSION-STAMPED (ticket #149). The incident: a
 # resident daemon predates the script that would replace it — bash parses the script once
 # at startup, and a liveness-only pidfile can never notice. The pidfile becomes one line
@@ -6590,7 +6643,7 @@ expect "watch daemon zero step: a zero poll step is refused with rc 4 (usage cla
 expect "watch daemon zero step: no daemon loop was started" "0" "$(daemon_loop_count)"
 u8=0; u8=$(grep -cF 'UPGRADE' "$wl" 2>/dev/null) || u8=0
 expect "watch daemon zero step: a refused launch leaves no UPGRADE side effects" "0" "$u8"
-pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true   # no stragglers may leak past this section
+lv_hygiene_kill 'multipi-watch.sh --daemon --interval 1'   # no stragglers may leak past this section (#227: ownership-scoped)
 # (d2b) the #153 daemon lifecycle boundary: the daemon is repo-owned, not launcher-owned —
 # a DEAD pidfile (a crashed predecessor / a launcher's corpse) is swept at the next launch
 # and the new daemon takes ownership; a LIVE pidfile is never stolen (pinned above).
@@ -6610,7 +6663,7 @@ while [ "$_i" -lt 25 ] && kill -0 "$WD3_PID" 2>/dev/null; do sleep 0.2; _i=$((_i
 kill -9 "$WD3_PID" 2>/dev/null || true
 wait "$WD3_PID" 2>/dev/null || true
 [ -f "$lvstate/watch.pid" ] && fail "watch daemon (stale pidfile): the pidfile leaked" || pass "watch daemon (stale pidfile): the pidfile is released on exit"
-pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true
+lv_hygiene_kill 'multipi-watch.sh --daemon --interval 1'
 # (e) watch --daemon + a malformed clock seam (#80, the #78 review tail): the daemon loop's
 # CHECK-FAILED used to re-invoke lv_now, re-emitting the SAME refusal line a second time onto
 # the daemon's (dropped) stderr while one_shot's own stderr redirect had already parked it in
@@ -6640,7 +6693,7 @@ while [ "$_i" -lt 25 ] && kill -0 "$WD2_PID" 2>/dev/null; do sleep 0.2; _i=$((_i
 kill -9 "$WD2_PID" 2>/dev/null || true
 wait "$WD2_PID" 2>/dev/null || true
 [ -f "$lvstate/watch.pid" ] && fail "watch daemon (bad clock): the pidfile leaked" || pass "watch daemon (bad clock): the pidfile is released on exit"
-pkill -f 'multipi-watch.sh --daemon --interval 2' 2>/dev/null || true
+lv_hygiene_kill 'multipi-watch.sh --daemon --interval 2'
 rm -f "$DERR"
 
 # (d3) concurrent-run collision (ticket #227): the two 2026-12-14 incidents — two smoke
