@@ -7033,7 +7033,8 @@ rm -f "$bddir_state/dispatch.json"
 
 # (e3) over-budget reports (ticket #208): the per-role count line from a seeded state
 #      file. An explicit prose.report_words map REPLACES the default; a role the map does
-#      not name has no budget; suppressed at zero; the rc contract is untouched.
+#      not name has no budget; suppressed at zero and under `prose: false`; the rc
+#      contract is untouched.
 BDGH="$bdbase/gh-budget"; mkdir -p "$BDGH"
 printf '{"base_branch":"main","prose":{"report_words":{"implementer":10,"verifier":5}}}' >"$bdbase/budget-config.json"
 printf '{"81":{"pid":1,"role":"implementer","worktree":"%s/wt-81","startedAt":1,"status":"done","endedAt":2,"reportWords":50},"82":{"pid":1,"role":"implementer","worktree":"%s/wt-82","startedAt":1,"status":"done","endedAt":2,"reportWords":11},"83":{"pid":1,"role":"verifier","worktree":"%s/wt-83","startedAt":1,"status":"done","endedAt":2,"reportWords":3},"84":{"pid":1,"role":"analyst","worktree":"%s/wt-84","startedAt":1,"status":"done","endedAt":2,"reportWords":9999}}' \
@@ -7062,6 +7063,16 @@ printf '{"87":{"pid":1,"role":"implementer","worktree":"%s/wt-87","startedAt":1,
 board MULTIPI_CONFIG="$bdbase/budget-config.json"
 echo "$BOARD_OUT" | grep -qF "over-budget reports" && \
   fail "board: an all-in-budget history suppresses the count line" || pass "board: the count line is suppressed at zero"
+# `prose: false` covers every part of the spec (DECISIONS 2026-12-15, #208 the count).
+# The off-switch grants NO budget, so even an over-count history renders no line.
+# Mutation-tested: dropping the prose-false branch in obrows turns this leg red.
+printf '{"base_branch":"main","prose":false}' >"$bdbase/budget-config.json"
+printf '{"89":{"pid":1,"role":"implementer","worktree":"%s/wt-89","startedAt":1,"status":"done","endedAt":2,"reportWords":9999}}' \
+  "$bddir_state" >"$bddir_state/dispatch.json"
+board MULTIPI_CONFIG="$bdbase/budget-config.json"
+echo "$BOARD_OUT" | grep -qF "over-budget reports" && \
+  fail "board: prose false suppresses the over-budget line even with an over-count entry" || \
+  pass "board: prose false suppresses the count line with an over-budget entry present"
 rm -f "$bddir_state/dispatch.json" "$bdbase/budget-config.json"
 
 # (f) rc 1: a dl/blocked ticket renders FIRST with its question; the summary counts;

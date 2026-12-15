@@ -445,15 +445,23 @@ if [ -f "$df" ] && [ -n "${DL_CONFIG:-}" ] && [ -f "$DL_CONFIG" ]; then
   ob_raw=$(obrows "$DL_CONFIG" "$df" || true)
 fi
 if [ -n "$ob_raw" ]; then
-  ob_roles=""; ob_seen=""
+  # First-seen order, one ARRAY element per distinct role. A role key is quoted data, not a
+  # word list. A hand-edited dispatch file whose role carries a space or a glob must not
+  # split or glob-expand here (review #208 round 3). ob_seen keeps EVERY occurrence for the
+  # count. The array carries the deduped display order.
+  ob_roles=(); ob_seen=""
   while IFS= read -r r; do
     [ -n "$r" ] || continue
-    case " $ob_roles " in *" $r "*) : ;; *) ob_roles="$ob_roles $r" ;; esac
+    dup=0
+    for x in ${ob_roles[@]+"${ob_roles[@]}"}; do
+      [ "$x" = "$r" ] && { dup=1; break; }
+    done
+    [ "$dup" -eq 0 ] && ob_roles+=("$r")
     ob_seen="$ob_seen$r
 "
   done <<<"$ob_raw"
   ob_disp=""
-  for r in $ob_roles; do
+  for r in ${ob_roles[@]+"${ob_roles[@]}"}; do
     c=$(printf '%s\n' "$ob_seen" | grep -cxF "$r")
     if [ "$c" -eq 1 ]; then bit="$c $r"; else bit="$c ${r}s"; fi
     ob_disp="${ob_disp:+$ob_disp, }$bit"

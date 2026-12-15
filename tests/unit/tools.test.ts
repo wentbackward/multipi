@@ -1935,9 +1935,9 @@ test("reclaim: a crashed child's late report without a report renders the (no re
 // --- report budgets (spec 2026-12-13 §5, ticket #208) ---------------------------
 
 /** The engine's word convention over a fence-free fixture: whitespace tokens holding a
- * letter/digit. The fixtures below hold no code, URLs or punctuation-only tokens, so the
- * helper and the engine agree by construction (the convention itself is pinned in
- * tests/unit/prose.test.ts). */
+ * letter/digit. The fixtures below hold no fences, URLs or code spans. The engine treats
+ * those shapes specially (skip, strip, sentinelize), so the helper and the engine agree by
+ * construction (the convention itself is pinned in tests/unit/prose.test.ts). */
 const plainWords = (t: string): number => t.split(/\s+/).filter((x) => /[\p{L}\p{N}]/u.test(x)).length;
 
 /** A report of `lines` filler sentences plus the report furniture: over the 400-word
