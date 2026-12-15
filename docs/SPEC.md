@@ -1112,6 +1112,11 @@ init also sweeps roots older than 24 h (the backstop for the loop's documented O
 `TMPDIR` relocates the whole scratch, root and nested tool temps together. See
 `tests/smoke-scratch.sh` (ticket #224).
 
+The unit suite's fixture roots carry the same policy, inside `tests/fixtures.ts`: every root
+is tracked at creation and removed on exit and INT/TERM/HUP. Every import also sweeps
+`multipi-unit-*` roots older than 24 h, sparing young roots, foreign prefixes and files
+(ticket #232). `TMPDIR` relocates them together, as it relocates the smoke scratch.
+
 The **batch gate** (`devloop_gate` / `gate-train.sh`) runs the checks from the MAIN repo's
 `.devloop.json` ONCE per train — never per branch — in the gate worktree, heavy checks through
 `heavy.sh`, the scenario stage last (store on). Whenever `docs.prd` is set a built-in `ledger`
