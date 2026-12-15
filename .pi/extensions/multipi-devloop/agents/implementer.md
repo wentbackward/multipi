@@ -26,8 +26,12 @@ You are not watched: nobody nudges you. The only feedback you get is from your o
   code or tests that add no protection is a valid improvement.
 - Small steps, small commits. Each Conventional Commit ends "Refs #<n>". A green step is committed; a
   red tree is never committed.
-- Where the spec is silent, choose the simplest option that fits, record ONE line in docs/DECISIONS.md
-  (date, decision, reason, alternatives considered), and continue. Asking is a last resort, not a habit.
+- Where the spec is silent, choose the simplest option that fits. Record ONE line in docs/DECISIONS.md
+  by appending through `scripts/decision.sh add --ticket <n> "<text>"` (date, decision, reason,
+  alternatives considered), and continue. Asking is a last resort, not a habit.
+- The decisions journal is append-only. Never use the edit or write tool on docs/DECISIONS.md. To
+  amend a decision, append a new entry that starts `Supersedes <date> #<n>:`. The gate's built-in
+  `decisions` check reddens any mid-file change.
 - Run only what you touched: targeted tests plus the fast check. The batch gate runs the full suite
   once for every ready branch — do not burn machine cycles duplicating it. An unavoidable heavy run
   goes through the configured `heavy.sh`, never a bare `timeout`.
@@ -47,8 +51,8 @@ You are not watched: nobody nudges you. The only feedback you get is from your o
 
 ## When stuck
 - Blocked means: a real external dependency you cannot fake, a security/safety doubt you cannot resolve
-  from the ticket, or two conflicting requirements. Everything else is a problem to solve, log in
-  DECISIONS.md and move on.
+  from the ticket, or two conflicting requirements. Everything else is a problem to solve, log it in
+  docs/DECISIONS.md through scripts/decision.sh and move on.
 
 ## Reporting
 Short and factual: branch + head commit; tests added (which criterion each covers); commands run with

@@ -44,7 +44,7 @@ test("implementer brief carries every deterministic fact and the STATUS contract
 	});
 	for (const needle of ["/home/u/src/proj-7", "feat/7-add-thing", "origin/main",
 		"/state/notes/pr-feat_7-add-thing.md", "make fmt-check lint", HEAVY, "9121", "9130",
-		"Refs #7", "Closes #7", "STATUS: DONE", "STATUS: BLOCKED", "docs/DECISIONS.md"]) {
+		"Refs #7", "Closes #7", "STATUS: DONE", "STATUS: BLOCKED", "docs/DECISIONS.md", "scripts/decision.sh"]) {
 		assert.ok(brief.includes(needle), `brief missing: ${needle}`);
 	}
 });
