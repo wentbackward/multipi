@@ -100,19 +100,23 @@ wait_for() {
 # fixtures: a normally-exiting run AND a SIGTERM'd run both leave no root behind.
 
 # (a) The sweep. Four fixtures: an old smoke root, a young smoke root, an old
-# multipi-ledger.* root, a plain FILE with the smoke name. The old smoke root's nested dir
-# is READ-ONLY and holds a file. Git's 555 object dirs are that real-world case: a plain
-# rm -rf fails on them (rc 1, tree left behind).
+# multipi-ledger.* root, and an OLD plain FILE named multipi-smoke.not-a-dir. The file is a
+# candidate on name AND age. Only two type filters stand between it and rm -rf: `-type d` in
+# the find, and the `[ -d ]` guard in smoke_scratch_rm. A pre-review fixture named not-a-dir
+# matched no glob, so the leg could never fail (review-224, vacuous pin). The old smoke root's
+# nested dir is READ-ONLY and holds a file. Git's 555 object dirs are that real-world case:
+# a plain rm -rf fails on them (rc 1, tree left behind).
 sweep_fixture="$work/sweep-fixture"
 mkdir -p "$sweep_fixture/multipi-smoke.old111/nested" \
          "$sweep_fixture/multipi-smoke.young222" \
          "$sweep_fixture/multipi-ledger.old333"
 printf 'blob' >"$sweep_fixture/multipi-smoke.old111/nested/blob"
-touch "$sweep_fixture/not-a-dir"
+touch "$sweep_fixture/multipi-smoke.not-a-dir"
 chmod 555 "$sweep_fixture/multipi-smoke.old111/nested"
 # The root's own mtime is what the age gate reads — stamp it LAST (creating the nested
-# dir above bumped it to now).
-touch -d '25 hours ago' "$sweep_fixture/multipi-smoke.old111" "$sweep_fixture/multipi-ledger.old333"
+# dir above bumped it to now). The fixture FILE gets the same stamp: age membership is what
+# puts it in the sweep's candidate set, so only the type filters can spare it.
+touch -d '25 hours ago' "$sweep_fixture/multipi-smoke.old111" "$sweep_fixture/multipi-ledger.old333" "$sweep_fixture/multipi-smoke.not-a-dir"
 smoke_sweep_stale "$sweep_fixture"
 [ ! -e "$sweep_fixture/multipi-smoke.old111" ] &&
   pass "the sweep removes a smoke root older than the age, read-only nesting included" ||
@@ -123,9 +127,9 @@ smoke_sweep_stale "$sweep_fixture"
 [ -d "$sweep_fixture/multipi-ledger.old333" ] &&
   pass "the sweep spares another tool's scratch (multipi-ledger.*)" ||
   fail "the sweep deleted a multipi-ledger root — the name match is too broad"
-[ -f "$sweep_fixture/not-a-dir" ] &&
-  pass "the sweep spares non-directories" ||
-  fail "the sweep deleted a file"
+[ -f "$sweep_fixture/multipi-smoke.not-a-dir" ] &&
+  pass "the sweep spares a name-matching FILE (non-directory)" ||
+  fail "the sweep deleted the name-matching file — a type filter regressed"
 
 # (b) The traps. A driver inits through the lib, then exits or spins until TERMed. It
 # reports its root path OUTSIDE the root, so the path survives the cleanup it is about to
