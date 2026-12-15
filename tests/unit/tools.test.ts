@@ -3072,6 +3072,81 @@ test("plan loop: a red lint is plan-invalid — no review runs, and the analyst 
 	} finally { fx.cleanup(); }
 });
 
+// --- the unreadable docs.prd at the plan-lint call site (review-191 round 2) ------------
+// The silent-skip shape this ticket refuses for the unparseable ledger: a docs.prd entry
+// that RESOLVES but cannot be read contributed [] silently — the heading list emptied,
+// and mode 1 passed ANY ledger section. The fix: one named docsError-class error replaces
+// the mode checks. The two runs below pin the flip on the SAME plan: readable PRD → the
+// missing-heading error; unreadable PRD → the named error, never a green lint.
+
+/** The mode-1 plan both runs share: the `## Ledger` section lists only "Storage", and the
+ * one ticket names its gap row — sound except for the heading the PRD adds. */
+const LEDGER_PRD_PLAN = [
+	"# Plan",
+	"",
+	"## Ledger",
+	"",
+	"## Storage",
+	"- [ ] Keep notes.",
+	"",
+	planTicket("Store notes", "none", "Ledger: Keep notes."),
+	"## Out of scope",
+	"- sync",
+	"",
+].join("\n");
+
+/** Run the analyst over the docs-ledger config and return the plan record's lint. The PRD
+ * is a readable file, or a DIRECTORY at the path — the uid-independent unreadable leg (a
+ * chmod-only fixture would pass under root, the #211 lesson). */
+async function docsPrdLint(prd: "file" | "dir"): Promise<{ lint: string[]; prdPath: string }> {
+	const cfg = { base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true", docs: { prd: ["docs/prd.md"] } };
+	const fx = makeFixture(JSON.stringify(cfg));
+	setupEnv(fx);
+	mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
+	if (prd === "file") {
+		writeFileSync(path.join(fx.repo, "docs", "prd.md"), PLAN_SPEC);
+		sh(fx.repo, "add", "-A");
+		sh(fx.repo, "commit", "-qm", "spec");
+		sh(fx.repo, "push", "-q", "origin", "main");
+	} else {
+		// A directory git cannot track: the working tree is what the lint reads.
+		mkdirSync(path.join(fx.repo, "docs", "prd.md"));
+	}
+	try {
+		const ctx = ctxWithAgents(fx);
+		const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(path.dirname(planPath), { recursive: true });
+		writeFileSync(planPath, LEDGER_PRD_PLAN);
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, "analyst-prd-md");
+		// completeChild finishes the entry BEFORE the completer writes plan.json — poll.
+		const deadline = Date.now() + 20_000;
+		for (;;) {
+			const rec = readPlanRecord(ctx.stateDir);
+			if (rec) return { lint: rec.lint, prdPath: path.join(fx.repo, "docs", "prd.md") };
+			if (Date.now() > deadline) throw new Error("no plan record appeared within 20 s");
+			await new Promise((r) => setTimeout(r, 100));
+		}
+	} finally { fx.cleanup(); }
+}
+
+test("#191 plan loop: an unreadable docs.prd entry is a named lint error — a hollowed heading list never passes mode 1 silently (review-191 r2)", async () => {
+	// Control: the readable PRD's headings expose the plan's missing "Listing" entry, and
+	// nothing else fires — the plan is otherwise sound, so the flip below is the heading
+	// list and nothing else.
+	assert.deepEqual((await docsPrdLint("file")).lint, [
+		'spec heading "Listing": the ledger section does not list it',
+	]);
+	// Subject: the same plan, the PRD unreadable. Pre-fix this linted GREEN — the empty
+	// heading list passed ANY ledger section. Post-fix: one named error, the
+	// unparseable-ledger posture.
+	const { lint, prdPath } = await docsPrdLint("dir");
+	assert.deepEqual(lint, [
+		`docs.prd entry \`${prdPath}\` cannot be read — the lint suspends the ledger checks rather than guess the heading coverage (fix the path or the permissions)`,
+	]);
+});
+
 test("plan loop: an analyst that leaves no plan file is plan-invalid", async () => {
 	const fx = planFixture();
 	try {
