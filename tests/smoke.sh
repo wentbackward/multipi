@@ -8437,6 +8437,57 @@ echo "$out" | grep -qF "ledger ok" &&
   fail "no ledger ok line on the companion: $out"
 git -C "$GP" checkout -q main
 
+# --- the chain-build failure path leaks no temp file (review-215 SHOULD FIX) ------------
+# The shape-chain builder calls mktemp once per stacked branch, before any verdict runs.
+# A mktemp failure there used to `return 1` past the `$base_file` cleanup further down:
+# one temp file leaked per red run.
+
+# The fixture mktemp stand-in fails the run's THIRD call. Call one is the base-file temp.
+# Call two is leg (d)'s tracker-query stderr temp — leg (d) always queries, because the
+# seeded ledger's ticked #11 row is never a train ticket. Call three is the first chain
+# snapshot, where the injection lands. The leg pins both halves of the contract: the run
+# stays RED and names the cause, and no temp file survives it. Pre-fix evidence: the
+# base-file temp remained afterwards; post-fix: none remains.
+
+# The stand-in is scoped to this one gate run through PATH. No other process calls mktemp
+# between the three. resolve_decisions stays idle — no DECISIONS conflict in this train.
+# prose's temp comes later, and the step removes it. The count is exact.
+GKM="$work/gatemktemp"
+mkdir -p "$GKM"
+cat >"$GKM/mktemp" <<'EOF'
+#!/usr/bin/env bash
+# Fixture mktemp stand-in — NOT a loop script, a test fixture for the leg below.
+# Hands out $MKTEMP_SHIM_DIR/tmp.<n>; fails once, at call $MKTEMP_SHIM_FAIL_AT.
+n_file="$MKTEMP_SHIM_DIR/.count"
+n=$(cat "$n_file" 2>/dev/null) || n=0
+n=$((n + 1))
+printf '%s' "$n" >"$n_file"
+if [ "$n" = "$MKTEMP_SHIM_FAIL_AT" ]; then
+  printf 'mktemp: injected failure (test fixture)\n' >&2
+  exit 1
+fi
+f="$MKTEMP_SHIM_DIR/tmp.$n"
+: >"$f"
+printf '%s\n' "$f"
+EOF
+chmod +x "$GKM/mktemp"
+glbranch feat/93-tmpfail
+echo "a line" >>"$GP/src.txt"
+git -C "$GP" commit -q -am "chore: fixture work for the chain-failure leg (Refs #215)"
+git -C "$GP" push -q -u origin feat/93-tmpfail
+rm -f "$GKM"/tmp.* "$GKM/.count"
+out=$(cd "$GP" && env FAKE_GH_DIR="$GL" MULTIPI_GATE_SCRUB_POLICY_SHIMS=0 \
+  MKTEMP_SHIM_DIR="$GKM" MKTEMP_SHIM_FAIL_AT=3 PATH="$GKM:$PATH" \
+  bash "$plugin/scripts/gate-train.sh" feat/93-tmpfail) 2>&1
+rc=$?
+expect "gate-ledger: a failed chain build is TRAIN RED" "1" "$rc"
+echo "$out" | grep -qF "cannot build the train-shape chain" &&
+  pass "gate-ledger: the chain-build failure names its cause" ||
+  fail "the chain-build red does not name the cause: $out"
+residue=$(find "$GKM" -maxdepth 1 -name 'tmp.*' | wc -l | tr -d '[:space:]')
+expect "gate-ledger: the chain-build failure leaves no temp residue" "0" "$residue"
+git -C "$GP" checkout -q main
+
 # --- prose-lint.sh: the STE-lite prose lint CLI (ticket #204) -------------------
 # The engine is extension/src/prose.ts; the CLI drives it through node (the repo's
 # one-shot pattern). Pinned here — through the SHIPPED CLI, the artifact the gate

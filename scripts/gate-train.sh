@@ -744,6 +744,8 @@ for r in rows:
     shape_files+=("$PWD/$LEDGER_REL")
     if [ "$shape_ok" != yes ]; then
       for shape_tmp in ${shape_temps[@]+"${shape_temps[@]}"}; do rm -f "$shape_tmp"; done
+      # This return skips the $base_file cleanup below — do it here (review-215).
+      [ "$has_base" = yes ] && rm -f "$base_file"
       echo "ledger: cannot build the train-shape chain (a temporary file or the base ledger read failed)"
       return 1
     fi
