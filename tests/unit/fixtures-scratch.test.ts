@@ -5,6 +5,8 @@
 // drove /tmp inodes to 100%. The policy mirrors tests/smoke-scratch.sh (#224) on the
 // node side: roots are tracked from birth, removed on exit/INT/TERM/HUP, and a 24 h
 // init sweep backstops SIGKILL. TMPDIR relocates everything; no new seam.
+// The file's own i232-scratch-* sandboxes get the same treatment: a dedicated module
+// sweeps them at import (review round 1, #232).
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -23,10 +25,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as fixtures from "../fixtures.ts";
+import { SANDBOX_PREFIX } from "./scratch-sandbox.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..", "..");
 const fixturesPath = path.resolve(here, "..", "fixtures.ts");
+const sandboxModulePath = path.resolve(here, "scratch-sandbox.ts");
 
 /** The exported sweeper. This pin precedes the fix: the export arrives with it. */
 function sweepStale(): (root?: string, now?: number) => void {
@@ -38,7 +42,7 @@ function sweepStale(): (root?: string, now?: number) => void {
 
 /** One throwaway directory per test; the children's TMPDIR points here. */
 function sandbox(): string {
-	return mkdtempSync(path.join(tmpdir(), "i232-scratch-"));
+	return mkdtempSync(path.join(tmpdir(), SANDBOX_PREFIX));
 }
 
 /** Remove a sandbox; chmod first, because git's read-only dirs defeat a plain rm (#224). */
@@ -201,6 +205,31 @@ test("a fresh run's init sweeps the aged orphan a killed run left", () => {
 		assert.equal(res.status, 0, `the init run must succeed: ${res.stderr}`);
 		assert.ok(!existsSync(path.join(sb, "multipi-unit-orphan")), "the aged orphan must be swept at init");
 		assert.ok(existsSync(path.join(sb, "multipi-unit-young")), "a young root survives the init sweep");
+	} finally {
+		drop(sb);
+	}
+});
+
+test("an import of the sandbox module sweeps aged i232-scratch roots and spares young ones", () => {
+	const sb = sandbox();
+	try {
+		// The #224 age rule on this prefix: aged root swept, young root spared, at import.
+		const aged = (Date.now() - 25 * 3600 * 1000) / 1000;
+		const oldRoot = path.join(sb, `${SANDBOX_PREFIX}old111`);
+		const youngRoot = path.join(sb, `${SANDBOX_PREFIX}young222`);
+		mkdirSync(oldRoot, { recursive: true });
+		mkdirSync(youngRoot);
+		utimesSync(oldRoot, aged, aged);
+		// A bare import: the module's init sweep is the code under test. No git needed.
+		const script = writeScript(sb, `import ${JSON.stringify(sandboxModulePath)};\n`);
+		const res = spawnSync(process.execPath, [script], {
+			env: { ...process.env, TMPDIR: sb, PATH: "" },
+			encoding: "utf8",
+			timeout: 60_000,
+		});
+		assert.equal(res.status, 0, `the import run must succeed: ${res.stderr}`);
+		assert.ok(!existsSync(oldRoot), "an aged sandbox root must go at import");
+		assert.ok(existsSync(youngRoot), "a young sandbox root survives the import sweep");
 	} finally {
 		drop(sb);
 	}
