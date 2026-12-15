@@ -1140,6 +1140,14 @@ lines land in `$logs/train-prose.log`. The check is not heavy and runs directly,
 `heavy.sh`; `prose: false` removes it entirely — no line, no log file. An undeterminable check
 goes red naming the cause — the ledger's fail-closed posture.
 
+Whenever the `prose` block is not `false`, a built-in `decisions` check runs on the train top too
+(ticket #211, plain-language spec §7.1). The journal `docs/DECISIONS.md` is append-only: the check
+is green exactly when the train's change to it only adds lines at the end. A mid-file edit, a
+deletion or a reorder reddens the check, naming the first changed old line. A journal absent on
+the base passes — every line of a new journal is an append. The check shares the `prose`
+selector's on/off: `prose: false` removes it entirely — no line, no log file. Writers append
+through `scripts/decision.sh add` (§12); the old entries stay frozen.
+
 Green writes the train record the merge-train verifies against. A branch that ADDs a check gets
 it at the gate only after it lands on main.
 
