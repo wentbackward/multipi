@@ -606,6 +606,28 @@ if (!cfg || cfg.prose === false) {
       rm -f "$prose_err" "$prose_issues"
       trap - EXIT
     fi
+    # --- decisions: compact (ticket #212) -------------------------------------------
+    # ONE information line — never a PROBLEM, never counted (the ready count and the
+    # rc are untouched whatever the content): the journal's live entries past
+    # prose.decision_entries name the compaction ticket the orchestrator raises. The
+    # count rides the ONE grammar (common.sh dl_journal_index — the same reading
+    # docs-archive.sh and the gate's compaction leg use). `prose: false` prints no
+    # line; an unreadable journal prints no line; a malformed knob is a NOTE, never
+    # a problem.
+    if [ "$(cfg prose '')" != false ] && [ -f "$DL_ROOT/docs/DECISIONS.md" ]; then
+      dec_budget=$(cfg prose.decision_entries 60)
+      case $dec_budget in
+        "" | *[!0-9]* | 0)
+          optional "decisions journal count skipped (prose.decision_entries: \"$dec_budget\" is not a positive integer)"
+          ;;
+        *)
+          dec_n=$(dl_journal_index "$DL_ROOT/docs/DECISIONS.md" | LC_ALL=C awk 'END{print NR}')
+          if [ "$dec_n" -gt "$dec_budget" ]; then
+            echo "info decisions: compact — $dec_n entries over the prose.decision_entries budget ($dec_budget) — raise one compaction ticket (scripts/docs-archive.sh journal)"
+          fi
+          ;;
+      esac
+    fi
   fi
 fi
 
