@@ -298,3 +298,25 @@ export function lintProseWithTotals(text: string, rules: Partial<ProseRules> = {
 export function lintProse(text: string, rules: Partial<ProseRules> = {}): ProseFinding[] {
 	return lintProseWithTotals(text, rules).findings;
 }
+
+/** Renders findings as one prefixed line each (the shared renderer of the #209 dispatch
+ * warning and the #205 plan lint, review-205 round 2). Findings sharing a line, rule
+ * and quote form a group: one sentence holding the same banned term twice. Every member
+ * of a group larger than one carries a `[hit i/m]` marker, so identical lines stay
+ * distinguishable. Group totals count the FULL finding list, so a caller showing a
+ * slice keeps an honest denominator. */
+export function renderFindingLines(findings: ProseFinding[], prefix: string): string[] {
+	const size = new Map<string, number>();
+	const seen = new Map<string, number>();
+	for (const f of findings) {
+		const key = `${f.line}|${f.rule}|${f.quote}`;
+		size.set(key, (size.get(key) ?? 0) + 1);
+	}
+	return findings.map((f) => {
+		const key = `${f.line}|${f.rule}|${f.quote}`;
+		const n = (seen.get(key) ?? 0) + 1;
+		seen.set(key, n);
+		const line = `${prefix}line ${f.line} ${f.rule}: ${f.quote}`;
+		return (size.get(key) ?? 1) > 1 ? `${line} [hit ${n}/${size.get(key)}]` : line;
+	});
+}

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { updateJsonFile } from "./state.ts";
-import { lintProse, PROSE_LINT_CHAR_CAP, type ProseRules } from "./prose.ts";
+import { lintProse, PROSE_LINT_CHAR_CAP, renderFindingLines, type ProseRules } from "./prose.ts";
 
 export const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -216,19 +216,7 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 				errors.push(`${where}: the block is longer than the prose lint window — only the first ${PROSE_LINT_CHAR_CAP} characters were linted (trim the block)`);
 			}
 			const findings = lintProse(truncated ? t.text.slice(0, PROSE_LINT_CHAR_CAP) : t.text, o.prose);
-			const size = new Map<string, number>();
-			for (const f of findings) {
-				const key = `${f.line}|${f.rule}|${f.quote}`;
-				size.set(key, (size.get(key) ?? 0) + 1);
-			}
-			const seenKey = new Map<string, number>();
-			for (const f of findings) {
-				const key = `${f.line}|${f.rule}|${f.quote}`;
-				const n = (seenKey.get(key) ?? 0) + 1;
-				seenKey.set(key, n);
-				const line = `${where}: line ${f.line} ${f.rule}: ${f.quote}`;
-				errors.push((size.get(key) ?? 1) > 1 ? `${line} [hit ${n}/${size.get(key)}]` : line);
-			}
+			for (const line of renderFindingLines(findings, `${where}: `)) errors.push(line);
 		}
 		seen.push(norm(t.title));
 	}
