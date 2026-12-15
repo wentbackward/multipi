@@ -612,9 +612,10 @@ if (!cfg || cfg.prose === false) {
     # prose.decision_entries name the compaction ticket the orchestrator raises. The
     # count rides the ONE grammar (common.sh dl_journal_index — the same reading
     # docs-archive.sh and the gate's compaction leg use). `prose: false` prints no
-    # line; an unreadable journal prints no line; a malformed knob is a NOTE, never
-    # a problem.
-    if [ "$(cfg prose '')" != false ] && [ -f "$DL_ROOT/docs/DECISIONS.md" ]; then
+    # line; an unreadable journal prints no line and writes no stderr (the -r guard
+    # keeps the grammar reader from ever opening it); a malformed knob is a NOTE,
+    # never a problem.
+    if [ "$(cfg prose '')" != false ] && [ -f "$DL_ROOT/docs/DECISIONS.md" ] && [ -r "$DL_ROOT/docs/DECISIONS.md" ]; then
       dec_budget=$(cfg prose.decision_entries 60)
       case $dec_budget in
         "" | *[!0-9]* | 0)
