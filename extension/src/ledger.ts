@@ -145,8 +145,9 @@ export function parseLedger(text: string): LedgerParse {
 	return { ok: true, sections };
 }
 
-/** The number of gap rows (unticketed) of a parsed ledger — the next-slice drive's fuel
- * (spec-ledger §4, ticket #191). A ledger that does not parse holds no countable rows: 0. */
-export function countGapRows(p: LedgerParse): number {
-	return p.ok ? p.sections.reduce((n, s) => n + s.rows.filter((r) => r.state === "gap").length, 0) : 0;
+/** The number of gap rows (unticketed) of a SUCCESSFULLY parsed ledger — the next-slice
+ * drive's fuel (spec-ledger §4, ticket #191). A failed parse holds no countable rows;
+ * the caller checks `.ok` before counting (the only call site in tools.ts does). */
+export function countGapRows(p: Extract<LedgerParse, { ok: true }>): number {
+	return p.sections.reduce((n, s) => n + s.rows.filter((r) => r.state === "gap").length, 0);
 }

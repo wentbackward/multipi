@@ -111,12 +111,14 @@ const OOS_ENTRY = /(→|->)[ \t]*out of scope([^a-z0-9]|$)/;
 const normHeading = (h: string): string =>
 	h.trim().replace(/^`+/, "").replace(/`+$/, "").replace(/^#{1,6}[ \t]*/, "").replace(/^`+/, "").replace(/`+$/, "").trim();
 
-/** Read the plan's `## Ledger` section (spec-ledger §4, ticket #191), mirroring
- * scripts/ledger.sh's seed reader line for line: the section opens at a heading whose
+/** Read the plan's `## Ledger` section (spec-ledger §4, ticket #191). The SECTION rules
+ * mirror scripts/ledger.sh's seed reader: the section opens at a heading whose
  * text is exactly "ledger" (case-insensitive) and ends at the next KNOWN plan-section
  * head. NOT fence-aware — exactly like the seed reader: lint and writer must agree on
- * what the section IS, even inside a code fence. Rows are `- [ ]`/`- [x]` checkbox lines;
- * a ` — #<n>` suffix or `[x]` classifies the row "numbered". Rows before the first entry
+ * what the section IS, even inside a code fence. The ROW reading goes BEYOND the seed
+ * reader on purpose: it reads `- [ ]`/`- [x]` checkbox lines, and a ` — #<n>` suffix or
+ * `[x]` classifies the row "numbered" — the seed reader skips every non-gap row, while
+ * the lint must SEE them to refuse a ticket naming one. Rows before the first entry
  * head belong to no entry and are dropped (the seed writes them under nothing). */
 function parsePlanLedger(text: string): PlanLedger | null {
 	const entries: PlanLedgerEntry[] = [];
