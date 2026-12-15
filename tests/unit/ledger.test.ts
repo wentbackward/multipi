@@ -16,7 +16,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { parseLedger } from "../../extension/src/ledger.ts";
+import { countGapRows, parseLedger } from "../../extension/src/ledger.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const FIXTURE = path.join(ROOT, "tests", "fixtures", "ledger-example.md");
@@ -130,6 +130,25 @@ test("Out of scope entries are plain notes: no state, no ticket number", () => {
 	assert.ok(oos);
 	assert.deepEqual(oos!.notes, FIXTURE_FLAT[3]!.notes);
 	assert.deepEqual(oos!.rows, []);
+});
+
+test("#191 countGapRows: the drive fuel counts GAP rows only — ticketed, merged and out-of-scope notes never count; the zero-row and all-covered extremes are 0", () => {
+	// The shared fixture holds one merged, three ticketed and two gap rows ("Ores are placed
+	// by depth"; "(new) Sort the inventory by type") plus one Out of scope note: the count is 2.
+	const full = parseLedger(readFileSync(FIXTURE, "utf8"));
+	assert.ok(full.ok);
+	assert.equal(countGapRows(full), 2, "only the unticketed rows feed the next-slice drive");
+	// All covered: every row ticketed or merged — the drive has no fuel.
+	const covered = parseLedger("## S\n- [x] A — #1\n- [ ] B — #2\n");
+	assert.ok(covered.ok);
+	assert.equal(countGapRows(covered), 0, "a ticketed or merged row is never a gap");
+	// The zero-row extremes: a rowless section (with an Out of scope note beside it), and the empty ledger.
+	const rowless = parseLedger("## S\n\n## Out of scope\n- sync\n");
+	assert.ok(rowless.ok);
+	assert.equal(countGapRows(rowless), 0, "a ledger without rows has no gaps");
+	const empty = parseLedger("");
+	assert.ok(empty.ok);
+	assert.equal(countGapRows(empty), 0, "the empty ledger");
 });
 
 test("an empty ledger parses to zero sections", () => {
