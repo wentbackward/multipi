@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { lintProse, lintProseWithTotals, DEFAULT_BANNED, DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS } from "../../extension/src/prose.ts";
+import { lintProse, lintProseWithTotals, countReportWords, reportSkeleton, DEFAULT_BANNED, DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS } from "../../extension/src/prose.ts";
 
 /**
  * The STE-lite prose lint engine (spec 2026-12-13-plain-language §1/§3, ticket #204).
@@ -252,4 +252,60 @@ test("lintProse is the findings view of the same pass as lintProseWithTotals (on
 		const r = lintProseWithTotals(text, {});
 		assert.deepStrictEqual(lintProse(text, {}), r.findings, `the two views must agree on ${JSON.stringify(text.slice(0, 24))}`);
 	}
+});
+// --- report budgets (spec 2026-12-13 §5, ticket #208) --------------------------
+
+test("countReportWords counts the report's words without the fenced code (#208)", () => {
+	const text = [
+		"# Summary",
+		"",
+		"Intro text here.",
+		"",
+		"```",
+		"secret code words that never count",
+		"```",
+		"",
+		"Outro line.",
+	].join("\n");
+	// The heading holds 2 words, each sentence 3 and 2; the fence holds none.
+	assert.equal(countReportWords(text), 7);
+	assert.equal(countReportWords(""), 0, "the empty report counts zero");
+	assert.equal(countReportWords("```\nonly a fence\n```"), 0, "a fence-only report counts zero");
+});
+
+test("countReportWords keeps the engine's word convention: inline code is one word, URLs and bare punctuation are none (#208)", () => {
+	assert.equal(countReportWords("Run `npm ci` now."), 3, "two words plus one inline-code span");
+	assert.equal(countReportWords("See https://example.com/x for details."), 3, "the URL is removed, its neighbours count");
+	assert.equal(countReportWords("---\n—\n...\n"), 0, "punctuation-only lines carry no words");
+	assert.equal(countReportWords("one\r\ntwo"), 2, "CRLF input counts like LF");
+	assert.equal(countReportWords("- list item here\n| table cell words |"), 6, "list items and table rows count as text");
+});
+
+test("reportSkeleton keeps the headings and the contract lines, and nothing else (#208)", () => {
+	const text = [
+		"# Summary",
+		"",
+		"Prose that never renders in the skeleton.",
+		"",
+		"```",
+		"STATUS: FAKE — a fenced template is not a contract line",
+		"```",
+		"",
+		"## Details",
+		"",
+		"**STATUS: DONE**",
+		"VERDICT: APPROVE",
+		"VERIFICATION: ran the unit suite",
+		"",
+		"Closing prose line.",
+	].join("\n");
+	assert.deepEqual(reportSkeleton(text), [
+		"# Summary",
+		"## Details",
+		"STATUS: DONE",
+		"VERDICT: APPROVE",
+		"VERIFICATION: ran the unit suite",
+	]);
+	assert.deepEqual(reportSkeleton(""), [], "the empty report has an empty skeleton");
+	assert.deepEqual(reportSkeleton("STATUS: DONE"), ["STATUS: DONE"], "a lone marker line renders");
 });

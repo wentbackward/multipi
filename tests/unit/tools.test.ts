@@ -4,7 +4,7 @@ import path from "node:path";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, existsSync, readFileSync, renameSync, chmodSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { makeTools, evaluateSettle, buildContext, cancelImpl, classifyReport, statusClaim, settledStatus, finishEntry, findOpenTicket, testSeams } from "../../extension/src/tools.ts";
+import { makeTools, evaluateSettle, buildContext, cancelImpl, classifyReport, statusClaim, settledStatus, finishEntry, findOpenTicket, reportFilePath, testSeams } from "../../extension/src/tools.ts";
 import { readState, writeState, type DispatchEntry } from "../../extension/src/state.ts";
 import { readStageRecords } from "../../extension/src/stages.ts";
 import { readPlanRecord } from "../../extension/src/plan.ts";
@@ -1228,8 +1228,8 @@ const REVIEW_APPROVE_QUOTING_STATUS = [
 	"VERDICT: APPROVE",
 ].join("\n");
 
-function stateEntry(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<typeof ctxWithAgents>, key: string): { status?: string } {
-	const state = JSON.parse(execFileSync("cat", [path.join(ctx.stateDir, "dispatch.json")]).toString()) as Record<string, { status?: string }>;
+function stateEntry(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<typeof ctxWithAgents>, key: string): { status?: string; reportWords?: number } {
+	const state = JSON.parse(execFileSync("cat", [path.join(ctx.stateDir, "dispatch.json")]).toString()) as Record<string, { status?: string; reportWords?: number }>;
 	return state[key] ?? {};
 }
 
@@ -1929,6 +1929,122 @@ test("reclaim: a crashed child's late report without a report renders the (no re
 		});
 		const s1 = textOf(await call(ctx, "devloop_status", {}));
 		assert.match(s1, /\(no report\)/, `the report-less child is named:\n${s1}`);
+	} finally { fx.cleanup(); }
+});
+
+// --- report budgets (spec 2026-12-13 §5, ticket #208) ---------------------------
+
+/** The engine's word convention over a fence-free fixture: whitespace tokens holding a
+ * letter/digit. The fixtures below hold no code, URLs or punctuation-only tokens, so the
+ * helper and the engine agree by construction (the convention itself is pinned in
+ * tests/unit/prose.test.ts). */
+const plainWords = (t: string): number => t.split(/\s+/).filter((x) => /[\p{L}\p{N}]/u.test(x)).length;
+
+/** A report of `lines` filler sentences plus the report furniture: over the 400-word
+ * implementer budget at 55 lines (8 words each). */
+const wordyReport = (lines: number): string => {
+	const body = Array.from({ length: lines }, (_, i) => `filler line number ${i} is here now ok.`).join("\n");
+	return `# Summary\n\n${body}\n\n## Questions\nnone\n\nSTATUS: DONE`;
+};
+
+test("report budget: finishEntry persists the report word count, fences excluded (#208)", () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const report = "# Summary\n\nDone and pushed.\n\n```\nfenced words never count\n```\n\nSTATUS: DONE";
+		const entry: DispatchEntry = { pid: 1, role: "implementer", worktree: fx.repo, startedAt: 1, status: "running" };
+		finishEntry(ctx, "208", entry, { exitCode: 0, finalText: report, aborted: false, stopReason: "end", stderr: "" });
+		const st = stateEntry(fx, ctx, "208");
+		assert.equal(st.status, "done");
+		assert.equal(st.reportWords, 7, "heading 2 + sentence 3 + marker 2; the fence holds none");
+	} finally { fx.cleanup(); }
+});
+
+test("report budget: prose false is the off-switch — finishEntry persists no count (#208)", () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: false }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const entry: DispatchEntry = { pid: 1, role: "implementer", worktree: fx.repo, startedAt: 1, status: "running" };
+		finishEntry(ctx, "208b", entry, { exitCode: 0, finalText: "# Summary\n\nSTATUS: DONE", aborted: false, stopReason: "end", stderr: "" });
+		assert.equal(stateEntry(fx, ctx, "208b").reportWords, undefined, "the off-switch persists no count");
+	} finally { fx.cleanup(); }
+});
+
+test("report budget: an over-budget late report swaps its tail for the note, the skeleton and the report path (#208)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Wordy reporter");
+		const report = wordyReport(55);
+		assert.ok(plainWords(report) > 400, "the fixture is over the default implementer budget");
+		plantDispatch(ctx, {
+			[String(n)]: { pid: 1, role: "implementer", branch: `feat/${n}-wordy`, worktree: "/wt", startedAt: 1000, status: "done", report, endedAt: 2000, reportWords: plainWords(report) },
+		});
+		const s1 = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(s1, new RegExp(`report over budget: ${plainWords(report)}/400 words`), `the budget note carries the count and the budget:\n${s1}`);
+		assert.match(s1, /# Summary/, "the section heading renders");
+		assert.match(s1, /STATUS: DONE/, "the contract line renders");
+		assert.ok(!s1.includes("filler line number 54"), "the body never renders");
+		assert.ok(s1.includes(reportFilePath(ctx, String(n))), "the report path renders");
+	} finally { fx.cleanup(); }
+});
+
+test("report budget: an in-budget late report renders today's tail unchanged (#208)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Measured reporter");
+		const report = wordyReport(55);
+		plantDispatch(ctx, {
+			[String(n)]: { pid: 1, role: "implementer", branch: `feat/${n}-measured`, worktree: "/wt", startedAt: 1000, status: "done", report, endedAt: 2000, reportWords: 100 },
+		});
+		const s1 = textOf(await call(ctx, "devloop_status", {}));
+		assert.ok(!s1.includes("report over budget"), "no budget note under the budget");
+		assert.ok(s1.includes("filler line number 54 is here now ok."), "the tail renders unchanged");
+		assert.ok(!s1.includes("# Summary"), "the tail is the END of the report, not the skeleton");
+	} finally { fx.cleanup(); }
+});
+
+test("report budget: an entry without a persisted count is never over budget (#208)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Legacy reporter");
+		const report = wordyReport(55);
+		plantDispatch(ctx, {
+			[String(n)]: { pid: 1, role: "implementer", branch: `feat/${n}-legacy`, worktree: "/wt", startedAt: 1000, status: "done", report, endedAt: 2000 },
+		});
+		const s1 = textOf(await call(ctx, "devloop_status", {}));
+		assert.ok(!s1.includes("report over budget"), "a legacy entry earns no note");
+		assert.ok(!s1.includes("Over-budget reports"), "a legacy entry earns no count");
+		assert.ok(s1.includes("filler line number 54 is here now ok."), "the tail renders unchanged");
+	} finally { fx.cleanup(); }
+});
+
+test("report budget: status counts the over-budget reports per role over the dispatch history, suppressed at zero (#208)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const term = (role: string, words: number, endedAt: number) => ({ pid: 1, role, worktree: "/wt", startedAt: 1000, status: "done", endedAt, reportWords: words });
+		plantDispatch(ctx, {
+			a1: term("implementer", 500, 2000),
+			a2: term("implementer", 401, 2001),
+			c1: term("code-reviewer", 601, 2002),
+			v1: term("verifier", 600, 2003), // AT budget: never over
+			p1: term("plan-reviewer", 9999, 2004), // a role the map does not name: no budget
+		});
+		const s1 = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(s1, /Over-budget reports: 2 implementers, 1 code-reviewer/, `the per-role count renders:\n${s1}`);
+		// Suppressed at zero: an all-in-budget history carries no line.
+		plantDispatch(ctx, { b1: term("implementer", 400, 3000) });
+		const s2 = textOf(await call(ctx, "devloop_status", {}));
+		assert.ok(!s2.includes("Over-budget reports"), `zero counts are suppressed:\n${s2}`);
 	} finally { fx.cleanup(); }
 });
 
