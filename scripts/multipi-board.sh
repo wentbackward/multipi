@@ -290,6 +290,73 @@ for e in d:
   fi
 }
 
+# obrows CONFIG DISPATCH: one line per over-budget entry (ticket #208): the entry's
+# ROLE when its persisted report word count exceeds its role's budget. The budget
+# resolution mirrors config.ts's parseProseBlock: prose false = no budget; an absent
+# prose block = the default map; a prose object without a usable report_words = the
+# default map; an explicit report_words map REPLACES the default. The default mirrors
+# DEFAULT_PROSE_REPORT_WORDS in extension/src/config.ts — keep the two in step. A
+# corrupt config or dispatch file reads as NO over-budget entries (the board's
+# fail-soft posture: a dashboard line never hard-fails).
+obrows() {
+  local conf=$1 df=$2
+  local def='{"implementer":400,"code-reviewer":600,"verifier":600,"analyst":800}'
+  if [ -z "${MULTIPI_NO_JQ:-}" ] && command -v jq >/dev/null 2>&1; then
+    jq -r --argjson def "$def" --argjson cfg "$(cat "$conf" 2>/dev/null || printf '{}')" '
+      def budgets:
+        ($cfg.prose) as $p
+        | if $p == false then {}
+          elif ($p | type) == "object" then
+            ($p.report_words) as $rw | if ($rw | type) == "object" then $rw else $def end
+          else $def end;
+      budgets as $b
+      | (if type == "object" then . else {} end)
+      | to_entries[]
+      | select(.value | type == "object")
+      | .value as $e
+      | ($e.reportWords) as $w
+      | select(($w | type) == "number")
+      | ($e.role // "") as $r
+      | ($b[$r]) as $bud
+      | select(($bud | type) == "number")
+      | select(($bud | floor) == $bud and $bud >= 1 and $w > $bud)
+      | $r' "$df" 2>/dev/null
+  else
+    python3 -I -c 'import json, sys
+DEF = {"implementer": 400, "code-reviewer": 600, "verifier": 600, "analyst": 800}
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict):
+    sys.exit(0)
+try:
+    cfg = json.load(open(sys.argv[2]))
+except Exception:
+    cfg = {}
+if not isinstance(cfg, dict):
+    cfg = {}
+p = cfg.get("prose")
+if p is False:
+    budgets = {}
+elif isinstance(p, dict):
+    rw = p.get("report_words")
+    budgets = rw if isinstance(rw, dict) else DEF
+else:
+    budgets = DEF
+for e in d.values():
+    if not isinstance(e, dict):
+        continue
+    w = e.get("reportWords")
+    if not isinstance(w, (int, float)) or isinstance(w, bool):
+        continue
+    r = e.get("role", "")
+    b = budgets.get(r)
+    if isinstance(b, int) and not isinstance(b, bool) and b >= 1 and w > b:
+        print(r)' "$df" "$conf" 2>/dev/null
+  fi
+}
+
 # --- in-flight children: running entries whose pid is alive -------------------------
 df="$DL_STATE/dispatch.json"
 slots=$(cfg heavy.slots 2)
@@ -363,6 +430,29 @@ else
     items="${items:+$items, }#$k ($bit)"
   done
   echo "in-flight: $prefix — $items"
+fi
+
+# --- over-budget reports (ticket #208): the per-role counts over the dispatch
+#     history — an informational line, suppressed at zero, the rc contract untouched.
+ob_raw=""
+if [ -f "$df" ] && [ -n "${DL_CONFIG:-}" ] && [ -f "$DL_CONFIG" ]; then
+  ob_raw=$(obrows "$DL_CONFIG" "$df" || true)
+fi
+if [ -n "$ob_raw" ]; then
+  ob_roles=""; ob_seen=""
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    case " $ob_roles " in *" $r "*) : ;; *) ob_roles="$ob_roles $r" ;; esac
+    ob_seen="$ob_seen$r
+"
+  done <<<"$ob_raw"
+  ob_disp=""
+  for r in $ob_roles; do
+    c=$(printf '%s\n' "$ob_seen" | grep -cxF "$r")
+    if [ "$c" -eq 1 ]; then bit="$c $r"; else bit="$c ${r}s"; fi
+    ob_disp="${ob_disp:+$ob_disp, }$bit"
+  done
+  echo "over-budget reports: $ob_disp"
 fi
 
 # --- open tickets: one issue-list query, parsed with the common json helpers --------
