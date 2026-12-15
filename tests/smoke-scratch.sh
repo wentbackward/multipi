@@ -54,8 +54,8 @@ smoke_scratch_foreign_teardown() { # TERM + bounded KILL + rm the foreign fixtur
   # implementation, both paths. SELF-RETIRES: the unset of both variables is this
   # function's LAST act, after the TERM/wait/KILL/rm sequence. A signal landing after
   # the call re-enters a trap that reads empty variables and no-ops. A pid the kernel
-  # can recycle onto an innocent process never meets the trap a second time — the leg's
-  # own unset was the old shape's two-statement gap (review-227 round 2).
+  # can recycle onto an innocent process never meets the trap a second time. The leg's own
+  # unset was the old shape's two-statement gap (review-227 round 2).
   # LIMIT: SIGKILL runs nothing — see the header; an init-time sweep is future work.
   local wd=${FOREIGN_WD:-} home=${FOREIGN_HOME:-} i=0
   [ -n "$wd" ] || return 0

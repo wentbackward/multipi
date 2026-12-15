@@ -258,16 +258,16 @@ rm -rf "$foreign_decoy"
 # innocent process, which the trap would then TERM.
 # The fix moves the unset INTO the function, as its last act: any later trap reads empty
 # variables and the guard no-ops. This driver publishes a disposable fixture and calls the
-# teardown directly — the leg's happy-path shape. It pins both sides of the invariant: the
-# publication is UNSET after the call, and a teardown re-entered after retirement touches
-# nothing (the decoy at the retired root survives the second call).
+# teardown directly — the leg's happy-path shape. It pins both sides of the invariant.
+# The publication is UNSET after the call, and a teardown re-entered after retirement
+# touches nothing — the decoy at the retired root survives the second call.
 retire_driver="$work/foreign-retire-driver.sh"
 cat >"$retire_driver" <<EOF
 #!/usr/bin/env bash
-# Publishes a disposable fixture shaped like the d3 leg's (a pid + a root), calls the
-# teardown directly, reports the publication state as tokens, then re-enters the teardown
-# with a decoy at the retired root. No daemon: a disposable sleep is the pid, and the
-# teardown TERM-waits-KILLs and reaps it. The suite turns each token into a pin.
+# Publishes a disposable fixture shaped like the d3 leg's (a pid + a root), then calls
+# the teardown directly. Reports the publication state as tokens, then re-enters the
+# teardown with a decoy at the retired root. No daemon: a disposable sleep is the pid,
+# and the teardown TERM-waits-KILLs and reaps it. The suite turns each token into a pin.
 . "$plugin/tests/smoke-scratch.sh"
 FOREIGN_HOME="\$1"
 mkdir -p "\$FOREIGN_HOME" || exit 1
