@@ -3,8 +3,9 @@
  * §7.1, ticket #211): `node decision-cli.ts add --ticket <n> "<text>"` validates ONE
  * entry and appends it at the end of <repo-root>/docs/DECISIONS.md — the journal is
  * append-only, so this writer never touches an old line. The date is today, or
- * MULTIPI_DECISION_NOW when that seam is set (a YYYY-MM-DD date; malformed is a usage
- * error — a bad date would poison the journal's order — empty counts as unset).
+ * MULTIPI_DECISION_NOW when that seam is set (a YYYY-MM-DD calendar date; malformed —
+ * bad shape OR a date the calendar does not hold — is a usage error, a bad date would
+ * poison the journal's order — empty counts as unset).
  *
  * The verdict rides the ONE engine (decision.ts → prose.ts): an entry over
  * `prose.decision_words` words or with a prose-lint finding is refused (rc 1) with
@@ -61,6 +62,15 @@ if (seam === "") {
 	const d = new Date();
 	date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 } else if (/^\d{4}-\d{2}-\d{2}$/.test(seam)) {
+	// Shape passed — now the CALENDAR (review-211 round 2 finding 1): a month-13 or
+	// Feb-30 date must die HERE, because the journal is append-only and a poison date
+	// sorts after every valid date permanently. Date.UTC normalizes the overflow;
+	// the round-trip refuses it (years outside 0..9999 fail the round-trip too).
+	const [yy, mm, dd] = seam.split("-").map(Number);
+	const dt = new Date(Date.UTC(yy, mm - 1, dd));
+	if (dt.getUTCFullYear() !== yy || dt.getUTCMonth() !== mm - 1 || dt.getUTCDate() !== dd) {
+		usage(`MULTIPI_DECISION_NOW is not a calendar date, got: ${seam}`);
+	}
 	date = seam;
 } else {
 	usage(`MULTIPI_DECISION_NOW is not a YYYY-MM-DD date, got: ${seam}`);
