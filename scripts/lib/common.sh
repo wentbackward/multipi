@@ -151,11 +151,14 @@ dl_canonical() {
 # its later items into the entry count: the compaction ticket writes a tight one).
 # The fence rule (a line opening with up to three spaces then ``` or ~~~ toggles) is
 # repeated verbatim in the two awk programs below; they sit side by side on purpose.
+# A trailing CR is stripped from every line before any test. A CRLF journal therefore
+# reads exactly as an LF one — the TS mirror strips the CR the same way (review-212).
 
 # dl_journal_index FILE: one "<line-number>\t<date>\t<entry text>" line per entry,
 # in file order (oldest first). No entries = no output.
 dl_journal_index() {
   LC_ALL=C awk '
+    { sub(/\r$/, "", $0) }
     /^[ ]{0,3}(```|~~~)/ { infence = !infence; next }
     infence { next }
     /^##[ \t]/ {
@@ -166,7 +169,7 @@ dl_journal_index() {
     instand && /^[ \t]*$/ { instand = 0; next }
     instand { next }
     {
-      text = $0; sub(/\r$/, "", text)
+      text = $0
       if (text ~ /^- [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]([ ]|$)/)
         print NR "\t" substr(text, 3, 10) "\t" text
     }' "$1"
@@ -177,6 +180,7 @@ dl_journal_index() {
 # nothing when the journal has no such section. The first section only.
 dl_journal_standing() {
   LC_ALL=C awk '
+    { sub(/\r$/, "", $0) }
     /^[ ]{0,3}(```|~~~)/ { infence = !infence; next }
     infence { next }
     /^##[ \t]/ {

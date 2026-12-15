@@ -1625,7 +1625,8 @@ fi
 # Legs: the dry run moves nothing; the apply writes a verbatim archive and leaves the
 # journal within budget (rerun idempotent); the corrupt hook reddens the verification
 # at rc 3 with nothing written; a newest-first journal is refused at rc 2; a taken
-# archive name suffixes -2; usage errors and `prose: false` exit 2. Then the gate's
+# archive name suffixes -2; usage errors and `prose: false` exit 2; a CRLF journal
+# keeps its Standing section home (the review-212 pin). Then the gate's
 # compaction leg: green when the train's added archives reconstruct every base entry
 # in order (a Standing decisions section inserted on the way is tolerated), red when
 # an old entry is dropped without an archive. Finally the doctor's informational
@@ -1750,6 +1751,41 @@ else
     pass "the off-switch refusal leaves the journal byte-identical" ||
     fail "the off-switch run touched the journal"
 
+  # Leg F2 — CRLF journal (review-212 MUST FIX pin): the awk readers strip a trailing
+  # CR before any test, as the TS mirror does. Pre-fix the Standing section was
+  # invisible: its lines counted as entries and moved into the archive. Post-fix the
+  # section stays home and only the eight real entries count.
+  { printf '# Decisions\r\n\r\nDecisions the dev loop made. Newest last.\r\n\r\n'
+    printf '## Standing decisions\r\n- 2020-01-01 — #212 standing line one stays home.\r\n- 2020-01-02 — #212 standing line two stays home.\r\n\r\n'
+    for d in 01 02 03 04 05 06 07 08; do
+      printf -- '- 2026-01-%s — entry %s of the compaction fixture.\r\n' "$d" "$d"
+    done; } >docs/DECISIONS.md
+  cp docs/DECISIONS.md "$work/dec212-crlf.md"
+  # The archive path is $dec212_arch: the moved entries carry the same 2026-01-01..05 dates.
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "the CRLF apply exits 0" "0" "$rc"
+  echo "$out" | grep -qF "has 8 entries" && pass "the CRLF journal counts its eight real entries" ||
+    fail "the CRLF run miscounts the entries: $out"
+  echo "$out" | grep -qF "moving 5 entries (lines 9-13)" && pass "the CRLF move spans exactly the five oldest entries" ||
+    fail "the CRLF move is not the expected span: $out"
+  sed -n '9,13p' "$work/dec212-crlf.md" | cmp -s - "$dec212_arch" &&
+    pass "the CRLF archive holds the moved entries verbatim" ||
+    fail "the CRLF archive is not the verbatim span"
+  grep -q '^- 2020-01-' "$dec212_arch" &&
+    fail "the CRLF archive swallowed the standing lines" ||
+    pass "the CRLF archive holds no standing line"
+  grep -c '^- 2020-01-' docs/DECISIONS.md | grep -qx 2 &&
+    pass "the CRLF journal keeps both standing lines" ||
+    fail "the CRLF journal lost its standing lines"
+  grep -c '^- 2026-01-' docs/DECISIONS.md | grep -qx 3 &&
+    pass "the CRLF journal keeps the three newest entries" ||
+    fail "the CRLF journal holds != 3 entries"
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal 2>&1); rc=$?
+  expect "the rerun on the compacted CRLF journal exits 0" "0" "$rc"
+  echo "$out" | grep -qF "nothing to move" && pass "the compacted CRLF journal re-reads within budget" ||
+    fail "the CRLF rerun does not report nothing-to-move: $out"
+
   # Gate legs — the base journal grows to the 8-entry fixture (the #211 section's
   # restore-then-push precedent), then a compaction train and a dropped-entry train.
   git checkout -q -- docs/DECISIONS.md
@@ -1822,7 +1858,8 @@ else
   rm -f "$work/home/project/gate-last.txt" "$work/home/project/train-green.txt" \
     "$work/home/project/logs/train-decisions.log" \
     "$work/dec212-small-cfg.json" "$work/dec212-off-cfg.json" \
-    "$work/dec212-orig.md" "$work/dec212-after.md" "$work/dec212-reversed.md" "$work/dec212-trunc.md"
+    "$work/dec212-orig.md" "$work/dec212-after.md" "$work/dec212-reversed.md" "$work/dec212-trunc.md" \
+    "$work/dec212-crlf.md"
 fi
 
 # --- fake-gh + open-pr.sh -----------------------------------------------------
