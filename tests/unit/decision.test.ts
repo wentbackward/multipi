@@ -134,6 +134,25 @@ test("usage errors exit 2", () => {
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a calendar-invalid seam date is rc 2 and leaves the journal byte-unchanged", () => {
+	// review-211 round 2 finding 1: the shape-only regex let `2026-13-45` through —
+	// a month-13 date sorts after every valid date, and the journal is append-only,
+	// so the poison would be permanent. Month overflow AND day-out-of-range (the
+	// Feb-30 shape, caught by the Date round-trip) both die at rc 2 before any write.
+	const dir = makeRepo();
+	try {
+		for (const seam of ["2026-13-45", "2026-02-30"]) {
+			const r = run(dir, ["add", "--ticket", "99", "Pick the simplest option."], { MULTIPI_DECISION_NOW: seam });
+			assert.equal(r.status, 2, `rc 2 for seam ${seam}: ${r.stdout}${r.stderr}`);
+			assert.equal(journal(dir), BASE_JOURNAL, `no append for seam ${seam}`);
+		}
+		// The validator is not stricter than the calendar: a real leap day passes.
+		const ok = run(dir, ["add", "--ticket", "99", "Pick the simplest option."], { MULTIPI_DECISION_NOW: "2028-02-29" });
+		assert.equal(ok.status, 0, `a real leap day appends: ${ok.stderr}`);
+		assert.ok(journal(dir).endsWith("- 2028-02-29 — #99 Pick the simplest option.\n"), `the leap-day entry landed: ${journal(dir)}`);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("an unreadable config is a usage error (rc 2)", () => {
 	// A git repo WITHOUT a .devloop.json: the writer cannot resolve the budget or the
 	// rules, so it refuses instead of guessing.
