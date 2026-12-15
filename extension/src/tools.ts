@@ -58,7 +58,7 @@ import {
 import { runGateTrain, type GateOutcome } from "./gate.ts";
 import { runMergeTrain, type MergeOutcome } from "./merge.ts";
 import { formatTarget, applyFormat } from "./formatter.ts";
-import { lintProse, PROSE_LINT_CHAR_CAP, renderFindingLines } from "./prose.ts";
+import { lintProse, countReportWords, reportSkeleton, PROSE_LINT_CHAR_CAP, renderFindingLines } from "./prose.ts";
 import { resolveToolTimeoutMs, timeoutText, withTimeout } from "./liveness.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -482,9 +482,13 @@ function reportTail(report: string | undefined, maxLines = 4, maxChars = 400): s
 }
 
 /** Render the late-report section (non-table on purpose: the structural pin keeps the
- * operator board to its pipe tables). Empty input yields the (none) fallback line. */
-function lateReportsBlock(late: Array<[string, DispatchEntry]>): string[] {
+ * operator board to its pipe tables). Empty input yields the (none) fallback line.
+ * An over-budget report (ticket #208, spec §5) swaps its tail for the skeleton: the
+ * budget note, the contract lines and the section headings, then the report path. The
+ * full report stays in its file — only the orchestrator's context is protected. */
+function lateReportsBlock(ctx: ToolContext, late: Array<[string, DispatchEntry]>): string[] {
 	if (late.length === 0) return ["(none)"];
+	const budgets = ctx.cfg.prose === false ? {} : ctx.cfg.prose.reportWords;
 	const lines: string[] = [];
 	for (const [k, e] of late) {
 		// Numeric keys are tickets; ad-hoc keys (review-/analyst-/verifier-/scenario-writer-)
@@ -492,6 +496,13 @@ function lateReportsBlock(late: Array<[string, DispatchEntry]>): string[] {
 		const id = /^\d+$/.test(k) ? `#${k}` : k;
 		const when = e.endedAt ? new Date(e.endedAt).toISOString().slice(0, 16).replace("T", " ") : "?";
 		lines.push(`- ${id} ${e.role} (${e.branch ?? e.worktree}) -> ${e.status} — ended ${when}`);
+		const budget = budgets[e.role];
+		if (e.reportWords !== undefined && budget !== undefined && e.reportWords > budget) {
+			lines.push(`  report over budget: ${e.reportWords}/${budget} words`);
+			for (const l of reportSkeleton(e.report ?? "")) lines.push(`  ${l}`);
+			lines.push(`  report: ${reportFilePath(ctx, k)}`);
+			continue;
+		}
 		for (const l of reportTail(e.report).split("\n")) lines.push(`  ${l}`);
 	}
 	return lines;
@@ -1843,6 +1854,9 @@ export function finishEntry(ctx: ToolContext, key: string, entry: DispatchEntry,
 		const cur = state[key];
 		if (cur && cur.startedAt !== entry.startedAt) return;
 		entry.report = res.finalText || res.stderr || res.errorMessage || "";
+		// The report-budget count (ticket #208, spec §5): the child's report words without
+		// code fences. `prose: false` is the off-switch — no count, no budget, no swap.
+		if (ctx.cfg.prose !== false) entry.reportWords = countReportWords(entry.report);
 		entry.stopReason = res.stopReason;
 		if (res.errorMessage) entry.error = res.errorMessage;
 		// The report's claim, against the role's contract (`classifyReport`). No valid marker:
@@ -2657,7 +2671,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 	const status = defineTool({
 		name: TOOL_NAMES.status,
 		label: "Dev-loop status",
-		description: "Show the loop's current state: in-flight children, open tickets with dl/ labels, capacity, and the last green gate record. Reclaims orphaned children (a dead pid reclassifies running -> crashed, freeing the slot and allowing a re-dispatch) and lists the children that reached a terminal state since the last status (late reports, with their report tail). Retries pending merge follow-ups (ticket #186: a merged train's issue bookkeeping — dl/merged label and close — that failed at merge time; the section renders until each entry is closed and labelled). The open-tickets table marks a MERGED dependency with ✓ (done = closed + dl/merged). The children table defaults to scope 'focused' — in-flight children, anomalous terminals (crashed/interrupted/blocked) and terminals within the last 48 h; pass scope: 'full' for the complete children history.",
+		description: "Show the loop's current state: in-flight children, open tickets with dl/ labels, capacity, and the last green gate record. Reclaims orphaned children (a dead pid reclassifies running -> crashed, freeing the slot and allowing a re-dispatch) and lists the children that reached a terminal state since the last status (late reports, with their report tail — an over-budget report swaps its tail for the contract lines, the section headings, the report path and the budget note). Counts the over-budget reports per role over the dispatch history, suppressed at zero. Retries pending merge follow-ups (ticket #186: a merged train's issue bookkeeping — dl/merged label and close — that failed at merge time; the section renders until each entry is closed and labelled). The open-tickets table marks a MERGED dependency with ✓ (done = closed + dl/merged). The children table defaults to scope 'focused' — in-flight children, anomalous terminals (crashed/interrupted/blocked) and terminals within the last 48 h; pass scope: 'full' for the complete children history.",
 		parameters: Type.Object({
 			scope: Type.Optional(Type.String({ description: "'focused' (default): the children table keeps current work only (in-flight, anomalous and last-48h terminals; a note names the hidden count). 'full': the complete children history table. Every other section is identical." })),
 		}),
@@ -2676,6 +2690,17 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				// ack them (a re-terminal of the same child carries a new endedAt and resurfaces).
 				const { state } = reconcileState(ctx.stateDir, now);
 				const late = unseenTerminals(state, readSeen(ctx.stateDir));
+				// (#208) The per-role over-budget counts over the WHOLE dispatch history: every
+				// entry carrying a persisted count past its role's budget. Suppressed at zero;
+				// the board renders the same count from the same file.
+				const budgets = ctx.cfg.prose === false ? {} : ctx.cfg.prose.reportWords;
+				const overByRole = new Map<string, number>();
+				for (const e of Object.values(state)) {
+					const b = budgets[e.role];
+					if (e.reportWords === undefined || b === undefined || e.reportWords <= b) continue;
+					overByRole.set(e.role, (overByRole.get(e.role) ?? 0) + 1);
+				}
+				const overBudgetLine = [...overByRole.entries()].map(([r, c]) => (c === 1 ? `1 ${r}` : `${c} ${r}s`)).join(", ");
 				// (#186) Retry the pending merge follow-ups BEFORE rendering: the lines below
 				// reflect this retry's outcome (completed entries leave the ledger here).
 				const followupLines = retryMergeFollowups(ctx);
@@ -2746,7 +2771,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(late), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});

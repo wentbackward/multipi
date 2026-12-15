@@ -1957,7 +1957,7 @@ test("report budget: finishEntry persists the report word count, fences excluded
 		finishEntry(ctx, "208", entry, { exitCode: 0, finalText: report, aborted: false, stopReason: "end", stderr: "" });
 		const st = stateEntry(fx, ctx, "208");
 		assert.equal(st.status, "done");
-		assert.equal(st.reportWords, 7, "heading 2 + sentence 3 + marker 2; the fence holds none");
+		assert.equal(st.reportWords, 6, "heading 1 (# is punctuation) + sentence 3 + marker 2; the fence holds none");
 	} finally { fx.cleanup(); }
 });
 

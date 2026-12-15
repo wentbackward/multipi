@@ -267,8 +267,8 @@ test("countReportWords counts the report's words without the fenced code (#208)"
 		"",
 		"Outro line.",
 	].join("\n");
-	// The heading holds 2 words, each sentence 3 and 2; the fence holds none.
-	assert.equal(countReportWords(text), 7);
+	// The heading holds 1 word (the # is punctuation), each sentence 3 and 2; the fence holds none.
+	assert.equal(countReportWords(text), 6);
 	assert.equal(countReportWords(""), 0, "the empty report counts zero");
 	assert.equal(countReportWords("```\nonly a fence\n```"), 0, "a fence-only report counts zero");
 });
