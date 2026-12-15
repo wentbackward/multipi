@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from "node:fs";
+import { mkdtempSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { loadPolicy } from "../../extension/src/policy.ts";
 import * as sharedPolicy from "../../extension/src/policy.ts";
+import { mintToken, writeTokenFile, tokenDirFor, tokenFileName, SECRET_ENV_VAR } from "../../extension/src/approvals.ts";
 import * as hookModule from "../../extension/src/policyhook.ts";
 import {
 	ACTION_SUMMARY_MAX,
@@ -27,7 +28,11 @@ interface Case { fx: Fixture; env: NodeJS.ProcessEnv; perms: string; }
  *  hermetic MULTIPI_HOME so the audit log lands in the scratch dir, never the real state. */
 function seed(permsJson: string | null, devloopJson: string = BASE_CONFIG): Case {
 	const fx = makeFixture(devloopJson);
-	const env = { ...process.env, MULTIPI_HOME: path.join(fx.dir, "home") };
+	const env: NodeJS.ProcessEnv = { ...process.env, MULTIPI_HOME: path.join(fx.dir, "home") };
+	// Hermetic against the approval machinery (#225): an ambient POLICY_SIGNING_SECRET on the
+	// dev machine would make every ask verdict consult the token store and land approval lines,
+	// breaking the audit-shape pins of the tests that predate the wiring. Token legs opt in.
+	delete env.POLICY_SIGNING_SECRET;
 	if (permsJson !== null) writeFileSync(path.join(fx.repo, "permissions.json"), permsJson);
 	return { fx, env, perms: path.join(fx.repo, "permissions.json") };
 }
@@ -369,5 +374,159 @@ test("a failing audit append never breaks a verdict (blocks still block, passes 
 		assert.equal(f.onToolCall({ toolName: "bash", input: { command: "git status" }, sessionId: null }), undefined, "pass still passes");
 		assert.ok(warnings.length >= 1, "the write failure is reported once");
 		assert.equal(f.onToolCall({ toolName: "bash", input: { command: "sudo y" }, sessionId: null })?.block, true, "and it keeps working");
+	} finally { c.fx.cleanup(); }
+});
+
+// --- ask verdicts consult the approval machinery (ticket #225, spec §6 consumption) --------
+// The hook is the P2 consumer: an ask verdict calls consumeApproval BEFORE blocking. A live
+// token for the asking rule spends itself and passes the call; every deny reason blocks with
+// the SAME §6 directive plus a kind:deny audit line. The driver pins the shim layer the same
+// way (policydriver-audit.test.ts); the smoke pins both through the real mint CLI.
+
+const ASK_RULE = "Bash(gh pr merge:*)";
+const HOOK_SECRET = "hook-test-signing-secret-not-a-real-credential";
+const ASK_DIRECTIVE = "ASK Bash(gh pr merge:*): bash: gh pr merge 12. Operator approval required: run 'multipi-approve Bash(gh pr merge:*)' in your own shell, then retry.";
+
+/** The fixture state dir's token dir (MULTIPI_HOME/proj — the same resolution the hook uses). */
+function askTokenDir(c: Case): string {
+	return tokenDirFor(path.join(c.env.MULTIPI_HOME as string, "proj"));
+}
+
+/** Mint + plant a token straight into the fixture token dir (what the mint CLI writes). */
+function plantAskToken(c: Case, ruleId: string, over: Record<string, unknown> = {}): string {
+	return writeTokenFile(askTokenDir(c), mintToken({ ruleId, ttlMinutes: 10, secret: HOOK_SECRET, now: Date.now(), ...over }));
+}
+
+/** An enforcer whose env carries the test secret (the operator-exported route). */
+function askEnforcer(c: Case): PolicyEnforcer {
+	c.env.POLICY_SIGNING_SECRET = HOOK_SECRET;
+	return enforcer(c, []);
+}
+
+test("an ask verdict with a live token passes the call and lands exactly one kind:consumed line", () => {
+	const c = seed(PERMS({ ask: [ASK_RULE] }));
+	try {
+		const tok = plantAskToken(c, ASK_RULE);
+		const f = askEnforcer(c);
+		const res = f.onToolCall({ toolName: "bash", input: { command: "gh pr merge 12" }, sessionId: "s" });
+		assert.equal(res, undefined, "the call proceeds on a live token");
+		assert.ok(!existsSync(tok), "the token is spent (singleshot at the hook)");
+		const lines = readLines(logOf(c));
+		assert.equal(lines.filter((l) => l.event === "verdict").length, 1, "the evaluator's ask is still recorded");
+		const consumed = lines.filter((l) => l.kind === "consumed");
+		assert.equal(consumed.length, 1, "exactly one consumed line");
+		assert.equal(consumed[0].ruleId, ASK_RULE);
+		assert.equal(consumed[0].layer, "hook");
+		assert.equal(consumed[0].session, "s");
+		assert.equal(consumed[0].actionSummary, "bash: gh pr merge 12");
+		assert.equal(lines.filter((l) => l.kind === "deny").length, 0, "a pass lands no deny line");
+	} finally { c.fx.cleanup(); }
+});
+
+test("an ask verdict without a token blocks with the §6 directive and audits kind:deny no-token", () => {
+	const c = seed(PERMS({ ask: [ASK_RULE] }));
+	try {
+		const f = askEnforcer(c);
+		const res = f.onToolCall({ toolName: "bash", input: { command: "gh pr merge 12" }, sessionId: "s" });
+		assert.equal(res?.block, true, "the ask still blocks");
+		assert.equal(res?.reason, ASK_DIRECTIVE, "the directive text is UNCHANGED by the wiring");
+		const denies = readLines(logOf(c)).filter((l) => l.kind === "deny");
+		assert.equal(denies.length, 1);
+		assert.equal(denies[0].ruleId, ASK_RULE);
+		assert.equal(denies[0].reason, "no-token");
+		assert.equal(denies[0].layer, "hook");
+	} finally { c.fx.cleanup(); }
+});
+
+test("an expired token blocks the ask, audits deny expired, and is left in place (evidence)", () => {
+	const c = seed(PERMS({ ask: [ASK_RULE] }));
+	try {
+		const tok = plantAskToken(c, ASK_RULE, { now: Date.now() - 11 * 60_000 }); // 10-min TTL ⇒ past its deadline
+		const f = askEnforcer(c);
+		const res = f.onToolCall({ toolName: "bash", input: { command: "gh pr merge 12" }, sessionId: "s" });
+		assert.equal(res?.block, true, "an expired token never passes");
+		assert.equal(res?.reason, ASK_DIRECTIVE);
+		const denies = readLines(logOf(c)).filter((l) => l.kind === "deny");
+		assert.equal(denies.length, 1);
+		assert.equal(denies[0].reason, "expired");
+		assert.ok(existsSync(tok), "an expired token is evidence, not consumed");
+	} finally { c.fx.cleanup(); }
+});
+
+test("a bad-hmac token blocks the ask, audits deny bad-hmac, and is left in place (the forge)", () => {
+	const c = seed(PERMS({ ask: [ASK_RULE] }));
+	try {
+		const tok = plantAskToken(c, ASK_RULE);
+		const body = JSON.parse(readFileSync(tok, "utf8")) as Record<string, unknown>;
+		body.hmac = "0".repeat(64); // a wrong signature: THE forge signal
+		writeFileSync(tok, JSON.stringify(body));
+		const f = askEnforcer(c);
+		const res = f.onToolCall({ toolName: "bash", input: { command: "gh pr merge 12" }, sessionId: "s" });
+		assert.equal(res?.block, true, "a forged token never passes");
+		const denies = readLines(logOf(c)).filter((l) => l.kind === "deny");
+		assert.equal(denies.length, 1);
+		assert.equal(denies[0].reason, "bad-hmac");
+		assert.ok(existsSync(tok), "the forge stays auditable evidence");
+	} finally { c.fx.cleanup(); }
+});
+
+test("a foreign-rule token blocks the ask, audits deny foreign-rule (payload rule ≠ asked rule)", () => {
+	const c = seed(PERMS({ ask: [ASK_RULE] }));
+	try {
+		// The file is NAMED for the asked rule but carries another rule's token.
+		const foreign = mintToken({ ruleId: "Bash(git tag *)", ttlMinutes: 10, secret: HOOK_SECRET, now: Date.now() });
+		mkdirSync(askTokenDir(c), { recursive: true });
+		writeFileSync(path.join(askTokenDir(c), tokenFileName(ASK_RULE)), JSON.stringify(foreign));
+		const f = askEnforcer(c);
+		const res = f.onToolCall({ toolName: "bash", input: { command: "gh pr merge 12" }, sessionId: "s" });
+		assert.equal(res?.block, true, "a misdirected token never passes");
+		const denies = readLines(logOf(c)).filter((l) => l.kind === "deny");
+		assert.equal(denies.length, 1);
+		assert.equal(denies[0].reason, "foreign-rule");
+	} finally { c.fx.cleanup(); }
+});
+
+test("a consumed token cannot pass a second call — singleshot end to end through the hook", () => {
+	const c = seed(PERMS({ ask: [ASK_RULE] }));
+	try {
+		plantAskToken(c, ASK_RULE);
+		const f = askEnforcer(c);
+		const first = f.onToolCall({ toolName: "bash", input: { command: "gh pr merge 12" }, sessionId: "s" });
+		assert.equal(first, undefined, "the first call passes on the live token");
+		const second = f.onToolCall({ toolName: "bash", input: { command: "gh pr merge 12" }, sessionId: "s" });
+		assert.equal(second?.block, true, "the retry blocks: the token is spent");
+		assert.equal(second?.reason, ASK_DIRECTIVE);
+		const lines = readLines(logOf(c));
+		assert.equal(lines.filter((l) => l.kind === "consumed").length, 1, "one consumption, ever");
+		const noToken = lines.filter((l) => l.kind === "deny" && l.reason === "no-token");
+		assert.equal(noToken.length, 1, "the spent retry audits no-token");
+	} finally { c.fx.cleanup(); }
+});
+
+test("a deny verdict never consults the approval store (a token cannot buy a deny)", () => {
+	const c = seed(PERMS({ deny: ["Bash(sudo:*)"], ask: [ASK_RULE] }));
+	try {
+		const tok = plantAskToken(c, "Bash(sudo:*)");
+		const f = askEnforcer(c);
+		const res = f.onToolCall({ toolName: "bash", input: { command: "sudo reboot" }, sessionId: "s" });
+		assert.equal(res?.block, true, "the deny holds");
+		assert.equal(res?.reason, "DENIED Bash(sudo:*): denied by rule: Bash(sudo:*)");
+		assert.ok(existsSync(tok), "the token is untouched — denies consume nothing");
+		assert.equal(readLines(logOf(c)).filter((l) => l.kind === "consumed" || l.kind === "deny").length, 0,
+			"no approval line on a deny verdict");
+	} finally { c.fx.cleanup(); }
+});
+
+test("an ask with no resolvable secret blocks as before and writes no approval line (bootstrap)", () => {
+	const c = seed(PERMS({ ask: [ASK_RULE] }));
+	try {
+		// seed() deleted POLICY_SIGNING_SECRET and the fixture state dir has no keyring:
+		// nothing could verify, so there is no attempt — the directive still guides the first mint.
+		const f = enforcer(c, []);
+		const res = f.onToolCall({ toolName: "bash", input: { command: "gh pr merge 12" }, sessionId: "s" });
+		assert.equal(res?.block, true, "the ask blocks");
+		assert.equal(res?.reason, ASK_DIRECTIVE);
+		assert.equal(readLines(logOf(c)).filter((l) => l.kind === "consumed" || l.kind === "deny").length, 0,
+			"no approval line when no secret resolves");
 	} finally { c.fx.cleanup(); }
 });

@@ -195,6 +195,46 @@ export interface ConsumeOutcome {
 	audit: ApprovalAudit;
 }
 
+export interface ConsumeRequest {
+	/** The project state dir: the token dir and the keyring both resolve from it
+	 * (tokenDirFor / resolveSigningSecret — the mint side's own layout). */
+	stateDir: string;
+	/** The ask's rule id: the token file is named from it AND its payload must agree. */
+	ruleId: string;
+	/** The resolving environment (defaults to process.env, like resolveSigningSecret). */
+	env?: NodeJS.ProcessEnv;
+	/** ms epoch clock seam (defaults to Date.now()). */
+	now?: number;
+	/** The action's declared scope (absent ⇒ no scope). */
+	actionScope?: string;
+	/** Consumer layer ("hook" | "shim" | …), when the caller knows it. */
+	layer?: string;
+	session?: string;
+	/** Bounded action summary — the caller's log-hygiene obligation (as ConsumeOptions). */
+	actionSummary?: string;
+}
+
+/** THE hook/driver consume entry (ticket #225): resolve the signing secret — the env var
+ * wins, else the keyring (resolveSigningSecret: the ONE resolution the mint side uses, so
+ * the two sides cannot drift) — then delegate to attemptConsume unchanged. Returns null
+ * when NO secret resolves: nothing could verify under any key, so there is no attempt and
+ * nothing honest to audit. The caller then blocks the ask exactly as before (fail closed):
+ * the bootstrap state, before the operator's first mint creates the keyring. */
+export function consumeApproval(req: ConsumeRequest): ConsumeOutcome | null {
+	const secret = resolveSigningSecret(req.stateDir, req.env);
+	if (secret === null) return null;
+	return attemptConsume({
+		tokenDir: tokenDirFor(req.stateDir),
+		ruleId: req.ruleId,
+		secret: secret.secret,
+		...(req.now !== undefined ? { now: req.now } : {}),
+		...(req.actionScope !== undefined ? { actionScope: req.actionScope } : {}),
+		...(req.layer !== undefined ? { layer: req.layer } : {}),
+		...(req.session !== undefined ? { session: req.session } : {}),
+		...(req.actionSummary !== undefined ? { actionSummary: req.actionSummary } : {}),
+	});
+}
+
 /** Sweep crash-residue: `<anything>.consuming-<digits>-<hex>` names from a consume that
  * died between rename and unlink, and hidden `.<name>.mint-<hex>` temps from a mint
  * that died between write and rename. Best-effort: a failed unlink is not an error
@@ -240,9 +280,10 @@ export function consumeTokenFile(file: string): "consumed" | "no-token" | "io-er
 	return "consumed";
 }
 
-/** THE consume entry (P2 hook / P3 shims / smokes all call this): verify a live token
- * for the rule, atomically consume it, and return the verdict + audit entry.
- * See the module header for the fixed verdict order and the left-in-place evidence rule. */
+/** The low-level consume entry: verify a live token for the rule, atomically consume it,
+ * and return the verdict + audit entry. The P2 hook / P3 shims ride consumeApproval below
+ * (it adds the secret resolution); the smokes drive this directly. See the module header
+ * for the fixed verdict order and the left-in-place evidence rule. */
 export function attemptConsume(o: ConsumeOptions): ConsumeOutcome {
 	const now = o.now ?? Date.now();
 	sweepResidue(o.tokenDir);
