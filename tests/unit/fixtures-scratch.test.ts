@@ -23,7 +23,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as fixtures from "../fixtures.ts";
-import { BASE_CONFIG, makeFixture } from "../fixtures.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..", "..");
