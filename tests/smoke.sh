@@ -4561,6 +4561,45 @@ tail -1 "$CARRIER_LOG" | grep -qF '"branch":"feat/carrier"' &&
   pass "P3 smoke: the last audit line records the pushed branch and rc 0" ||
   fail "P3 smoke: the last audit line is wrong: $(tail -1 "$CARRIER_LOG" 2>/dev/null)"
 
+# 6b (cont.). The carrier's rc-2 usage surface (ticket #217): the argument-validation
+# refusals the verifier exercised by hand (verifier-mxnedcht, OBS-1) with no suite leg
+# behind them. Eleven scenarios, one per guard pattern. Every refusal fires before any
+# push, any audit line and any remote contact — the legs touch nothing but argv.
+# Each leg greps its guard's own refusal line, not just rc 2. A bare rc pin would pass
+# a fall-through. Remove the prefix case guard and the refs/ and + branches land on
+# "no local commit" — still rc 2, wrong guard. check-ref-format --branch accepts both
+# of those names, so the case guard is their only refusal path.
+c199_abbrev=${c199_b:0:7}
+c199_hex39=${c199_b:0:39}
+c199_nonhex="z${c199_b:1}"
+out=$(PATH="$PSH:$PATH" bash scripts/push-rebased.sh origin main 2>&1); rc=$?
+expect "P3 smoke: the carrier refuses a missing argument with rc 2" "2" "$rc"
+echo "$out" | grep -qF "Usage" && pass "P3 smoke: the arity refusal prints the usage line" ||
+  fail "P3 smoke: the arity refusal output is wrong: $out"
+# Table legs — DESC|REMOTE|BRANCH|EXPECTED|a-fragment-of-the-guard's-refusal-line:
+while IFS='|' read -r c199_desc c199_remote c199_branch c199_expected c199_frag; do
+  [ -n "$c199_desc" ] || continue
+  out=$(PATH="$PSH:$PATH" bash scripts/push-rebased.sh "$c199_remote" "$c199_branch" "$c199_expected" 2>&1); rc=$?
+  expect "P3 smoke: the carrier's rc-2 surface refuses the $c199_desc (rc 2)" "2" "$rc"
+  echo "$out" | grep -qF "$c199_frag" &&
+    pass "P3 smoke: the $c199_desc refusal names its own guard" ||
+    fail "P3 smoke: the $c199_desc refusal line is wrong: $out"
+done <<EOF
+7-hex abbreviation|origin|feat/carrier|$c199_abbrev|40 or 64 hex digits
+39-hex pre-image|origin|feat/carrier|$c199_hex39|40 or 64 hex digits
+non-hex pre-image|origin|feat/carrier|$c199_nonhex|full object id
+refs/-prefixed branch|origin|refs/heads/feat/carrier|$c199_a|pass a branch NAME
+dash-prefixed branch|origin|-feat/carrier|$c199_a|pass a branch NAME
+plus-prefixed branch|origin|+feat/carrier|$c199_a|pass a branch NAME
+bad branch grammar|origin|feat/carrier..x|$c199_a|check-ref-format
+flag-shaped remote|-x|feat/carrier|$c199_a|flag-shaped
+empty remote||feat/carrier|$c199_a|flag-shaped
+missing local commit|origin|feat/ghost|$c199_a|no local commit
+EOF
+# None of the eleven refusals is a push: the audit ledger still holds exactly the two
+# attempts the lease legs above made.
+expect "P3 smoke: every rc-2 refusal writes no carrier audit line" "2" "$(c199count carrier-push)"
+
 # 7. Layer-1 honesty: a WRAPPED invocation passes any string pattern but hits Layer 2.
 out=$(PATH="$PSH:$PATH" sh -c 'git push --force origin main' 2>&1); rc=$?
 expect "P3 smoke: the wrapped force push dies at the shim (126)" "126" "$rc"
