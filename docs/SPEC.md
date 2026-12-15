@@ -116,6 +116,10 @@ registration, the bounded-run labels, the provider grammar probe and the pins be
 
 Findings sharing one rendered line carry a `[hit i/m]` per-hit marker — one sentence can hold the same banned term twice. A body longer than 16384 characters is linted only up to that cap, and the block says so (`body truncated`). The dispatch proceeds regardless. `prose: false` never warns, and a clean body adds no warning line.
 
+**Report budgets (#208).** `finishEntry` persists the child report's word count on the dispatch entry when the child completes, without code fences. `prose: false` is the off-switch: no count is persisted. An over-budget late report swaps its tail in `devloop_status`. It shows the note `report over budget: <n>/<budget> words`, the contract lines (`STATUS:`, `VERDICT:`, `VERIFICATION:`), the section headings and the report path. The full report stays in its file. An entry without a persisted count is never over budget.
+
+Both `devloop_status` and `scripts/multipi-board.sh` count the over-budget reports per role over the dispatch history: every entry whose persisted count passes its role's `prose.report_words` budget. The status line reads `Over-budget reports: 2 implementers, 1 code-reviewer`; the board line is the same shape, lower-case. Both lines are suppressed at zero. The board's rc contract is untouched. A role the map does not name has no budget.
+
 Every `devloop_*` call is bounded by `orchestrator.tool_timeout_minutes` (default 45 min;
 `MULTIPI_TOOL_TIMEOUT_MS` overrides, 0 disables): on expiry the call RESOLVES with a
 reconciliation error text — it never rejects and never hangs; abandoned side effects (a spawned

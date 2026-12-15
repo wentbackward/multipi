@@ -18,6 +18,10 @@ export interface DispatchEntry {
 	/** Epoch ms of the transition into the terminal status (finishEntry, the reap, cancel/pause).
 	 * Undefined only for legacy entries written before the field existed. */
 	endedAt?: number;
+	/** The child report's word count WITHOUT fenced code (spec 2026-12-13 §5, ticket #208),
+	 * persisted by finishEntry when the child completes. Absent = never over budget (legacy
+	 * entries, `prose: false`, or a report-less terminal). */
+	reportWords?: number;
 	/** The role's terminal-line contract, recorded for a project role (spec 2026-12-09 §1.3);
 	 * absent = the contract the role NAME pins (the five bundled roles, legacy entries). */
 	contract?: "status" | "verdict" | "score";
