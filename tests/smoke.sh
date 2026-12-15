@@ -6812,13 +6812,15 @@ if mkdir -p "$FOREIGN_HOME/project" 2>/dev/null; then
     && fail "concurrent-run collision: the own daemon left its pidfile behind" \
     || pass "concurrent-run collision: the own daemon's pidfile was released with it"
   # Teardown: the foreign fixture is MINE to remove (created above, outside this run's
-  # scratch root): TERM by recorded pid, bounded KILL, then drop the root.
-  kill "$FOREIGN_WD" 2>/dev/null || true
-  _i=0
-  while [ "$_i" -lt 25 ] && kill -0 "$FOREIGN_WD" 2>/dev/null; do sleep 0.2; _i=$((_i + 1)); done
-  kill -9 "$FOREIGN_WD" 2>/dev/null || true
-  wait "$FOREIGN_WD" 2>/dev/null || true
-  rm -rf "$FOREIGN_HOME"
+  # scratch root). The shared teardown TERM-s, waits bounded, KILL-s, then drops the root.
+  # The run's four traps call the SAME function on every exit path. A run that dies
+  # between spawn and here no longer leaks the daemon or the root (review-227).
+  # LIMIT: a SIGKILLed suite runs NOTHING. Reclaiming after SIGKILL needs an init-time
+  # pidfile sweep — recorded future work, not built here.
+  # The unset retires the publication: a pid the kernel recycles onto an innocent
+  # process must never meet the trap later.
+  smoke_scratch_foreign_teardown
+  unset FOREIGN_WD FOREIGN_HOME
 else
   fail "concurrent-run collision: the foreign fixture root could not be created at $FOREIGN_HOME"
 fi
