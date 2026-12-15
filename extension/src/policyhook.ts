@@ -20,8 +20,10 @@
 // state dir's `logs/` — the same resolution every other devloop log uses). One line per
 // non-default verdict (deny/ask) + one per allow BY CURATED RULE (the §3 "allow list is the
 // audit baseline" record, including dangerous-class near-misses) + one session-start line per
-// session. `actionSummary` is bounded and redacted (token-dir paths and the scenario store path
-// never land in the log — spec §8 log hygiene). A failing append never breaks a verdict.
+// session + one approval line per ask verdict (ticket #225, spec §6 consumption: kind
+// consumed/deny — the token-store consultation's outcome). `actionSummary` is bounded and
+// redacted (token-dir paths and the scenario store path never land in the log — spec §8 log
+// hygiene). A failing append never breaks a verdict.
 //
 // PATH CONVENTION (ticket #40 addendum, spec §9): read/edit/write paths are passed to the
 // evaluator in the LITERAL form the model wrote in the tool call — `~` is NOT pre-expanded.
@@ -33,7 +35,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { loadConfig, resolvePaths, scenariosOn, DEFAULT_POLICY } from "./config.ts";
-import { evaluate, loadPolicy, formatPolicyDeny, formatPolicyAsk, redactActionSummary, type Policy, type PolicyContext, type PolicyDecision } from "./policy.ts";
+import { consumeApproval } from "./approvals.ts";
+import { evaluate, loadPolicy, formatPolicyDeny, formatPolicyAsk, redactActionSummary, RULE_POSTURE_ASK, type Policy, type PolicyContext, type PolicyDecision } from "./policy.ts";
 
 export const AUDIT_LOG_NAME = "policy-audit.jsonl";
 // The redaction contract — the bound, the token-dir regex, the posture-ask id, the deny/ask
@@ -123,11 +126,15 @@ export function createPolicyEnforcer(opts: EnforcerOpts): PolicyEnforcer {
 	const cfg = loadConfig(opts.root, env);
 	const storeDir = cfg && scenariosOn(cfg) ? resolvePaths(cfg, env).scenariosDir : null;
 	let logPath: string | null = null;
+	let stateDir: string | null = null;
 	if (cfg) {
 		try {
-			logPath = path.join(resolvePaths(cfg, env).logsDir, AUDIT_LOG_NAME);
+			const p = resolvePaths(cfg, env);
+			logPath = path.join(p.logsDir, AUDIT_LOG_NAME);
+			stateDir = p.stateDir;
 		} catch {
 			logPath = null; // unresolvable logs dir ⇒ audit is degraded, verdicts are not
+			stateDir = null; // …and so is the token store's location: an ask blocks as before
 		}
 	}
 	const warnedAppend = { once: false };
@@ -264,6 +271,25 @@ export function createPolicyEnforcer(opts: EnforcerOpts): PolicyEnforcer {
 				? `POLICY DRIFT: on-disk policy hash ${dh} != session-loaded hash ${hash} — enforcing the session-loaded policy (no hot reload). ${reason}`
 				: reason;
 			append(verdictLine(args, d, summary, drifted ? true : null, drifted ? dh : null));
+			// Ticket #225 (spec §6 consumption): an ask consults the approval machinery BEFORE
+			// blocking. A live token for the asking rule spends itself (singleshot) and passes the
+			// call (kind:consumed); every deny reason blocks with the SAME §6 directive plus the
+			// kind:deny audit line. No resolvable secret ⇒ no attempt (the bootstrap block stands,
+			// the directive still guides the operator's first mint).
+			if (d.verdict === "ask" && stateDir !== null) {
+				const approval = consumeApproval({
+					stateDir,
+					ruleId: d.ruleId ?? RULE_POSTURE_ASK,
+					env,
+					layer: "hook",
+					session: args.sessionId ?? "-",
+					actionSummary: summary,
+				});
+				if (approval !== null) {
+					append(approval.audit);
+					if (approval.verdict === "pass") return undefined;
+				}
+			}
 			return { block: true, reason: text };
 		},
 		noteSession: (sid) => append(sessionLine(sid, "loaded", hash)),

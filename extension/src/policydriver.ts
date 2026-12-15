@@ -9,6 +9,12 @@
 //   BLOCK<TAB>LINE             → the shim prints LINE verbatim to stderr and exits 126
 //   INACTIVE\n<why>            → no effective policy here: the shim passes through silently
 //
+// Ticket #225 (spec §6 consumption): an ask verdict consults the approval store through the
+// SHIPPED approvals module before blocking — a live token for the asking rule prints ALLOW
+// (the shim execs the real binary, the token spent singleshot), every deny reason prints the
+// same §6 directive plus the kind:deny audit line. No second implementation lives in the
+// shims: they relay this driver's verdict, whatever it decided.
+//
 // Any internal failure exits non-zero and prints nothing usable on stdout — the shims fail
 // CLOSED (deny policy:shim-error) on that. Dependency rule: node builtins + the pure
 // modules only — no @earendil-works/* imports, so plain `node policydriver.ts` runs it
@@ -16,8 +22,9 @@
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { loadConfig, resolvePaths, scenariosOn, type DevloopConfig } from "./config.ts";
+import { consumeApproval } from "./approvals.ts";
 import {
-	evaluate, loadPolicy, hasTrustedAncestor, formatPolicyDeny, formatPolicyAsk, redactActionSummary, DEVLOAD_ERROR_MARKER,
+	evaluate, loadPolicy, hasTrustedAncestor, formatPolicyDeny, formatPolicyAsk, redactActionSummary, RULE_POSTURE_ASK, DEVLOAD_ERROR_MARKER,
 	type PolicyContext,
 } from "./policy.ts";
 
@@ -87,14 +94,17 @@ function main(): void {
 	}
 	let logPath: string | null = null;
 	let storeDir: string | null = null;
+	let stateDir: string | null = null;
 	if (cfg) {
 		try {
 			const p = resolvePaths(cfg);
 			logPath = path.join(p.logsDir, "policy-audit.jsonl");
 			storeDir = scenariosOn(cfg) ? p.scenariosDir : null;
+			stateDir = p.stateDir;
 		} catch {
 			logPath = null;
 			storeDir = null;
+			stateDir = null;
 		}
 	}
 	const warnedAudit = { once: false };
@@ -169,6 +179,27 @@ function main(): void {
 			actionSummary: summary,
 			layer: "shim",
 		});
+	}
+	// Ticket #225 (spec §6 consumption): an ask consults the approval store BEFORE blocking —
+	// the shipped module does the verify (no second implementation in the shims). A live token
+	// prints ALLOW (the shim execs the real binary, the token spent singleshot); every deny
+	// reason prints the same §6 directive plus the kind:deny audit line. No resolvable secret
+	// ⇒ no attempt: the bootstrap block stands, the directive guides the operator's first mint.
+	if (d.verdict === "ask" && stateDir !== null) {
+		const approval = consumeApproval({
+			stateDir,
+			ruleId: d.ruleId ?? RULE_POSTURE_ASK,
+			layer: "shim",
+			session: a.session,
+			actionSummary: summary,
+		});
+		if (approval !== null) {
+			append(approval.audit);
+			if (approval.verdict === "pass") {
+				console.log("ALLOW");
+				return;
+			}
+		}
 	}
 	if (d.verdict === "allow") {
 		console.log("ALLOW");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from "node:fs";
+import { mkdtempSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -28,7 +28,7 @@ interface Case { fx: Fixture; env: NodeJS.ProcessEnv; perms: string; }
  *  hermetic MULTIPI_HOME so the audit log lands in the scratch dir, never the real state. */
 function seed(permsJson: string | null, devloopJson: string = BASE_CONFIG): Case {
 	const fx = makeFixture(devloopJson);
-	const env = { ...process.env, MULTIPI_HOME: path.join(fx.dir, "home") };
+	const env: NodeJS.ProcessEnv = { ...process.env, MULTIPI_HOME: path.join(fx.dir, "home") };
 	// Hermetic against the approval machinery (#225): an ambient POLICY_SIGNING_SECRET on the
 	// dev machine would make every ask verdict consult the token store and land approval lines,
 	// breaking the audit-shape pins of the tests that predate the wiring. Token legs opt in.
@@ -475,6 +475,7 @@ test("a foreign-rule token blocks the ask, audits deny foreign-rule (payload rul
 	try {
 		// The file is NAMED for the asked rule but carries another rule's token.
 		const foreign = mintToken({ ruleId: "Bash(git tag *)", ttlMinutes: 10, secret: HOOK_SECRET, now: Date.now() });
+		mkdirSync(askTokenDir(c), { recursive: true });
 		writeFileSync(path.join(askTokenDir(c), tokenFileName(ASK_RULE)), JSON.stringify(foreign));
 		const f = askEnforcer(c);
 		const res = f.onToolCall({ toolName: "bash", input: { command: "gh pr merge 12" }, sessionId: "s" });

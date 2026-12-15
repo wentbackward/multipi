@@ -376,13 +376,13 @@ test("consumeApproval: the env secret wins over the keyring (the mint side's res
 	const state = path.join(f.dir, "state");
 	const k = ensureKeyring(state, {}); // a keyring exists — env must still beat it
 	const env = { [SECRET_ENV_VAR]: SECRET };
-	mintTo(f, RULE); // mintTo signs with SECRET (the env secret)
-	const pass = consumeApproval({ stateDir: state, ruleId: RULE, env });
+	mintTo(f, RULE); // mintTo signs with SECRET (the env secret) at T0
+	const pass = consumeApproval({ stateDir: state, ruleId: RULE, env, now: T0 + MIN });
 	assert.ok(pass !== null, "a resolvable secret means an attempt happened");
 	assert.equal(pass!.verdict, "pass", "the env-signed token verifies through the entry");
 	// Re-mint under the KEYRING secret: with the env set, that token must NOT verify.
 	mintTo(f, RULE, { secret: k.secret });
-	const deny = consumeApproval({ stateDir: state, ruleId: RULE, env });
+	const deny = consumeApproval({ stateDir: state, ruleId: RULE, env, now: T0 + MIN });
 	assert.equal(deny!.verdict, "deny");
 	assert.equal(deny!.reason, "bad-hmac", "env wins outright — no silent fallback to the keyring");
 });
@@ -392,13 +392,14 @@ test("consumeApproval: without the env var the keyring secret verifies (the comm
 	const state = path.join(f.dir, "state");
 	const k = ensureKeyring(state, {});
 	mintTo(f, RULE, { secret: k.secret });
-	const out = consumeApproval({ stateDir: state, ruleId: RULE, env: {} });
+	const out = consumeApproval({ stateDir: state, ruleId: RULE, env: {}, now: T0 + MIN });
 	assert.ok(out !== null && out.verdict === "pass", "the keyring-signed token passes");
 });
 
 test("consumeApproval: no env and no keyring ⇒ null, and NOTHING is created (the bootstrap state)", (t) => {
 	const f = fx(t);
-	const state = path.join(f.dir, "state");
+	// A state dir the fixture never touched: no keyring, no token dir.
+	const state = path.join(f.dir, "unprovisioned");
 	assert.equal(consumeApproval({ stateDir: state, ruleId: RULE, env: {} }), null,
 		"nothing could verify under any key — there is no attempt to audit");
 	assert.ok(!existsSync(path.join(state, KEYRING_FILENAME)), "the entry never creates a keyring");

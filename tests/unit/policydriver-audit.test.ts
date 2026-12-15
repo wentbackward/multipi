@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import path from "node:path";
@@ -28,7 +28,7 @@ function seedPerms(fx: Fixture): void {
 }
 
 function runDriver(fx: Fixture, command: string, extraEnv: Record<string, string> = {}): { stdout: string; stderr: string; status: number } {
-	const env = { ...process.env, MULTIPI_HOME: path.join(fx.dir, "home") };
+	const env: NodeJS.ProcessEnv = { ...process.env, MULTIPI_HOME: path.join(fx.dir, "home") };
 	// Hermetic against the approval machinery (#225): an ambient POLICY_SIGNING_SECRET on the
 	// dev machine would make every ask verdict consult the token store. Token legs opt in.
 	delete env.POLICY_SIGNING_SECRET;
@@ -139,6 +139,7 @@ test("policydriver: a foreign-rule token blocks the ask, audits deny foreign-rul
 		seedAskPerms(fx);
 		// The file is NAMED for the asked rule but carries another rule's token.
 		const foreign = mintToken({ ruleId: "Bash(git tag *)", ttlMinutes: 10, secret: DRV_SECRET, now: Date.now() });
+		mkdirSync(drvTokenDir(fx), { recursive: true });
 		writeFileSync(path.join(drvTokenDir(fx), tokenFileName(DRV_RULE)), JSON.stringify(foreign));
 		const r = runDriver(fx, "gh pr merge 12", { POLICY_SIGNING_SECRET: DRV_SECRET });
 		assert.ok(r.stdout.startsWith("BLOCK\tASK"), "a misdirected token never passes");
