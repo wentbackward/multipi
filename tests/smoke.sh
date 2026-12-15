@@ -6643,6 +6643,50 @@ wait "$WD2_PID" 2>/dev/null || true
 pkill -f 'multipi-watch.sh --daemon --interval 2' 2>/dev/null || true
 rm -f "$DERR"
 
+# (d3) concurrent-run collision (ticket #227): the two 2026-12-14 incidents — two smoke
+# suites on one host, each killing the other's watch daemon by the machine-wide pattern
+# (`pkill -f` over a cmdline fragment any suite's daemon carries). Symmetric spurious
+# FAILs on untouched sections, and a failure that LOOKS like a product defect. The leg
+# pins the regression from BOTH sides: the FOREIGN daemon (same cmdline fragment, a state
+# root outside this run's scratch) is invisible to the loop count and SURVIVES this run's
+# cleanup; this run's OWN daemon does not. Pre-fix the count saw 2 and the machine-wide
+# kill took the foreign daemon with it — the leg fails.
+lvfresh
+mkstate idle 1000 0 0
+# The foreign fixture root is a SIBLING of this run's scratch root: unique per run
+# (it carries the run's mktemp suffix), outside $work — that is what makes it foreign.
+# The sweep never touches it (different prefix); this leg removes it at the end.
+FOREIGN_HOME="${TMPDIR:-/tmp}/multipi-foreign-fixture.${work##*.}"
+if mkdir -p "$FOREIGN_HOME/project" 2>/dev/null; then
+  env MULTIPI_HOME="$FOREIGN_HOME" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & FOREIGN_WD=$!
+  wait_for 5000 pidfile_stamped "$FOREIGN_HOME/project/watch.pid" \
+    || fail "concurrent-run collision: the foreign fixture daemon never started"
+  env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & COLLIDE_WD=$!
+  wait_for 5000 pidfile_mine "$lvstate/watch.pid" "$COLLIDE_WD" \
+    || fail "concurrent-run collision: the local fixture daemon never started"
+  expect "concurrent-run collision: the loop count sees only this run's daemon (the foreign one is invisible)" "1" "$(daemon_loop_count)"
+  lv_hygiene_kill 'multipi-watch.sh --daemon --interval 1'
+  kill -0 "$FOREIGN_WD" 2>/dev/null \
+    && pass "concurrent-run collision: the foreign suite's daemon SURVIVES this run's cleanup" \
+    || fail "concurrent-run collision: cleanup killed the FOREIGN suite's daemon (the 2026-12-14 collision)"
+  kill -0 "$COLLIDE_WD" 2>/dev/null \
+    && fail "concurrent-run collision: cleanup spared this run's OWN daemon (a stray-daemon leak)" \
+    || pass "concurrent-run collision: this run's OWN daemon did not survive cleanup"
+  [ -f "$lvstate/watch.pid" ] \
+    && fail "concurrent-run collision: the own daemon left its pidfile behind" \
+    || pass "concurrent-run collision: the own daemon's pidfile was released with it"
+  # Teardown: the foreign fixture is MINE to remove (created above, outside this run's
+  # scratch root): TERM by recorded pid, bounded KILL, then drop the root.
+  kill "$FOREIGN_WD" 2>/dev/null || true
+  _i=0
+  while [ "$_i" -lt 25 ] && kill -0 "$FOREIGN_WD" 2>/dev/null; do sleep 0.2; _i=$((_i + 1)); done
+  kill -9 "$FOREIGN_WD" 2>/dev/null || true
+  wait "$FOREIGN_WD" 2>/dev/null || true
+  rm -rf "$FOREIGN_HOME"
+else
+  fail "concurrent-run collision: the foreign fixture root could not be created at $FOREIGN_HOME"
+fi
+
 # (f) blocked-ticket surfacing (ticket #104): the blocked-age wake — an open dl/blocked
 # ticket older than MULTIPI_WATCH_BLOCKED_MS (default 4h) is woken once per ticket per
 # 24h, naming the ticket and its question; "now resumable" when every Depends-on is
