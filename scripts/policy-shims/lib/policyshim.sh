@@ -14,9 +14,10 @@
 # (`_POLICYSHIM_DEPTH`) and refuses (exit 126) when the next hop would land above 3 —
 # the mutual-exec guard of record.
 #
-# Exit codes (pinned; DECISIONS 2026-11-10): 126 = policy deny or ask, or the
-# recursion-depth guard (nothing executed — phase-1 ask is a block; token consumption
-# arrives with P6); 127 = the real binary cannot be located outside the shim dir (broken
+# Exit codes (pinned; DECISIONS 2026-11-10): 126 = policy deny, an ask WITHOUT a live
+# approval token (ticket #225: the driver consults the token store — an ask WITH a valid
+# token execs the real binary), or the recursion-depth guard (nothing executed on those
+# paths); 127 = the real binary cannot be located outside the shim dir (broken
 # install) OR a configured MULTIPI_SHIM_REAL_GH / MULTIPI_SHIM_REAL_GIT seam target is
 # unusable — the seam is the FIRST authority and a broken one NEVER falls back to the
 # PATH scan (the fallback would leak onto a real compiled binary — exactly what the seam

@@ -809,6 +809,18 @@ re-arms explicitly, per invocation, on its own fixture's shim dir. `scripts/mult
 single-use ask-tokens (TTL from `policy.token_ttl_minutes`; `MULTIPI_APPROVE_NOW_MS` is the
 issuing-clock test seam). Honest limits are documented in the permission-policy spec §9.
 
+**Ask consumption** (ticket #225): both layers consult the token store on every ask verdict,
+before blocking. A live token for the asking rule passes the call and is consumed, singleshot.
+The audit line carries `kind: consumed`. Every deny reason (`no-token`, `malformed`, `bad-hmac`,
+`expired`, `foreign-rule`, `scope-mismatch`, `io-error`) blocks with the same §6 directive.
+Its audit line is `kind: deny`, naming the reason.
+
+Secret resolution mirrors the mint side: the `POLICY_SIGNING_SECRET` env var wins, else the
+keyring — `resolveSigningSecret` is the one source, in `approvals.ts`. An unprovisioned state
+dir (no secret, no keyring) skips the attempt and blocks as before. Each layer consumes under
+its own rule id, through the shared `consumeApproval` entry; a command asking at both layers
+needs a token per layer.
+
 **The sanctioned carrier** (`scripts/push-rebased.sh`, ticket #199) is the trusted program
 that makes the standing rebase instruction executable: a lease-pinned feature-branch
 force-push. It rides the identity model above — install.sh ships it with the loop's
@@ -993,7 +1005,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/multipi-status.sh` | 0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage / unreadable sidecar |
 | `scripts/multipi-interrupt.sh` | 0 intent queued · 4 bad usage · 5 no live session · 6 no live session to target (kill-and-resume fallback printed) |
 | `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red, over-bound child, or wake-inbox intent past grace · 4 bad usage / unreadable state |
-| `scripts/policy-shims/{git,gh}` | 126 denied, asked or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable) · anything else the real binary's own exit |
+| `scripts/policy-shims/{git,gh}` | 126 denied, asked without a live approval token, or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable). Anything else is the real binary's own exit — an ask WITH a live token execs it (ticket #225) |
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or `prose: false` — the off-switch checks nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |

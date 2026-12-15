@@ -9,7 +9,8 @@
 # string pattern, while the shim sees the unwrapped argv (spec §9).
 #
 # Every exec of the real binary goes through the `_shim_exec_real` recursion guard
-# (ticket #68). Exit: 126 deny or ask (nothing executed), 127 real gh unlocatable, else
+# (ticket #68). Exit: 126 deny, or ask WITHOUT a live approval token (an ask WITH one
+# execs the real gh — ticket #225, the driver consumes), 127 real gh unlocatable, else
 # the real gh's own code.
 #
 # The SIM_* facts set below are read by shim_decide (policyshim.sh) — the consumer crosses
