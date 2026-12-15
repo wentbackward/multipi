@@ -1092,6 +1092,12 @@ dependency makes a ticket neither dispatchable nor gate-chain-ready. `devloop_me
 the merged fact itself (label + close); `devloop_status` retries the pending bookkeeping and
 marks a merged dependency with `✓` in the open-tickets table.
 
+**Truthful nudge wording** (ticket #238). The startable nudge states the actual satisfaction
+basis. When a named ticket's dependency is satisfied only by the stacking allowance, the line
+discloses it: `deps merged or in flight: #<n> running`. Such a line never claims
+`dependencies merged` for an unmerged dependency. When every dependency is merged, the plain
+parenthetical stands.
+
 **Path helper.** `scripts/paths.sh notes <branch> | notes-dir | reports-dir | logs | gate |
 state | config | root` prints the absolute paths of the repository, so prompts and notes use
 them. `notes-dir` and `reports-dir` print the SESSION's folders (§6 "Session folders"); rc 2

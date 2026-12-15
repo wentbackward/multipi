@@ -455,10 +455,24 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 		});
 	}
 	if (clsEff.dispatchable.length > 0) {
+		// The satisfaction basis must be truthful (ticket #238): a dependency satisfied only
+		// by the stacking allowance (in flight, not merged) is disclosed by number — the line
+		// never claims "dependencies merged" while an unmerged dependency still flies.
+		const inFlightSet = new Set(i.inFlight);
+		const mergedSet = new Set(i.merged);
+		const flying = [
+			...new Set(clsEff.dispatchable.flatMap((n) => i.issues.find((x) => x.number === n)?.deps ?? [])),
+		]
+			.filter((d) => inFlightSet.has(d) && !mergedSet.has(d))
+			.sort((a, b) => a - b);
+		const basis =
+			flying.length > 0
+				? `(unblocked; deps merged or in flight: ${name(flying)} running)`
+				: "(unblocked, dependencies merged)";
 		clauses.push({
 			key: clauseKey("dispatch", clsEff.dispatchable),
 			emit: i.running < i.cap,
-			text: `${clsEff.dispatchable.length} ticket(s) are startable (unblocked, dependencies merged) and a dispatch slot is free (running ${i.running}/${i.cap}): ${name(clsEff.dispatchable)}. Keep going: dispatch them with devloop_dispatch, gate and merge what is dl/gated.`,
+			text: `${clsEff.dispatchable.length} ticket(s) are startable ${basis} and a dispatch slot is free (running ${i.running}/${i.cap}): ${name(clsEff.dispatchable)}. Keep going: dispatch them with devloop_dispatch, gate and merge what is dl/gated.`,
 		});
 	}
 	if (clsEff.pending.length > 0) {
