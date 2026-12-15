@@ -144,3 +144,42 @@ test("an unreadable config is a usage error (rc 2)", () => {
 		assert.equal(r.status, 2, `rc 2 without a config: ${r.stdout}${r.stderr}`);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("prose: false skips the content checks and still appends (the off-switch promise)", () => {
+	// The off-switch covers every part of the spec — including THIS writer: an entry the
+	// linter would refuse still lands in the journal when prose is false.
+	const dir = makeRepo(JSON.stringify({ prose: false }));
+	try {
+		const r = run(dir, ["add", "--ticket", "99", "We utilize the simple option here."], { MULTIPI_DECISION_NOW: "2030-01-01" });
+		assert.equal(r.status, 0, `the off-switch never refuses a content finding: ${r.stdout}${r.stderr}`);
+		assert.equal(journal(dir), BASE_JOURNAL + "- 2030-01-01 — #99 We utilize the simple option here.\n",
+			"the old bytes stay a prefix and the entry appends");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a journal without a trailing newline gains the separator — two clean lines, never a glued pair", () => {
+	const dir = makeRepo();
+	try {
+		writeFileSync(path.join(dir, "docs", "DECISIONS.md"), "# Decisions\n- 2026-01-01 — base entry"); // no trailing \n
+		const r = run(dir, ["add", "--ticket", "99", "Pick the simplest option."], { MULTIPI_DECISION_NOW: "2030-01-01" });
+		assert.equal(r.status, 0, `rc 0 on append: ${r.stderr}`);
+		assert.equal(journal(dir), "# Decisions\n- 2026-01-01 — base entry\n- 2030-01-01 — #99 Pick the simplest option.\n",
+			"the separator rides between the old content and the entry");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an unwritable journal path is an IO failure (rc 2), never a content refusal (rc 1)", () => {
+	// rc 1 is contractually reserved for a CONTENT refusal. A write failure (read-only
+	// fs, bad permissions, the path is not a file) must not impersonate one, and must
+	// not dump a stack trace either. A directory at the journal path fails every write
+	// regardless of uid (a chmod-only fixture would pass under root).
+	const dir = makeRepo();
+	try {
+		rmSync(path.join(dir, "docs", "DECISIONS.md"));
+		mkdirSync(path.join(dir, "docs", "DECISIONS.md"));
+		const r = run(dir, ["add", "--ticket", "99", "Pick the simplest option."]);
+		assert.equal(r.status, 2, `rc 2 on a write failure, not rc 1: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /could not read or write/, "the failure names the cause");
+		assert.doesNotMatch(r.stderr, /\n\s+at /, `no stack trace: ${r.stderr}`);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
