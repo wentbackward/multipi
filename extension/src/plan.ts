@@ -349,7 +349,8 @@ function ledgerModeErrors(plan: Plan, led: NonNullable<LintOptions["ledger"]>, h
 	}
 	if (plan.ledger && heads) {
 		const covered = new Set(plan.ledger.entries.map((e) => norm(e.heading)));
-		const unmatched = plan.ledger.entries.map((e) => e.heading).filter((c) => !new Set(heads.map(norm)).has(norm(c)));
+		const wanted = new Set(heads.map(norm));
+		const unmatched = plan.ledger.entries.map((e) => e.heading).filter((c) => !wanted.has(norm(c)));
 		for (const h of heads) {
 			if (covered.has(norm(h))) continue;
 			const near = nearCoverage(h, unmatched);
