@@ -1013,6 +1013,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or `prose: false` — the off-switch checks nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
 | `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure. rc 1 is exclusively a content refusal; an IO error never impersonates it. |
+| `scripts/docs-archive.sh` | 0 done (dry run or `--apply`; idempotent — a within-budget journal moves nothing). 2 usage or config (bad arguments; not inside a repository; no .devloop.json; `prose: false`; a missing journal; a malformed `prose.decision_entries`; a newest-first journal). 3 verification failed (the byte-identity check reddened; nothing written) |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
 
 ## 13. Environment seams
@@ -1041,6 +1042,7 @@ operator = set for the operator's own sessions/checks):
 | `MULTIPI_TOOL_TIMEOUT_MS` | all | devloop_* tool-call bound override (0 disables) |
 | `MULTIPI_APPROVE_NOW_MS` | operator | ask-machinery issuing-clock override (tests drive TTL without sleeping) |
 | `MULTIPI_DECISION_NOW` | operator | the entry date of `scripts/decision.sh add` (a real `YYYY-MM-DD` calendar date; tests pin the date without a day wait — malformed ⇒ rc 2, empty = unset) |
+| `MULTIPI_DOCS_ARCHIVE_TEST_CORRUPT` | tests | set, `scripts/docs-archive.sh journal --apply` corrupts its temporary archive copy, so the byte-identity verification must fail (rc 3, nothing written — fail-safe: a mistaken set only refuses) |
 | `MULTIPI_GATE_SCRUB_POLICY_SHIMS` | gate | `1` (default) scrubs policy shims from the gate's PATH; `0` restores the armed PATH for tests |
 | `MULTIPI_SHIM_REAL_GH` / `MULTIPI_SHIM_REAL_GIT` | loop-spawned processes | shim real-binary resolution override (fail closed, never a PATH fallback) |
 | `MULTIPI_STATUS_STALE_MS` / `MULTIPI_STATUS_MEMINFO` / `MULTIPI_STATUS_PI_PAT` | operator | status-script test seams |
