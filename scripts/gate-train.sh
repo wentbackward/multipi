@@ -899,8 +899,9 @@ fi
 # check is green exactly when the train's change to it only adds lines at the end.
 # A mid-file edit, a deletion or a reorder reddens it, naming the first changed old
 # line. The base blob comes from the gate's own base ref; the train side is the
-# working-tree file (the train top, checked out here). `docs/DECISIONS.md` absent on
-# the base passes — every line of a new journal is an append. `prose: false` removes
+# working-tree file (the train top, checked out here). `docs/DECISIONS.md` absent OR
+# EMPTY on the base passes — there is no old line to preserve, so every line of the
+# train is an append. `prose: false` removes
 # the check entirely (no line, no log file), exactly like the prose step; the
 # undeterminable case (the selector errored) reddens naming the same cause.
 run_decisions_step() {
@@ -910,10 +911,14 @@ run_decisions_step() {
   fi
   local base_file head_file=docs/DECISIONS.md out
   base_file=$(mktemp) || { echo "decisions: the check could not build its temp file"; return 1; }
-  if ! git show "$DL_REMOTE/$DL_BASE:docs/DECISIONS.md" >"$base_file" 2>/dev/null; then
+  if ! git show "$DL_REMOTE/$DL_BASE:docs/DECISIONS.md" >"$base_file" 2>/dev/null || [ ! -s "$base_file" ]; then
+    # Absent OR EMPTY on the base. An empty base must join the absent case: the awk
+    # FNR==NR idiom below misroutes every head line into b[] when the first file
+    # contributes no record, reddening an append-only train with "1 r" (review-211
+    # finding 1). The guard keeps "green exactly when only appends" true in that state.
     rm -f "$base_file"
     if [ -e "$head_file" ]; then
-      echo "decisions ok (docs/DECISIONS.md is new in the train — every line is an append)"
+      echo "decisions ok (docs/DECISIONS.md is new or empty on the base — every line is an append)"
     else
       echo "decisions ok (no docs/DECISIONS.md in the train)"
     fi

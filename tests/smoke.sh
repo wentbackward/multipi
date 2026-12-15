@@ -1318,9 +1318,10 @@ fi
 # --- gate-train.sh x the built-in decisions check (ticket #211) -----------------
 # The journal is append-only: the built-in `decisions` check rides the prose selector's
 # on/off and is green exactly when the train's change to docs/DECISIONS.md only adds
-# lines at the end. Three legs on the #134 fixture (main carries the one-entry journal):
+# lines at the end. Four legs on the #134 fixture (main carries the one-entry journal):
 # green on an appended entry, red naming the first changed old line on a mid-file
-# reword, absent when the config sets `prose: false`. The appended and reworked lines
+# reword, absent when the config sets `prose: false`, and green on an EMPTY base
+# journal (review-211 finding 1). The appended and reworked lines
 # are lint-clean, so the prose check stays green and the legs isolate the decisions
 # verdict.
 if ! command -v node >/dev/null 2>&1; then
@@ -1391,6 +1392,38 @@ EOF
     pass "prose: false carries no decisions check at all"
   [ ! -f "$dec_log" ] && pass "the off-switch config leaves no decisions log" ||
     fail "the off-switch config wrote a decisions log"
+
+  # Leg 4 — GREEN on an EMPTY base journal (review-211 finding 1, the reviewer's exact
+  # repro): a hand-made empty docs/DECISIONS.md on the base once reddened an
+  # append-only train — the awk FNR==NR idiom misroutes every head line when the base
+  # contributes no record ("1 r" = "removed old line 1"). The check treats an empty
+  # base like the absent case; this leg pins the repro green and never "removed".
+  git checkout -q main
+  : >docs/DECISIONS.md
+  git commit -q -am "chore: empty the decisions fixture for the empty-base pin (Refs #211)" &&
+    git push -q origin main
+  git checkout -q -B feat/211-emptybase origin/main
+  printf -- '- 2026-01-02 — first appended entry.\n- 2026-01-03 — second appended entry.\n- 2026-01-04 — third appended entry.\n' >>docs/DECISIONS.md
+  git commit -q -am "docs: appends onto an empty base journal (Refs #211)" &&
+    git push -q -u origin feat/211-emptybase
+  rm -f "$dec_log" "$work/home/project/gate-last.txt"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/211-emptybase 2>&1)
+  rc=$?
+  echo "$out"
+  expect "an append-only train on an empty base journal is green" "0" "$rc"
+  echo "$out" | grep -q "decisions rc=0" &&
+    pass "the decisions check is green on the empty-base repro" ||
+    fail "no decisions rc=0 line on the empty-base run: $out"
+  echo "$out" | grep -qF "decisions: the train removed" &&
+    fail "the empty-base repro reddens with a removal claim" ||
+    pass "the empty-base repro never claims a removed line"
+  [ -f "$dec_log" ] && grep -q "every line is an append" "$dec_log" &&
+    pass "the green log names the every-line-is-an-append path" ||
+    fail "the green log lacks the append-path wording: $(cat "$dec_log" 2>/dev/null)"
+  # Restore the fixture journal for the sections below.
+  git checkout -q main
+  printf '# Decisions\n- 2026-01-01 — base entry\n' >docs/DECISIONS.md
+  git commit -q -am "chore: restore the decisions fixture (Refs #211)" && git push -q origin main
 
   # Leave the fixture as the sections below expect it (the same cleanup the prose
   # section performs: main checked out, no gated train record).
