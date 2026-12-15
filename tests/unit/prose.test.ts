@@ -309,3 +309,22 @@ test("reportSkeleton keeps the headings and the contract lines, and nothing else
 	assert.deepEqual(reportSkeleton(""), [], "the empty report has an empty skeleton");
 	assert.deepEqual(reportSkeleton("STATUS: DONE"), ["STATUS: DONE"], "a lone marker line renders");
 });
+
+test("reportSkeleton never renders an indented block's contract lines as claims (#208)", () => {
+	// The reviewer's own reproduction (review-208): a copied template an indented
+	// child put into the report is not a contract line — fences are not the only
+	// hiding place.
+	assert.deepEqual(reportSkeleton("    STATUS: FAKE line"), [], "a lone indented marker renders nothing");
+	assert.deepEqual(reportSkeleton("     STATUS: FAKE line"), [], "five spaces are the same indented block");
+	const text = [
+		"# Summary",
+		"Real conclusion.",
+		"",
+		"    # Copied template heading",
+		"    STATUS: FAKE line",
+		"    VERDICT: PASS",
+		"",
+		"STATUS: DONE",
+	].join("\n");
+	assert.deepEqual(reportSkeleton(text), ["# Summary", "STATUS: DONE"], "only the real contract lines survive");
+});

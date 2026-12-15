@@ -350,7 +350,10 @@ function fenceToggle(line: string, fenceChar: string): string {
  * Only the fences are excluded — headings, list items, table rows and prose all
  * count (the budget measures what the orchestrator reads, not the lint's prose
  * window). The word convention is the engine's: an inline-code span counts as ONE
- * word, URLs are removed, punctuation-only tokens count as none.
+ * word, URLs are removed, punctuation-only tokens count as none. Indented lines
+ * count too: excluding them would let a child dodge the budget by indenting its
+ * text. The skeleton (below) is the surface that treats an indented block as
+ * not-a-claim.
  */
 export function countReportWords(text: string): number {
 	let words = 0;
@@ -374,9 +377,9 @@ const MARK_WRAP = /^(?:\*\*|__|\*|_)(.*?)(?:\*\*|__|\*|_)$/;
  * The skeleton of an over-budget report (spec 2026-12-13 §5, ticket #208): its ATX
  * section headings and its contract lines (STATUS:, VERDICT:, VERIFICATION:), in
  * document order — the render the late-report surface swaps the body for. Fenced
- * lines are never headings or contract lines (a copied template in a fence is not
- * a claim); surrounding bold/italic marks are stripped from a contract line and
- * the stripped line renders.
+ * lines and 4-space-indented blocks are never headings or contract lines (a
+ * copied template in either is not a claim); surrounding bold/italic marks are
+ * stripped from a contract line and the stripped line renders.
  */
 export function reportSkeleton(text: string): string[] {
 	const out: string[] = [];
@@ -384,6 +387,7 @@ export function reportSkeleton(text: string): string[] {
 	for (const raw of text.replace(/\r\n/g, "\n").split("\n")) {
 		if (FENCE_LINE.test(raw)) { fenceChar = fenceToggle(raw, fenceChar); continue; }
 		if (fenceChar !== "") continue;
+		if (/^\s{4}/.test(raw)) continue; // 4+ whitespace: an indented block, not a claim (review-208)
 		if (/^\s{0,3}#{1,6}(\s|$)/.test(raw)) { out.push(raw.trim()); continue; }
 		const line = raw.trim();
 		const bare = (MARK_WRAP.exec(line)?.[1] ?? line).trim();
