@@ -1151,9 +1151,18 @@ goes red naming the cause — the ledger's fail-closed posture.
 Whenever the `prose` block is not `false`, a built-in `decisions` check runs on the train top too
 (ticket #211, plain-language spec §7.1). The journal `docs/DECISIONS.md` is append-only: the check
 is green exactly when the train's change to it only adds lines at the end. A mid-file edit, a
-deletion or a reorder reddens the check, naming the first changed old line. A journal absent or
-empty on the base passes — every line is an append; an unreadable base reddens the check,
-fail-closed. The check shares the `prose`
+deletion or a reorder reddens the check, naming the first changed old line.
+
+Exception —
+verified compaction (ticket #212). A red append verdict turns green only when the train
+adds `docs/archive/DECISIONS-*.md` files. Their entries, put back in filename-date order
+with the surviving entries of the train-top journal, must carry every base journal entry
+in order. Tail appends ride along as extras. Inserting the `## Standing decisions`
+section is tolerated — the entry grammar never counts its lines. A dropped or altered
+old entry stays red.
+
+A journal absent or empty on the base passes — every line is an append; an unreadable base
+reddens the check, fail-closed. The check shares the `prose`
 selector's on/off: `prose: false` removes it entirely — no line, no log file. Writers append
 through `scripts/decision.sh add` (§12); the old entries stay frozen.
 

@@ -898,7 +898,11 @@ fi
 # (plain-language spec §7.1): the journal docs/DECISIONS.md is append-only, and the
 # check is green exactly when the train's change to it only adds lines at the end.
 # A mid-file edit, a deletion or a reorder reddens it, naming the first changed old
-# line. The base blob comes from the gate's own base ref; the train side is the
+# line — UNLESS the train carries a verified compaction (ticket #212): a red append
+# verdict accepts when the train ADDS docs/archive/DECISIONS-*.md files whose entries,
+# put back in date order, plus the surviving live entries, carry every base entry in
+# order (decisions_compact_ok below; SPEC §14). The base blob comes from the gate's own base
+# ref; the train side is the
 # working-tree file (the train top, checked out here). `docs/DECISIONS.md` absent OR
 # EMPTY on the base passes — there is no old line to preserve, so every line of the
 # train is an append. `prose: false` removes
@@ -960,24 +964,86 @@ run_decisions_step() {
       for (i = 1; i <= n; i++) if (b[i] != h[i]) { print i " c"; exit }
       if (nb > nh) print (nh + 1) " r" }' "$base_file" "$head_file")
   awk_rc=$?
-  rm -f "$base_file"
   if [ "$awk_rc" -ne 0 ]; then
     # The comparison itself failed (review-211 round 2 nit, the same fail-open
     # class): an empty `out` from a crashed awk must never read as "appends only".
     echo "decisions: the base/train comparison failed (awk rc $awk_rc) — undeterminable (fail-closed)"
+    rm -f "$base_file"
     return 1
+  fi
+  # The compaction leg (ticket #212): a red append verdict can still be a TRUE
+  # compaction — the removed old lines live on in the archive files the train adds.
+  # Only a red verdict consults it; a green append-only train never does.
+  compact_ok=""
+  case "$out" in
+    *" c" | *" r") decisions_compact_ok "$base_file" && compact_ok=yes ;;
+  esac
+  if [ -n "$compact_ok" ]; then
+    rm -f "$base_file"
+    echo "decisions ok (the train compacted docs/DECISIONS.md — every base entry survives in the archive files the train adds, in order)"
+    return 0
   fi
   case "$out" in
     *" c")
+      rm -f "$base_file"
       echo "decisions: the train changed docs/DECISIONS.md at old line ${out%% *} — the journal is append-only (scripts/decision.sh)"
       return 1 ;;
     *" r")
+      rm -f "$base_file"
       echo "decisions: the train removed docs/DECISIONS.md old line ${out%% *} — the journal is append-only (scripts/decision.sh)"
       return 1 ;;
   esac
+  rm -f "$base_file"
   echo "decisions ok (the train only appends to docs/DECISIONS.md)"
   return 0
 }
+# decisions_compact_ok BASE_FILE — the compaction leg of the decisions check (ticket
+# #212). Green exactly when the train ADDS at least one docs/archive/DECISIONS-*.md
+# file AND the entries of those archives — put back in filename-date order, the name
+# breaking ties, a name the script did not mint sorting first — followed by the
+# surviving entries of the train-top journal, carry every entry of the base journal IN
+# ORDER (a prefix of the reconstruction). Entries appended at the tail of the same
+# train ride along as extras: the append-only rule is their judge, not this
+# reconstruction. A dropped or altered old entry breaks the prefix and stays red. No
+# added archive is no compaction: the caller keeps leg one's verdict.
+decisions_compact_ok() {
+  local base_file=$1 head_file=docs/DECISIONS.md f date comb bfile rc
+  local -a archives=()
+  # The archive files the train ADDS: present on the train top, absent on the base.
+  for f in docs/archive/DECISIONS-*.md; do
+    [ -e "$f" ] || continue
+    git cat-file -e "$DL_REMOTE/$DL_BASE:$f" 2>/dev/null && continue
+    archives+=("$f")
+  done
+  [ "${#archives[@]}" -gt 0 ] || return 1
+  # Date order: the first date in the archive name is the sort key (undated or
+  # hand-minted names read 0000-00-00 and sort first, deterministically).
+  local sorted
+  sorted=$(for f in "${archives[@]}"; do
+    date=$(printf '%s\n' "$f" | sed -E 's#^docs/archive/DECISIONS-([0-9]{4}-[0-9]{2}-[0-9]{2})--.*#\1#')
+    case $date in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) date=0000-00-00 ;; esac
+    printf '%s\t%s\n' "$date" "$f"
+  done | LC_ALL=C sort -t$'\t' -k1,1 -k2,2 | cut -f2-)
+  comb=$(mktemp) || return 1
+  bfile=$(mktemp) || { rm -f "$comb"; return 1; }
+  dl_journal_index "$base_file" | cut -f3- >"$bfile"
+  {
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      dl_journal_index "$f" | cut -f3-
+    done <<<"$sorted"
+    if [ -e "$head_file" ]; then dl_journal_index "$head_file" | cut -f3-; fi
+  } >"$comb"
+  # The base entries are the reconstruction's prefix: every one of them, in order,
+  # before anything the train appended. A base journal with no entry lines is no
+  # compaction to verify (leg one already told the story) — red.
+  awk 'FNR == NR { b[++na] = $0; next } { c[++nc] = $0 }
+    END { if (na == 0) exit 1; for (i = 1; i <= na; i++) if (c[i] != b[i]) exit 1 }' "$bfile" "$comb"
+  rc=$?
+  rm -f "$comb" "$bfile"
+  return "$rc"
+}
+
 
 if [ "$prose_mode" != off ]; then
   dec_out=$(run_decisions_step 2>&1)
