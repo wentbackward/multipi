@@ -1194,6 +1194,16 @@ function openIssueNumbers(repoSlug: string): Set<number> | null {
 }
 
 /**
+ * The docsError-class message for docs.prd entries that RESOLVE but cannot be read
+ * (review-191 round 2): one named error replaces the mode checks — a hollowed heading
+ * list never lints green silently, the posture the unparseable base ledger takes.
+ */
+function unreadablePrdError(entries: readonly string[]): string | null {
+	if (entries.length === 0) return null;
+	return `docs.prd ${entries.length === 1 ? "entry" : "entries"} ${entries.map((p) => `\`${p}\``).join(", ")} cannot be read — the lint suspends the ledger checks rather than guess the heading coverage (fix the path or the permissions)`;
+}
+
+/**
  * The analyst finished (spec §4.2): lint the plan — the machine, no model time — and store
  * the plan record. A red lint is the result `plan-invalid`; the next step rides the report.
  * A BLOCKED, interrupted or crashed analyst changes no record. An analyst that ended normally
@@ -1215,20 +1225,23 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 		// without docs.prd, the dispatched spec's headings, as today. A resolver error
 		// replaces the checks: it rides as the lint error, and no mode check coexists.
 		const docs = docsLedger(ctx, values, focus);
-		const headings = docs.surface
-			? docs.surface.prd.flatMap((p) => {
-				const t = readText(p);
-				return t === null ? [] : specHeadings(t);
-			})
-			: specText !== null
-				? specHeadings(specText)
-				: undefined;
+		// An entry that RESOLVES but cannot be read must not hollow out the heading list
+		// silently: an empty list would pass ANY ledger section in mode 1 (review-191
+		// round 2). One named docsError-class error replaces the mode checks instead —
+		// the posture the unparseable base ledger takes.
+		const unreadablePrd: string[] = [];
+		const prdHeadings = docs.surface ? docs.surface.prd.flatMap((p) => {
+			const t = readText(p);
+			if (t === null) unreadablePrd.push(p);
+			return t === null ? [] : specHeadings(t);
+		}) : null;
+		const headings = prdHeadings ?? (specText !== null ? specHeadings(specText) : undefined);
 		const lint = text === null
 			? [`the analyst left no plan file at ${planPath}`]
 			: lintPlan(plan, {
 				specHeadings: docs.error ? undefined : headings,
 				ledger: docs.error || !docs.surface ? undefined : docs.surface.base ? { mode: "later", base: docs.surface.base } : { mode: "first" },
-				docsError: docs.error ?? undefined,
+				docsError: (docs.error ?? unreadablePrdError(unreadablePrd)) ?? undefined,
 				design: !!ctx.cfg.plan.designDirection,
 				stamp: formatStamp(values) ?? undefined,
 				unresolved: ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values).missing : [],
