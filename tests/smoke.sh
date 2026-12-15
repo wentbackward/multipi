@@ -3623,7 +3623,11 @@ cat >permissions.json <<'EOF'
 EOF
 export AUDIT_LOG="$work/home/project/logs/policy-audit.jsonl"
 multipi_policy_probe() { # args: none; prints key=value lines (the asserts below pin them)
-  MULTIPI_PLUGIN_DIR="$plugin" env -u MULTIPI_CHILD node --input-type=module -e '
+  # -u POLICY_SIGNING_SECRET: the tripwire pins are HERMETIC against the approval machinery
+  # (ticket #225) — an ambient dev-machine secret would make the ask verdict consult the token
+  # store and land approval lines, shifting the auditline/fields pins below. The wired hook
+  # path gets its own legs in the ask-machinery section (with a deliberate secret).
+  MULTIPI_PLUGIN_DIR="$plugin" env -u MULTIPI_CHILD -u POLICY_SIGNING_SECRET node --input-type=module -e '
 const fs = await import("node:fs");
 const pi = { tools: [], handlers: {}, commands: [], registerTool(t) { this.tools.push(t.name); }, registerCommand(n) { this.commands.push(n); }, on(ev, h) { (this.handlers[ev] ??= []).push(h); } };
 const mod = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/index.ts");
@@ -3802,6 +3806,85 @@ mod.appendAudit(process.env.ASK_AUDIT, out.audit);
 console.log(out.verdict + (out.reason ? ":" + out.reason : ""));
 ')
 expect "the keyring secret verifies the minted token (bash mint -> TS consume)" "pass" "$ASK_KEYCONSUME"
+# --- the WIRED hook path (ticket #225): the real P2 enforcer consumes what the real CLI minted.
+# createPolicyEnforcer is the extension's own seat wiring; the token dir is the fixture state
+# dir the CLI writes to ($MULTIPI_HOME/project/dev-loop-tokens). One leg per deny reason,
+# singleshot end to end, plus the guard: a deny verdict consumes nothing.
+HOOKA_RULE='Bash(*gh pr merge*)'
+HOOKB_RULE='Bash(git tag *)'
+cat >permissions.json <<EOF
+{ "permissions": { "deny": [ "Bash(sudo:*)" ], "ask": [ "$HOOKA_RULE", "$HOOKB_RULE" ], "allow": [] } }
+EOF
+hook_probe() { # hook_probe COMMAND -> "PASSED" | "BLOCKED<TAB>reason" (one enforcer per call)
+  PROJDIR="$work/project" HOOKCMD="$1" MULTIPI_PLUGIN_DIR="$plugin" node --input-type=module -e '
+const mod = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/policyhook.ts");
+const f = mod.createPolicyEnforcer({ root: process.env.PROJDIR, env: process.env, warn: () => {} });
+const r = f.onToolCall({ toolName: "bash", input: { command: process.env.HOOKCMD }, sessionId: "smoke-ask-hook" });
+console.log(r ? "BLOCKED\t" + r.reason : "PASSED");
+' 2>/dev/null
+}
+hook_leg_count() { # hook_leg_count FIXED-SUBSTRING -> how many audit lines carry it (0 when none)
+  local c
+  c=$(grep -Fc "$1" "$AUDIT_LOG" 2>/dev/null) || true
+  [ -n "$c" ] || c=0
+  printf '%s' "$c"
+}
+# a) The live token: the ask call PROCEEDS, one consumed line, the token spent.
+bash "$APPR_CLI" "$HOOKA_RULE" >/dev/null 2>&1; rc=$?
+expect "P2 #225: the wired hook leg mints through the real CLI" "0" "$rc"
+out=$(hook_probe "gh pr merge 12")
+expect "P2 #225: a live token lets the ask call PROCEED" "PASSED" "$out"
+[ ! -f "$TOK_MERGE" ] && pass "P2 #225: the hook spent the token (singleshot)" || fail "P2 #225: the token file survived consumption"
+expect "P2 #225: one kind:consumed line lands (layer hook)" "1" \
+  "$(hook_leg_count "\"kind\":\"consumed\",\"ruleId\":\"$HOOKA_RULE\",\"layer\":\"hook\"")"
+# b) The retry: the spent token blocks with the SAME directive + deny no-token.
+out=$(hook_probe "gh pr merge 12")
+expect "P2 #225: the spent retry BLOCKS" "BLOCKED" "${out%%$'\t'*}"
+echo "$out" | grep -qF "run 'multipi-approve $HOOKA_RULE' in your own shell, then retry." &&
+  pass "P2 #225: the block carries the §6 directive" || fail "P2 #225: the block line is wrong: $out"
+expect "P2 #225: the spent retry audits deny no-token" "1" \
+  "$(hook_leg_count "\"kind\":\"deny\",\"ruleId\":\"$HOOKA_RULE\",\"reason\":\"no-token\",\"layer\":\"hook\"")"
+# c) Expired (issuing-clock seam): blocks + deny expired, the token stays as evidence.
+NB225=$(ask_now_ms)
+MULTIPI_APPROVE_NOW_MS=$((NB225 - 11 * 60 * 1000)) bash "$APPR_CLI" "$HOOKB_RULE" >/dev/null 2>&1
+out=$(hook_probe "git tag v225")
+expect "P2 #225: an expired token still blocks" "BLOCKED" "${out%%$'\t'*}"
+expect "P2 #225: the expired ask audits deny expired" "1" \
+  "$(hook_leg_count "\"kind\":\"deny\",\"ruleId\":\"$HOOKB_RULE\",\"reason\":\"expired\",\"layer\":\"hook\"")"
+[ -f "$TOK_TAG" ] && pass "P2 #225: the expired token stays as evidence" || fail "P2 #225: the expired token vanished"
+# d) Forge: re-sign a live token under a wrong secret — blocks + deny bad-hmac.
+bash "$APPR_CLI" "$HOOKB_RULE" >/dev/null 2>&1 # re-mint: the live forge candidate supersedes the expired evidence
+APPR_MOD="$APPR_MOD" FORGE_FILE="$TOK_TAG" node --input-type=module -e '
+import { readFileSync, writeFileSync } from "node:fs";
+const mod = await import(process.env.APPR_MOD);
+const t = JSON.parse(readFileSync(process.env.FORGE_FILE, "utf8"));
+t.hmac = mod.hmacOf(mod.canonicalPayload(t), "attacker-wrong-secret");
+writeFileSync(process.env.FORGE_FILE, JSON.stringify(t));
+'
+out=$(hook_probe "git tag v225")
+expect "P2 #225: a forged token never passes" "BLOCKED" "${out%%$'\t'*}"
+expect "P2 #225: the forge audits deny bad-hmac" "1" \
+  "$(hook_leg_count "\"kind\":\"deny\",\"ruleId\":\"$HOOKB_RULE\",\"reason\":\"bad-hmac\",\"layer\":\"hook\"")"
+[ -f "$TOK_TAG" ] && pass "P2 #225: the forged token stays auditable evidence" || fail "P2 #225: the forged token vanished"
+# e) Foreign rule: another rule's token under THIS rule's file name — deny foreign-rule.
+APPR_MOD="$APPR_MOD" FORGV="$TOKDIR" ASK_RULE="$HOOKA_RULE" FOREIGN_RULE='Bash(git tag delete *)' \
+  POLICY_SIGNING_SECRET="$ASK_SECRET" node --input-type=module -e '
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+const mod = await import(process.env.APPR_MOD);
+const tok = mod.mintToken({ ruleId: process.env.FOREIGN_RULE, ttlMinutes: 10, secret: process.env.POLICY_SIGNING_SECRET, now: Date.now() });
+writeFileSync(path.join(process.env.FORGV, mod.tokenFileName(process.env.ASK_RULE)), JSON.stringify(tok) + "\n");
+'
+out=$(hook_probe "gh pr merge 12")
+expect "P2 #225: a misdirected token never passes" "BLOCKED" "${out%%$'\t'*}"
+expect "P2 #225: the misdirected token audits deny foreign-rule" "1" \
+  "$(hook_leg_count "\"kind\":\"deny\",\"ruleId\":\"$HOOKA_RULE\",\"reason\":\"foreign-rule\",\"layer\":\"hook\"")"
+# f) Guard: a VALID token for a DENY rule buys nothing — the deny holds, the token lives.
+bash "$APPR_CLI" 'Bash(sudo:*)' >/dev/null 2>&1
+out=$(hook_probe "sudo reboot")
+expect "P2 #225: the deny verdict holds with a live token planted" "BLOCKED" "${out%%$'\t'*}"
+echo "$out" | grep -qF "DENIED Bash(sudo:*)" && pass "P2 #225: the deny leg carries the tripwire text" || fail "P2 #225: the deny leg's line is wrong: $out"
+expect "P2 #225: the deny consumed nothing" "0" "$(hook_leg_count "\"kind\":\"consumed\",\"ruleId\":\"Bash(sudo:*)\"")"
 # Hygiene: the token machinery never lands in the repo, and the audit log carries
 # neither the secret nor any token hmac (log hygiene: forge attempts stay reviewable).
 mkcfg '' # restore the base fixture config
@@ -4639,6 +4722,73 @@ echo "$out" | grep -qF "ASK gh:pr-merge:" && pass "P3 smoke: the value-spelled m
   fail "P3 smoke: a help-spelled merge slipped past the class: $out"
 n1_hv=$(grep -c 'merge 12' "$GH_CALLS" 2>/dev/null); n1_hv=${n1_hv:-0}
 expect "P3 smoke: the real gh never saw the value-spelled merge" "$n0_hv" "$n1_hv"
+
+# 9c. ticket #225: the shim-mediated ask consults the approval machinery (P6 wiring).
+# Operator side: the REAL mint CLI on the KEYRING route (env -u throughout: the fixture
+# proves the keyring fallback end to end — the secret file is the consume side's resolution
+# too). Loop side: the driver inside the shim consumes through the SHIPPED module (never a
+# second implementation). The stand-in real-gh (the MULTIPI_SHIM_REAL_GH seam idiom) proves
+# the real binary is reached ONLY on the consumed leg — its calls.log is the evidence.
+P3_TOKDIR="$work/home/project/dev-loop-tokens"
+P3_KEYRING="$work/home/project/policy-secret"
+P3_MERGETOK="$P3_TOKDIR/gh_pr-merge.tok"
+n0_pm=$(grep -c 'merge 12$' "$GH_CALLS" 2>/dev/null); n0_pm=${n0_pm:-0}
+env -u POLICY_SIGNING_SECRET bash "$APPR_CLI" gh:pr-merge >/dev/null 2>&1; rc=$?
+expect "P3 #225: the CLI mints on the keyring route for the shim leg" "0" "$rc"
+expect "P3 #225: the keyring landed in the fixture state dir (0600)" "600" "$(stat -c %a "$P3_KEYRING" 2>/dev/null)"
+p3gh225() { env -u POLICY_SIGNING_SECRET MULTIPI_SHIM_REAL_GH="$plugin/tests/fake-gh" FAKE_GH_DIR="$work/gh" PATH="$PSH:$PATH" gh "$@"; }
+# a) The live token: the ask call leaves the shim, the stand-in gh sees it ONCE, the token is spent.
+out=$(p3gh225 pr merge 12 2>&1); rc=$?
+[ "$rc" -ne 126 ] && pass "P3 #225: the consumed ask left the shim (rc $rc — not the policy block)" || fail "P3 #225: the consumed ask was still blocked: $out"
+n1_pm=$(grep -c 'merge 12$' "$GH_CALLS" 2>/dev/null); n1_pm=${n1_pm:-0}
+expect "P3 #225: the stand-in gh saw the consumed merge (the real path, once)" "$((n0_pm + 1))" "$n1_pm"
+expect "P3 #225: the driver audited kind:consumed (layer shim)" "1" \
+  "$(p3count '"kind":"consumed","ruleId":"gh:pr-merge","layer":"shim"')"
+[ ! -f "$P3_MERGETOK" ] && pass "P3 #225: the token is spent (singleshot through the shim)" || fail "P3 #225: the token file survived consumption"
+# b) The retry: spent token — 126, the SAME directive, deny no-token, no second merge.
+out=$(p3gh225 pr merge 12 2>&1); rc=$?
+expect "P3 #225: the retry of a spent token blocks with 126" "126" "$rc"
+echo "$out" | grep -qF "ASK gh:pr-merge:" && pass "P3 #225: the spent retry carries the §6 directive" || fail "P3 #225: the retry line is wrong: $out"
+expect "P3 #225: the spent retry audits deny no-token" "1" \
+  "$(p3count '"kind":"deny","ruleId":"gh:pr-merge","reason":"no-token","layer":"shim"')"
+n2_pm=$(grep -c 'merge 12$' "$GH_CALLS" 2>/dev/null); n2_pm=${n2_pm:-0}
+expect "P3 #225: the stand-in gh saw NO second merge" "$n1_pm" "$n2_pm"
+# c) Expired (issuing-clock seam): 126 + deny expired, the token stays as evidence.
+NE225=$(ask_now_ms)
+MULTIPI_APPROVE_NOW_MS=$((NE225 - 11 * 60 * 1000)) env -u POLICY_SIGNING_SECRET bash "$APPR_CLI" gh:pr-merge >/dev/null 2>&1
+out=$(p3gh225 pr merge 12 2>&1); rc=$?
+expect "P3 #225: an expired token still blocks (126)" "126" "$rc"
+expect "P3 #225: the expired ask audits deny expired" "1" \
+  "$(p3count '"kind":"deny","ruleId":"gh:pr-merge","reason":"expired","layer":"shim"')"
+[ -f "$P3_MERGETOK" ] && pass "P3 #225: the expired token stays as evidence" || fail "P3 #225: the expired token vanished"
+# d) Forge: re-mint live, re-sign under a wrong secret — 126 + deny bad-hmac.
+env -u POLICY_SIGNING_SECRET bash "$APPR_CLI" gh:pr-merge >/dev/null 2>&1
+APPR_MOD="$APPR_MOD" FORGE_FILE="$P3_MERGETOK" node --input-type=module -e '
+import { readFileSync, writeFileSync } from "node:fs";
+const mod = await import(process.env.APPR_MOD);
+const t = JSON.parse(readFileSync(process.env.FORGE_FILE, "utf8"));
+t.hmac = mod.hmacOf(mod.canonicalPayload(t), "attacker-wrong-secret");
+writeFileSync(process.env.FORGE_FILE, JSON.stringify(t));
+'
+out=$(p3gh225 pr merge 12 2>&1); rc=$?
+expect "P3 #225: a forged token never passes (126)" "126" "$rc"
+expect "P3 #225: the forge audits deny bad-hmac" "1" \
+  "$(p3count '"kind":"deny","ruleId":"gh:pr-merge","reason":"bad-hmac","layer":"shim"')"
+[ -f "$P3_MERGETOK" ] && pass "P3 #225: the forged token stays auditable evidence" || fail "P3 #225: the forged token vanished"
+# e) Foreign rule: a token minted for gh:repo-delete under pr-merge's file name — deny foreign-rule.
+env -u POLICY_SIGNING_SECRET bash "$APPR_CLI" gh:repo-delete >/dev/null 2>&1
+cp "$P3_TOKDIR/gh_repo-delete.tok" "$P3_MERGETOK"
+out=$(p3gh225 pr merge 12 2>&1); rc=$?
+expect "P3 #225: a misdirected token never passes (126)" "126" "$rc"
+expect "P3 #225: the misdirected token audits deny foreign-rule" "1" \
+  "$(p3count '"kind":"deny","ruleId":"gh:pr-merge","reason":"foreign-rule","layer":"shim"')"
+# f) Guard: a VALID token for gh:repo-delete buys nothing — the flat deny holds, the token lives.
+out=$(p3gh225 repo delete o/r 2>&1); rc=$?
+expect "P3 #225: gh repo delete stays flat-denied with a live token planted" "126" "$rc"
+echo "$out" | grep -qF "DENIED gh:repo-delete:" && pass "P3 #225: the delete deny carries the rule id" || fail "P3 #225: the delete deny line is wrong: $out"
+[ -f "$P3_TOKDIR/gh_repo-delete.tok" ] && pass "P3 #225: the delete token is untouched (denies consume nothing)" || fail "P3 #225: the delete token vanished"
+expect "P3 #225: no consumed line for the delete rule" "0" \
+  "$(p3count '"kind":"consumed","ruleId":"gh:repo-delete"')"
 # Control: the token immediately after the verb IS still the doc form — the shim is
 # TRANSPARENT (fake-gh does not implement repo delete, so pin the FORWARDING, not its rc).
 # #68 re-pin: forwarding is observed at the SHIM BOUNDARY, not in the fake tracker's log —
@@ -4764,19 +4914,29 @@ expect "P3 smoke: an unlocatable real git refuses with 127" "127" "$rc"
 echo "$out" | grep -q "cannot locate the real git" && pass "P3 smoke: the 127 refusal is named" ||
   fail "P3 smoke: the 127 refusal line is wrong: $out"
 
-# 15. audit hygiene: every shim verdict line carries the hook's seven fields.
+# 15. audit hygiene: every shim verdict line carries the hook's seven fields; every approval
+#     line (ticket #225) carries the module's shape (numeric ts, kind, reason iff deny).
 if python3 - "$P3_AUDIT" <<'PYEOF'
 import json, sys
 bad = 0
 for line in open(sys.argv[1]):
     l = json.loads(line)
-    if not ({"ts","event","session","actor","ruleId","verdict","actionSummary","layer"} <= set(l)
-            and l["layer"] == "shim" and l["actor"] == "shim" and l["session"] == "-" and l["event"] == "verdict"):
+    if l.get("event") == "verdict":
+        if not ({"ts","event","session","actor","ruleId","verdict","actionSummary","layer"} <= set(l)
+                and l["layer"] == "shim" and l["actor"] == "shim" and l["session"] == "-"):
+            bad += 1
+    elif l.get("kind") in ("consumed", "deny"):
+        if not (isinstance(l.get("ts"), int) and isinstance(l.get("ruleId"), str)
+                and l.get("layer") == "shim" and l.get("session") == "-"
+                and isinstance(l.get("actionSummary"), str)
+                and (("reason" in l) == (l["kind"] == "deny"))):
+            bad += 1
+    else:
         bad += 1
 sys.exit(1 if bad else 0)
 PYEOF
 then
-  pass "P3 smoke: every shim audit line carries the hook's seven fields (layer=shim, session=-)"
+  pass "P3 smoke: every shim audit line carries its layer's shape (verdict seven fields / approval kind line)"
 else
   fail "P3 smoke: a shim audit line is malformed"
 fi
