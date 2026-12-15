@@ -745,6 +745,39 @@ test("plan work: a drafted plan drives its next step and withholds the startable
 	assert.notDeepEqual(k("1:a"), k("2:b"));
 });
 
+// ---- ticket #191: the next-slice drive (spec 2026-12-12 §4) ---------------------------
+//
+// With docs.prd set and the base ledger holding gap rows, a queue running low drives the
+// ANALYST (the next slice), not an implementer. The regressions these tests guard: a slice
+// nudge with nothing to slice (no gap rows), with no slot to fill (slots full), on top of a
+// queue that already fills the slots, or over a plan loop that already owes work.
+
+test("next slice (#191): gap rows + a low queue + a free slot -> the analyst is instructed", () => {
+	const d = mustBlock(evaluateStopGate({ ...base, cap: 3, running: 0, nextSlice: { spec: "docs/PRD.md", gapRows: 5 } }));
+	assert.equal(d.bumpCounter, false, "a drive clause never bumps the bounded counter");
+	assert.match(d.message, /devloop_dispatch \{role: "analyst", spec: "docs\/PRD\.md"\}/);
+	assert.match(d.message, /5 un-ticketed gap row/, "the clause names its fuel");
+	assert.deepEqual(d.keys, ["slice:5"], "the clause key carries the gap count: a new count re-arms the breaker");
+});
+
+test("next slice (#191): no gap rows, full slots, a full queue or an owed plan loop each suppress the instruction", () => {
+	const slice = { spec: "docs/PRD.md", gapRows: 5 };
+	const noSlice = (d: ReturnType<typeof evaluateStopGate>): boolean => d.action !== "block" || !/role: "analyst"/.test(d.message);
+	// No gap rows: the ledger holds nothing to slice.
+	assert.equal(evaluateStopGate({ ...base, nextSlice: { spec: "docs/PRD.md", gapRows: 0 } }).action, "pass");
+	// Slots full: two implementers running in a cap of two — no slot is free for a slice.
+	assert.ok(noSlice(evaluateStopGate({ ...base, cap: 2, running: 2, issues: [{ number: 7, blocked: false, deps: [] }], nextSlice: slice })), "full slots: no slice nudge");
+	// The startable set fills the queue: two startable, cap two, none running — not fewer.
+	const queued = evaluateStopGate({ ...base, cap: 2, running: 0, issues: [{ number: 7, blocked: false, deps: [] }, { number: 8, blocked: false, deps: [] }], nextSlice: slice });
+	assert.ok(noSlice(queued), "a full queue: no slice nudge");
+	// The plan loop owes work: a drafted plan drives its own step instead.
+	const owed = mustBlock(evaluateStopGate({ ...base, nextSlice: slice, planWork: { next: 'devloop_dispatch {stage: "ticket-review"}', fp: "1:a" } }));
+	assert.match(owed.message, /A ticket plan is drafted and not approved/);
+	assert.ok(!/role: "analyst"/.test(owed.message), "an owed plan loop suppresses the slice nudge");
+	// A plan child running or a spent budget (planWork without `next`) also owes the loop.
+	assert.ok(noSlice(evaluateStopGate({ ...base, nextSlice: slice, planWork: { fp: "1:a" } })), "a busy plan loop suppresses the slice nudge");
+});
+
 test("stage work: absent or empty, the gate passes; a state change is a new clause key", () => {
 	assert.equal(evaluateStopGate({ ...base, stageWork: [] }).action, "pass");
 	const p = mustBlock(evaluateStopGate({ ...base, stageWork: [{ ticket: 7, stage: "design", state: "pending" }] }));
