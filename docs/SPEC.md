@@ -1012,6 +1012,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/policy-shims/{git,gh}` | 126 denied, asked without a live approval token, or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable). Anything else is the real binary's own exit — an ask WITH a live token execs it (ticket #225) |
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or `prose: false` — the off-switch checks nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
+| `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure. rc 1 is exclusively a content refusal; an IO error never impersonates it. |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
 
 ## 13. Environment seams
@@ -1039,6 +1040,7 @@ operator = set for the operator's own sessions/checks):
 | `MULTIPI_LIST_LAG_RETRY_MS` | all | the one open-ticket list-lag retry delay (default 1500 ms) |
 | `MULTIPI_TOOL_TIMEOUT_MS` | all | devloop_* tool-call bound override (0 disables) |
 | `MULTIPI_APPROVE_NOW_MS` | operator | ask-machinery issuing-clock override (tests drive TTL without sleeping) |
+| `MULTIPI_DECISION_NOW` | operator | the entry date of `scripts/decision.sh add` (a real `YYYY-MM-DD` calendar date; tests pin the date without a day wait — malformed ⇒ rc 2, empty = unset) |
 | `MULTIPI_GATE_SCRUB_POLICY_SHIMS` | gate | `1` (default) scrubs policy shims from the gate's PATH; `0` restores the armed PATH for tests |
 | `MULTIPI_SHIM_REAL_GH` / `MULTIPI_SHIM_REAL_GIT` | loop-spawned processes | shim real-binary resolution override (fail closed, never a PATH fallback) |
 | `MULTIPI_STATUS_STALE_MS` / `MULTIPI_STATUS_MEMINFO` / `MULTIPI_STATUS_PI_PAT` | operator | status-script test seams |
@@ -1137,6 +1139,15 @@ finding reddens the train like any other check: `prose` joins the failing list a
 lines land in `$logs/train-prose.log`. The check is not heavy and runs directly, never through
 `heavy.sh`; `prose: false` removes it entirely — no line, no log file. An undeterminable check
 goes red naming the cause — the ledger's fail-closed posture.
+
+Whenever the `prose` block is not `false`, a built-in `decisions` check runs on the train top too
+(ticket #211, plain-language spec §7.1). The journal `docs/DECISIONS.md` is append-only: the check
+is green exactly when the train's change to it only adds lines at the end. A mid-file edit, a
+deletion or a reorder reddens the check, naming the first changed old line. A journal absent or
+empty on the base passes — every line is an append; an unreadable base reddens the check,
+fail-closed. The check shares the `prose`
+selector's on/off: `prose: false` removes it entirely — no line, no log file. Writers append
+through `scripts/decision.sh add` (§12); the old entries stay frozen.
 
 Green writes the train record the merge-train verifies against. A branch that ADDs a check gets
 it at the gate only after it lands on main.

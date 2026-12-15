@@ -20,8 +20,12 @@
 # 2026-12-13-plain-language §4.2): scripts/prose-lint.sh --diff <base> on the files of `prose.paths` the
 # train changes (the selector is prose-gate.ts — off | on + files | err); a finding reddens the train
 # (`prose` in the failing list, the finding lines in $logs/train-prose.log), the check runs DIRECTLY
-# (never through heavy.sh), and `prose: false` removes it entirely — no line, no log file. The gate's own git
-# work and every check run with
+# (never through heavy.sh), and `prose: false` removes it entirely — no line, no log file. Whenever the
+# config's `prose` block is not `false` a BUILT-IN check named `decisions` runs on the stacked train too
+# (ticket #211, spec 2026-12-13-plain-language §7.1): the journal docs/DECISIONS.md is append-only —
+# green exactly when the train's change to it only adds lines at the end, red naming the first changed
+# old line otherwise; `prose: false` removes it entirely like the prose step; its output lands in
+# $logs/train-decisions.log and a red step joins the failing list. The gate's own git work and every check run with
 # the dogfood policy-shim dirs SCRUBBED from PATH (entries whose git or gh is an interpreted
 # script, 2-byte `#!` magic — ticket #70, authority separation); the seam
 # MULTIPI_GATE_SCRUB_POLICY_SHIMS controls it (default 1 = scrub; 0 restores the armed PATH).
@@ -886,6 +890,104 @@ if [ "$prose_mode" != off ]; then
   if [ "$prose_rc" -ne 0 ]; then
     all_green=""
     failures="${failures:+$failures,}prose"
+  fi
+fi
+
+# --- the built-in decisions step (ticket #211) --------------------------------------
+# A BUILT-IN check named `decisions` riding the SAME on/off as the prose check
+# (plain-language spec §7.1): the journal docs/DECISIONS.md is append-only, and the
+# check is green exactly when the train's change to it only adds lines at the end.
+# A mid-file edit, a deletion or a reorder reddens it, naming the first changed old
+# line. The base blob comes from the gate's own base ref; the train side is the
+# working-tree file (the train top, checked out here). `docs/DECISIONS.md` absent OR
+# EMPTY on the base passes — there is no old line to preserve, so every line of the
+# train is an append. `prose: false` removes
+# the check entirely (no line, no log file), exactly like the prose step; the
+# undeterminable case (the selector errored) reddens naming the same cause.
+# The base blob's EXISTENCE is settled with `git cat-file -e` before the absent/
+# empty green applies (review-211 round 2 finding 2): a present-but-unreadable
+# journal is a crash, never an absent journal — fail-closed.
+run_decisions_step() {
+  if [ "$prose_mode" = error ]; then
+    echo "decisions: $prose_err"
+    return 1
+  fi
+  local base_file head_file=docs/DECISIONS.md out
+  base_file=$(mktemp) || { echo "decisions: the check could not build its temp file"; return 1; }
+  if ! git cat-file -e "$DL_REMOTE/$DL_BASE:docs/DECISIONS.md" 2>/dev/null; then
+    # Absent on the base: there is no old line to preserve, so every train line
+    # is an append.
+    rm -f "$base_file"
+    if [ -e "$head_file" ]; then
+      echo "decisions ok (docs/DECISIONS.md is new on the base — every line is an append)"
+    else
+      echo "decisions ok (no docs/DECISIONS.md in the train)"
+    fi
+    return 0
+  fi
+  if ! git show "$DL_REMOTE/$DL_BASE:docs/DECISIONS.md" >"$base_file" 2>/dev/null; then
+    # The path EXISTS on the base but could not be read: undeterminable, not
+    # absent. An object-store crash must never green the check (review-211
+    # round 2 finding 2 — the fail-open posture the old folded condition carried).
+    echo "decisions: docs/DECISIONS.md exists on $DL_REMOTE/$DL_BASE but could not be read — the check is undeterminable (fail-closed)"
+    rm -f "$base_file"
+    return 1
+  fi
+  if [ ! -s "$base_file" ]; then
+    # EMPTY on the base joins the absent case: the awk FNR==NR idiom below
+    # misroutes every head line into b[] when the first file contributes no
+    # record, reddening an append-only train with "1 r" (review-211 finding 1).
+    # The guard keeps "green exactly when only appends" true in that state.
+    rm -f "$base_file"
+    if [ -e "$head_file" ]; then
+      echo "decisions ok (docs/DECISIONS.md is empty on the base — every line is an append)"
+    else
+      echo "decisions ok (no docs/DECISIONS.md in the train)"
+    fi
+    return 0
+  fi
+  if [ ! -e "$head_file" ]; then
+    rm -f "$base_file"
+    echo "decisions: the train deleted docs/DECISIONS.md — the journal is append-only (scripts/decision.sh)"
+    return 1
+  fi
+  # The first changed old line: the first line where base and train-top differ, or the
+  # first removed line when the train ended the file short. No output = the base reads
+  # as a prefix of the train file: appends only, green. (A line-content equality, so a
+  # bare trailing-newline difference is not a change — the journal is a line ledger.)
+  out=$(awk 'FNR==NR { b[FNR]=$0; nb=FNR; next } { h[FNR]=$0; nh=FNR }
+    END { n = (nb < nh) ? nb : nh
+      for (i = 1; i <= n; i++) if (b[i] != h[i]) { print i " c"; exit }
+      if (nb > nh) print (nh + 1) " r" }' "$base_file" "$head_file")
+  awk_rc=$?
+  rm -f "$base_file"
+  if [ "$awk_rc" -ne 0 ]; then
+    # The comparison itself failed (review-211 round 2 nit, the same fail-open
+    # class): an empty `out` from a crashed awk must never read as "appends only".
+    echo "decisions: the base/train comparison failed (awk rc $awk_rc) — undeterminable (fail-closed)"
+    return 1
+  fi
+  case "$out" in
+    *" c")
+      echo "decisions: the train changed docs/DECISIONS.md at old line ${out%% *} — the journal is append-only (scripts/decision.sh)"
+      return 1 ;;
+    *" r")
+      echo "decisions: the train removed docs/DECISIONS.md old line ${out%% *} — the journal is append-only (scripts/decision.sh)"
+      return 1 ;;
+  esac
+  echo "decisions ok (the train only appends to docs/DECISIONS.md)"
+  return 0
+}
+
+if [ "$prose_mode" != off ]; then
+  dec_out=$(run_decisions_step 2>&1)
+  dec_rc=$?
+  printf '%s\n' "$dec_out" >"$logs/train-decisions.log"
+  [ -n "$dec_out" ] && printf '%s\n' "$dec_out"
+  echo "decisions rc=$dec_rc (log: $logs/train-decisions.log)"
+  if [ "$dec_rc" -ne 0 ]; then
+    all_green=""
+    failures="${failures:+$failures,}decisions"
   fi
 fi
 

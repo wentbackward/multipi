@@ -397,6 +397,10 @@ and where, and stop ONLY then.
 - If your change alters a contract surface (tool, label, exit code, config key, protocol), update
   `docs/SPEC.md` in the same change — the freshness check (`tests/unit/spec-freshness.test.ts`) will
   catch it if you don't.
+- Never edit an old line of `docs/DECISIONS.md`: the journal is append-only. Append entries through
+  `scripts/decision.sh add --ticket <n> "<text>"`, and never use the edit or write tool on the file.
+  To amend a decision, append a new entry that starts `Supersedes <date> #<n>:`. The gate's built-in
+  `decisions` check reddens any mid-file change.
 - Never push to the base branch from the main worktree for a ticket; ticket work travels branches only
   (docs/config commits to the base are fine and get merged immediately).
 - Never let a `dl/blocked` ticket silently age: every session start revisits them.

@@ -27,8 +27,9 @@ operational lessons. Implementation history: `docs/superpowers/plans/`.
   `config.ts` / `state.ts` / `brief.ts` / `stopgate.ts` / `formatter.ts` /
   `gate.ts` / `merge.ts` / `issues.ts` / `policy.ts` / `approvals.ts` / `liveness.ts` /
   `polish.ts` / `score.ts` / `modelselect.ts` / `stages.ts` / `stageprep.ts` / `plan.ts` /
-  `vars.ts` / `sessionpaths.ts` / `vars-cli.ts` / `deps-cli.ts` / `prose.ts` / `prose-cli.ts` /
-  `prose-gate.ts`. Only `tools.ts` and `index.ts` import pi types.
+  `vars.ts` / `sessionpaths.ts` / `vars-cli.ts` / `deps-cli.ts`.
+  The prose and decisions modules: `prose.ts` / `prose-cli.ts` / `prose-gate.ts` /
+  `decision.ts` / `decision-cli.ts`. Only `tools.ts` and `index.ts` import pi types.
 - **Contracts**: script exit codes are pinned in the design spec §2 and in each script's header;
   parsers in the extension key off them. Change a contract only in both places, with a DECISIONS.md
   entry.
@@ -339,6 +340,10 @@ is a seam; never introduce undocumented ones.
   as its rc-2 class. Both canonical decimal ms, malformed ⇒ silent default (the
   runtime-threshold posture). The retired `MULTIPI_INTERRUPT_TTY` seam is GONE with the
   paste channel (DECISIONS.md 2026-12-05).
+- `MULTIPI_DECISION_NOW` — decisions journal writer (ticket #211), NOT a child seam: the
+  entry date of `scripts/decision.sh add` (`YYYY-MM-DD`). Tests pin the journal date
+  without a day wait. Malformed ⇒ rc 2 — a bad date would poison the journal's order;
+  empty = unset.
 
 **Config keys (`.devloop.json`):** `"factory"` (`"collaborative"` | `"dark"`, default
 `"collaborative"` — a preset that only sets defaults; an explicit option always wins), the

@@ -177,8 +177,11 @@ ${resume}
    and confirm they FAIL for the right reason. Commit: "test: what (Refs #${i.ticket})".
 4. Implement the smallest change that meets the criteria. Commit at every green step: small Conventional
    Commits (feat/fix/refactor/chore/docs), each ending "Refs #${i.ticket}".
-5. Where the spec is silent: choose the simplest option that fits, append one entry to docs/DECISIONS.md
-   (date, decision, reason, alternatives), continue. Stop and report only for the project's stop conditions.
+5. Where the spec is silent: choose the simplest option that fits. Append one entry to
+   docs/DECISIONS.md through \`scripts/decision.sh add --ticket <n> "<text>"\` (date, decision,
+   reason, alternatives), and continue. Never use the edit or write tool on docs/DECISIONS.md;
+   amend by appending an entry that starts \`Supersedes <date> #<n>:\`. Stop and report only for
+   the project's stop conditions.
 6. Self-review \`git diff ${base}...HEAD\` against the acceptance criteria and AGENTS.md: every criterion
    tested, no dead or commented-out code, no debug output, no secrets.
 7. Run ONLY the tests for what you touched plus the fast check ("${i.fastCheck}"). Both green.

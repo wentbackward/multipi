@@ -1315,6 +1315,181 @@ EOF
   rm -f "$work/home/project/train-green.txt"
 fi
 
+# --- gate-train.sh x the built-in decisions check (ticket #211) -----------------
+# The journal is append-only: the built-in `decisions` check rides the prose selector's
+# on/off and is green exactly when the train's change to docs/DECISIONS.md only adds
+# lines at the end. Six legs on the #134 fixture (main carries the one-entry journal):
+# green on an appended entry, red naming the first changed old line on a mid-file
+# reword, absent when the config sets `prose: false`, green on an EMPTY base journal
+# (review-211 finding 1), green on an ABSENT base journal and red on an UNDETERMINABLE
+# base (review-211 round 2 finding 2 — the latter through a selective git wrapper under
+# the armed seam). The appended and reworked lines
+# are lint-clean, so the prose check stays green and the legs isolate the decisions
+# verdict.
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP the built-in decisions check section (node not found; the engine cannot run)"
+else
+  dec_log="$work/home/project/logs/train-decisions.log"
+
+  # Leg 1 — GREEN: an entry appended at the end of the fixture journal.
+  git checkout -q -B feat/211-append origin/main
+  printf -- '- 2026-01-02 — a clean appended entry for the gate pin.\n' >>docs/DECISIONS.md
+  git commit -q -am "docs: an appended entry (Refs #211)" && git push -q -u origin feat/211-append
+  rm -f "$dec_log"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/211-append 2>&1)
+  rc=$?
+  echo "$out"
+  expect "an appended journal entry keeps the train green" "0" "$rc"
+  echo "$out" | grep -q "decisions rc=0" &&
+    pass "the decisions check is present and green on an append-only train" ||
+    fail "no decisions rc=0 line on the gate output: $out"
+  [ -f "$dec_log" ] && grep -q "only appends" "$dec_log" &&
+    pass "the green decisions log says the train only appends" ||
+    fail "the green decisions log is missing or silent: $(cat "$dec_log" 2>/dev/null)"
+
+  # Leg 2 — RED: a mid-file reword of the base entry. The check reddens naming the
+  # first changed old line (line 2 of the fixture journal); `decisions` joins the
+  # failing list like any configured check.
+  git checkout -q -B feat/211-midfile origin/main
+  sed -i '2s/base entry/the base entry reworked/' docs/DECISIONS.md
+  git commit -q -am "docs: a mid-file reword (Refs #211)" && git push -q -u origin feat/211-midfile
+  rm -f "$dec_log" "$work/home/project/gate-last.txt"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/211-midfile 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a mid-file journal reword reddens the train" "1" "$rc"
+  echo "$out" | grep -q "decisions rc=1" &&
+    pass "the decisions check reports its rc like a configured check" ||
+    fail "no decisions rc=1 line on the gate output: $out"
+  echo "$out" | grep -qF "old line 2" &&
+    pass "the red names the first changed old line" ||
+    fail "the red does not name the changed line: $out"
+  [ -f "$dec_log" ] && grep -q "old line 2" "$dec_log" &&
+    pass "the decisions log carries the named line" ||
+    fail "the decisions log lacks the named line: $(cat "$dec_log" 2>/dev/null)"
+  grep -qF "decisions" "$work/home/project/gate-last.txt" &&
+    pass "the red record names decisions in the failing list" ||
+    fail "gate-last lacks decisions: $(cat "$work/home/project/gate-last.txt" 2>/dev/null)"
+
+  # Leg 3 — ABSENT: `prose: false` on the config removes the check entirely — no line,
+  # no log file (the same off-switch as the prose check).
+  git checkout -q -B feat/211-off origin/main
+  cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "fast_check": "test ! -e fast-fail",
+  "checks": [{"name": "unit", "command": "./check.sh", "summary": "passed|failed"}],
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "prose": false
+}
+EOF
+  git add .devloop.json && git commit -q -m "chore: the off-switch for the decisions pin (Refs #211)" && git push -q -u origin feat/211-off
+  rm -f "$dec_log"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/211-off 2>&1)
+  rc=$?
+  echo "$out"
+  expect "the off-switch config still gates green" "0" "$rc"
+  printf '%s' "$out" | grep -q "decisions" &&
+    fail "the off-switch config leaked a decisions check onto the gate output" ||
+    pass "prose: false carries no decisions check at all"
+  [ ! -f "$dec_log" ] && pass "the off-switch config leaves no decisions log" ||
+    fail "the off-switch config wrote a decisions log"
+
+  # Leg 4 — GREEN on an EMPTY base journal (review-211 finding 1, the reviewer's exact
+  # repro): a hand-made empty docs/DECISIONS.md on the base once reddened an
+  # append-only train — the awk FNR==NR idiom misroutes every head line when the base
+  # contributes no record ("1 r" = "removed old line 1"). The check treats an empty
+  # base like the absent case; this leg pins the repro green and never "removed".
+  git checkout -q main
+  : >docs/DECISIONS.md
+  git commit -q -am "chore: empty the decisions fixture for the empty-base pin (Refs #211)" &&
+    git push -q origin main
+  git checkout -q -B feat/211-emptybase origin/main
+  printf -- '- 2026-01-02 — first appended entry.\n- 2026-01-03 — second appended entry.\n- 2026-01-04 — third appended entry.\n' >>docs/DECISIONS.md
+  git commit -q -am "docs: appends onto an empty base journal (Refs #211)" &&
+    git push -q -u origin feat/211-emptybase
+  rm -f "$dec_log" "$work/home/project/gate-last.txt"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/211-emptybase 2>&1)
+  rc=$?
+  echo "$out"
+  expect "an append-only train on an empty base journal is green" "0" "$rc"
+  echo "$out" | grep -q "decisions rc=0" &&
+    pass "the decisions check is green on the empty-base repro" ||
+    fail "no decisions rc=0 line on the empty-base run: $out"
+  echo "$out" | grep -qF "decisions: the train removed" &&
+    fail "the empty-base repro reddens with a removal claim" ||
+    pass "the empty-base repro never claims a removed line"
+  [ -f "$dec_log" ] && grep -q "every line is an append" "$dec_log" &&
+    pass "the green log names the every-line-is-an-append path" ||
+    fail "the green log lacks the append-path wording: $(cat "$dec_log" 2>/dev/null)"
+  # Restore the fixture journal for the sections below.
+  git checkout -q main
+  printf '# Decisions\n- 2026-01-01 — base entry\n' >docs/DECISIONS.md
+  git commit -q -am "chore: restore the decisions fixture (Refs #211)" && git push -q origin main
+
+  # Leg 5 — GREEN on an ABSENT base journal (review-211 round 2 finding 2): the
+  # check settles existence with `git cat-file -e` FIRST, so "path absent" stays
+  # green — every line of the train is an append — and only a PRESENT-but-
+  # unreadable path can redden (leg 6). The log names the absent path.
+  git checkout -q main
+  git rm -q docs/DECISIONS.md
+  git commit -q -am "chore: drop the decisions fixture for the absent-base pin (Refs #211)" && git push -q origin main
+  git checkout -q -B feat/211-absentbase origin/main
+  printf '# Decisions\n- 2026-01-01 — first entry under the absent-base pin.\n' >docs/DECISIONS.md
+  git add docs/DECISIONS.md && git commit -q -m "docs: create the journal on an absent base (Refs #211)" && git push -q -u origin feat/211-absentbase
+  rm -f "$dec_log" "$work/home/project/gate-last.txt"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/211-absentbase 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a train that creates an absent base journal is green" "0" "$rc"
+  echo "$out" | grep -q "decisions rc=0" &&
+    pass "the decisions check is green on the absent-base train" ||
+    fail "no decisions rc=0 line on the absent-base run: $out"
+  [ -f "$dec_log" ] && grep -q "is new on the base" "$dec_log" &&
+    pass "the absent-base green names the new-on-base path" ||
+    fail "the absent-base green lacks the new-on-base wording: $(cat "$dec_log" 2>/dev/null)"
+  # Restore the fixture journal for the sections below (the file is ABSENT on main:
+  # the recreation is untracked, so the add is explicit — `commit -am` cannot see it).
+  git checkout -q main
+  printf '# Decisions\n- 2026-01-01 — base entry\n' >docs/DECISIONS.md
+  git add docs/DECISIONS.md && git commit -q -m "chore: restore the decisions fixture (Refs #211)" && git push -q origin main
+
+  # Leg 6 — RED on an UNDETERMINABLE base journal (review-211 round 2 finding 2):
+  # a selective git wrapper fails ONLY the journal `git show` — the object-store
+  # crash shape — while `git cat-file -e` succeeds (the path IS present). The old
+  # code folded the show failure into the absent-base green; the check must now
+  # redden, fail-closed. Seam 0 honors the armed PATH (the leg-20 precedent): the
+  # wrapper serves the gate's own git calls and passes everything else through.
+  crashbin="$work/crashbin"
+  mkdir -p "$crashbin"
+  printf '#!/bin/bash\nif [ "$1" = show ] && [ "$2" = "origin/main:docs/DECISIONS.md" ]; then exit 128; fi\nexec "%s" "$@"\n' "$smoke_real_git" >"$crashbin/git"
+  chmod +x "$crashbin/git"
+  git checkout -q -B feat/211-crashbase origin/main
+  printf -- '- 2026-01-02 — an appended entry under the crashing show.\n' >>docs/DECISIONS.md
+  git commit -q -am "docs: an append under the undeterminable-base pin (Refs #211)" && git push -q -u origin feat/211-crashbase
+  rm -f "$dec_log" "$work/home/project/gate-last.txt"
+  out=$(PATH="$crashbin:$PATH" MULTIPI_GATE_SCRUB_POLICY_SHIMS=0 bash "$plugin/scripts/gate-train.sh" feat/211-crashbase 2>&1)
+  rc=$?
+  echo "$out"
+  expect "an undeterminable base journal reddens the train (fail-closed)" "1" "$rc"
+  echo "$out" | grep -q "decisions rc=1" &&
+    pass "the undeterminable base reports its rc like a configured check" ||
+    fail "no decisions rc=1 line on the crash-base run: $out"
+  echo "$out" | grep -qF "undeterminable" &&
+    pass "the red names the undeterminable cause" ||
+    fail "the red does not name the cause: $out"
+  echo "$out" | grep -qF "decisions ok" &&
+    fail "the crash-base run folded the failure into a green claim" ||
+    pass "the crash-base run never claims green"
+  # No gated train record survives this section (the invariant the cleanup below states).
+  rm -f "$work/home/project/gate-last.txt" "$work/home/project/train-green.txt"
+
+  # Leave the fixture as the sections below expect it (the same cleanup the prose
+  # section performs: main checked out, no gated train record).
+  git checkout -q main
+  rm -f "$work/home/project/train-green.txt"
+fi
+
 # --- fake-gh + open-pr.sh -----------------------------------------------------
 out=$(bash "$plugin/scripts/open-pr.sh" 2>&1)
 expect "open-pr with no branch is a usage error" "2" "$?"
@@ -8910,6 +9085,91 @@ fi
 
 git -C "$GP" checkout -q main
 cd "$work/project" || exit 1
+
+# --- decision.sh: the append-only journal writer (ticket #211) ---------------------
+# Pinned through the SHIPPED script (the artifact the prompts name): the rc contract
+# (0 appended · 1 refused · 2 usage or config), the seam-dated entry at the end of
+# docs/DECISIONS.md with the old bytes kept a prefix, the byte-unchanged journal on a
+# refusal, and the configured decision_words budget. fake-gh plays no part; the config
+# is the fixture repo's own .devloop.json (backed up and restored, the polish-tail
+# rule); the journal is restored afterwards (the appended entries are uncommitted).
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP the decision.sh section (node not found; the engine cannot run)"
+else
+  DSHAPE="$plugin/scripts/decision.sh"
+  DEC_JOURNAL=docs/DECISIONS.md
+  cp .devloop.json "$work/.smoke-decision-backup"
+  cp "$DEC_JOURNAL" "$work/.smoke-dec-before"
+
+  # Append: the seam date, the entry at the end, the old bytes a prefix, rc 0.
+  before_size=$(wc -c <"$work/.smoke-dec-before")
+  out=$(MULTIPI_DECISION_NOW=2030-01-01 bash "$DSHAPE" add --ticket 99 "Pick the simplest option." 2>&1); rc=$?
+  echo "$out"
+  expect "decision.sh appends with the seam date" "0" "$rc"
+  tail -n 1 "$DEC_JOURNAL" | grep -qxF -- '- 2030-01-01 — #99 Pick the simplest option.' &&
+    pass "the appended entry carries the seam date and the journal grammar" ||
+    fail "the appended entry is wrong: $(tail -n 1 "$DEC_JOURNAL")"
+  head -c "$before_size" "$DEC_JOURNAL" | cmp -s - "$work/.smoke-dec-before" &&
+    pass "the old journal bytes stay a prefix after the append" ||
+    fail "the append touched the old bytes"
+  cp "$DEC_JOURNAL" "$work/.smoke-dec-snap"
+
+  # Refusal: a banned word — rc 1, the finding printed, the journal byte-unchanged.
+  out=$(MULTIPI_DECISION_NOW=2030-01-02 bash "$DSHAPE" add --ticket 99 "We utilize a banned term." 2>&1); rc=$?
+  echo "$out"
+  expect "decision.sh refuses a banned-word entry with rc 1" "1" "$rc"
+  echo "$out" | grep -qF "banned-word" &&
+    pass "the refusal prints the prose finding" ||
+    fail "no finding printed: $out"
+  cmp -s "$DEC_JOURNAL" "$work/.smoke-dec-snap" &&
+    pass "the journal is byte-unchanged after the refusal" ||
+    fail "the refusal touched the journal"
+
+  # Usage: the rc-2 shapes leave the journal untouched.
+  usage_shapes=(
+    "add"
+    "add --ticket"
+    "add --ticket abc Pick the simplest option."
+    "remove --ticket 99 Pick the simplest option."
+  )
+  for shape in "${usage_shapes[@]}"; do
+    # shellcheck disable=SC2086 # the shape is intentionally word-split into arguments
+    out=$(MULTIPI_DECISION_NOW= bash "$DSHAPE" $shape 2>&1); rc=$?
+    expect "decision.sh usage error: $shape" "2" "$rc"
+    cmp -s "$DEC_JOURNAL" "$work/.smoke-dec-snap" || fail "the usage error touched the journal: $shape"
+  done
+  # Empty text and a multi-line text are usage errors too.
+  out=$(MULTIPI_DECISION_NOW= bash "$DSHAPE" add --ticket 99 "" 2>&1); rc=$?
+  expect "decision.sh refuses empty text with rc 2" "2" "$rc"
+  out=$(MULTIPI_DECISION_NOW= bash "$DSHAPE" add --ticket 99 $'two\nlines' 2>&1); rc=$?
+  expect "decision.sh refuses a multi-line text with rc 2" "2" "$rc"
+  # A malformed seam date is a usage error, not a silent default: a bad date would
+  # poison the journal's order.
+  out=$(MULTIPI_DECISION_NOW=yesterday bash "$DSHAPE" add --ticket 99 "Pick the simplest option." 2>&1); rc=$?
+  expect "decision.sh refuses a malformed seam date with rc 2" "2" "$rc"
+  cmp -s "$DEC_JOURNAL" "$work/.smoke-dec-snap" &&
+    pass "every usage error leaves the journal untouched" ||
+    fail "a usage error touched the journal"
+
+  # The configured budget: decision_words 5 refuses a longer entry, accepts a shorter.
+  printf '{"prose": {"decision_words": 5}}' >.devloop.json
+  out=$(MULTIPI_DECISION_NOW=2030-01-03 bash "$DSHAPE" add --ticket 99 "alpha beta gamma delta epsilon" 2>&1); rc=$?
+  echo "$out"
+  expect "the configured decision_words budget refuses with rc 1" "1" "$rc"
+  echo "$out" | grep -qF "over the prose.decision_words budget" &&
+    pass "the refusal names the budget" ||
+    fail "the refusal does not name the budget: $out"
+  cmp -s "$DEC_JOURNAL" "$work/.smoke-dec-snap" &&
+    pass "the journal is byte-unchanged after the budget refusal" ||
+    fail "the budget refusal touched the journal"
+  out=$(MULTIPI_DECISION_NOW=2030-01-03 bash "$DSHAPE" add --ticket 99 "alpha beta" 2>&1); rc=$?
+  expect "an entry under the budget appends" "0" "$rc"
+
+  # Restore the fixture: the config back, the journal back to its committed state.
+  mv "$work/.smoke-decision-backup" .devloop.json
+  git checkout -q -- "$DEC_JOURNAL"
+  rm -f "$work/.smoke-dec-before" "$work/.smoke-dec-snap"
+fi
 
 echo "smoke: $passed passed, $failed failed"
 # (The scratch root is removed by the EXIT trap a moment later — naming it here would

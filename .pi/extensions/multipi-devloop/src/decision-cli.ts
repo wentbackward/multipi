@@ -1,0 +1,118 @@
+/**
+ * The shell's entry to the append-only decisions journal (spec 2026-12-13-plain-language
+ * §7.1, ticket #211): `node decision-cli.ts add --ticket <n> "<text>"` validates ONE
+ * entry and appends it at the end of <repo-root>/docs/DECISIONS.md — the journal is
+ * append-only, so this writer never touches an old line. The date is today, or
+ * MULTIPI_DECISION_NOW when that seam is set (a YYYY-MM-DD calendar date; malformed —
+ * bad shape OR a date the calendar does not hold — is a usage error, a bad date would
+ * poison the journal's order — empty counts as unset).
+ *
+ * The verdict rides the ONE engine (decision.ts → prose.ts): an entry over
+ * `prose.decision_words` words or with a prose-lint finding is refused (rc 1) with
+ * the findings printed, and the file stays byte-unchanged. `prose: false` skips the
+ * content checks — the off-switch covers every part of the spec — and still appends.
+ *
+ * rc: 0 appended · 1 refused (findings printed) · 2 usage, config or write failure —
+ * bad arguments, missing --ticket, empty text, not inside a repository, no .devloop.json,
+ * a malformed MULTIPI_DECISION_NOW, no node/engine (the script wrapper answers that last
+ * one), or a journal that cannot be read or written (IO failure — never a content refusal).
+ */
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { loadConfig, proseRules } from "./config.ts";
+import { buildDecisionEntry, checkDecisionEntry } from "./decision.ts";
+import { renderFindingLines } from "./prose.ts";
+
+function usage(msg: string): never {
+	console.error(`decision: ${msg}`);
+	console.error('usage: decision.sh add --ticket <n> "<text>"');
+	process.exit(2);
+}
+
+const argv = process.argv.slice(2);
+if (argv.length === 0) usage("no subcommand");
+if (argv[0] !== "add") usage(`unknown subcommand: ${argv[0]}`);
+
+let ticket: string | null = null;
+let ticketSeen = 0;
+const rest: string[] = [];
+for (let i = 1; i < argv.length; i++) {
+	const a = argv[i];
+	if (a === "--ticket") {
+		const v = argv[i + 1];
+		if (v === undefined || v === "" || v.startsWith("-")) usage("--ticket needs a value");
+		ticket = v;
+		ticketSeen++;
+		i++;
+	} else if (a.startsWith("-")) usage(`unknown option: ${a}`);
+	else rest.push(a);
+}
+if (ticketSeen > 1) usage("--ticket appears more than once");
+if (ticket === null) usage("missing --ticket");
+if (!/^[1-9][0-9]*$/.test(ticket)) usage(`--ticket must be a positive decimal, got: ${ticket}`);
+if (rest.length !== 1) usage("exactly one <text> argument is required");
+if (/[\r\n]/.test(rest[0])) usage("the text must be a single line — one entry, one line");
+const text = rest[0].trim();
+if (text === "") usage("empty text");
+
+const seam = process.env.MULTIPI_DECISION_NOW ?? "";
+let date: string;
+if (seam === "") {
+	const d = new Date();
+	date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+} else if (/^\d{4}-\d{2}-\d{2}$/.test(seam)) {
+	// Shape passed — now the CALENDAR (review-211 round 2 finding 1): a month-13 or
+	// Feb-30 date must die HERE, because the journal is append-only and a poison date
+	// sorts after every valid date permanently. Date.UTC normalizes the overflow;
+	// the round-trip refuses it (years outside 0..9999 fail the round-trip too).
+	const [yy, mm, dd] = seam.split("-").map(Number);
+	const dt = new Date(Date.UTC(yy, mm - 1, dd));
+	if (dt.getUTCFullYear() !== yy || dt.getUTCMonth() !== mm - 1 || dt.getUTCDate() !== dd) {
+		usage(`MULTIPI_DECISION_NOW is not a calendar date, got: ${seam}`);
+	}
+	date = seam;
+} else {
+	usage(`MULTIPI_DECISION_NOW is not a YYYY-MM-DD date, got: ${seam}`);
+}
+
+const root = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
+if (root.status !== 0) usage("not inside a git repository");
+const repoRoot = root.stdout.trim();
+const cfg = loadConfig(repoRoot);
+if (!cfg) usage(`no .devloop.json found at or above ${repoRoot}`);
+
+const entry = buildDecisionEntry(date, ticket, text);
+if (cfg.prose !== false) {
+	const rules = proseRules(cfg.prose);
+	if (rules === false) usage("the prose rules did not resolve"); // unreachable: the off-switch is excluded above
+	const verdict = checkDecisionEntry(entry, rules, cfg.prose.decisionWords);
+	if (!verdict.ok) {
+		if (verdict.words > cfg.prose.decisionWords) {
+			console.log(`decision: the entry is ${verdict.words} words — over the prose.decision_words budget (${cfg.prose.decisionWords})`);
+		}
+		for (const line of renderFindingLines(verdict.findings, "decision: ")) console.log(line);
+		process.exit(1);
+	}
+}
+
+const file = path.join(repoRoot, "docs", "DECISIONS.md");
+let prefix = "";
+// Every touch of the journal is wrapped: an IO failure (read-only fs, bad permissions,
+// the path is not a plain file) is rc 2 like any other refusal-to-run. rc 1 stays
+// exclusively a CONTENT refusal, so a throw here must never escape as one.
+try {
+	if (existsSync(file)) {
+		const buf = readFileSync(file);
+		// An old file without a trailing newline keeps its bytes; the separator rides
+		// between the old content and the new entry (the old file stays a byte prefix).
+		if (buf.length > 0 && buf[buf.length - 1] !== 0x0a) prefix = "\n";
+	}
+	mkdirSync(path.dirname(file), { recursive: true });
+	appendFileSync(file, prefix + entry + "\n");
+} catch (err) {
+	const msg = err instanceof Error ? err.message : String(err);
+	console.error(`decision: could not read or write docs/DECISIONS.md — ${msg}`);
+	process.exit(2);
+}
+console.log(entry);
