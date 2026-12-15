@@ -98,7 +98,8 @@ wait_for() {
 # The fixtures drive tests/smoke-scratch.sh — the SAME code path the suite's own init uses.
 # The sweep fixture: old roots die; young roots, foreign prefixes and files live. The trap
 # fixtures: a normally-exiting run AND a SIGTERM'd run both leave no root behind. The (c)
-# fixtures extend the trap pins to the d3 leg's FOREIGN fixture (#227 review round 1).
+# fixtures extend the trap pins to the d3 leg's FOREIGN fixture (#227 review round 1). The
+# (c2) fixture pins the teardown's self-retirement (#227 review round 2).
 
 # (a) The sweep. Four fixtures: an old smoke root, a young smoke root, an old
 # multipi-ledger.* root, and an OLD plain FILE named multipi-smoke.not-a-dir. The file is a
@@ -250,6 +251,47 @@ wait "$fnsp_pid"
   pass "a run that published no fixture spares a stale foreign-named decoy (the tight guard)" ||
   fail "the TERM'd run touched the stale decoy — the guard regressed"
 rm -rf "$foreign_decoy"
+
+# (c2) The self-retiring teardown (ticket #227, review round 2). The leg's old shape was two
+# statements: call the teardown, THEN unset the publication. A signal landing in that gap
+# re-entered a trap with the just-retired pid still set. A reaped pid can be recycled onto an
+# innocent process, which the trap would then TERM.
+# The fix moves the unset INTO the function, as its last act: any later trap reads empty
+# variables and the guard no-ops. This driver publishes a disposable fixture and calls the
+# teardown directly — the leg's happy-path shape. It pins both sides of the invariant: the
+# publication is UNSET after the call, and a teardown re-entered after retirement touches
+# nothing (the decoy at the retired root survives the second call).
+retire_driver="$work/foreign-retire-driver.sh"
+cat >"$retire_driver" <<EOF
+#!/usr/bin/env bash
+# Publishes a disposable fixture shaped like the d3 leg's (a pid + a root), calls the
+# teardown directly, reports the publication state as tokens, then re-enters the teardown
+# with a decoy at the retired root. No daemon: a disposable sleep is the pid, and the
+# teardown TERM-waits-KILLs and reaps it. The suite turns each token into a pin.
+. "$plugin/tests/smoke-scratch.sh"
+FOREIGN_HOME="\$1"
+mkdir -p "\$FOREIGN_HOME" || exit 1
+sleep 30 & FOREIGN_WD=\$!
+smoke_scratch_foreign_teardown
+[ -z "\${FOREIGN_WD+set}" ] && [ -z "\${FOREIGN_HOME+set}" ] && echo RETIRE=OK || echo RETIRE=LEAK
+# The re-entry shape a late signal takes after retirement: both variables read empty, so the
+# second call must be a silent no-op. The decoy below must survive it.
+mkdir -p "\$FOREIGN_HOME/reentry"
+printf 'decoy' >"\$FOREIGN_HOME/reentry/marker"
+smoke_scratch_foreign_teardown
+[ -f "\$FOREIGN_HOME/reentry/marker" ] && echo REENTRY=OK || echo REENTRY=HARM
+EOF
+rm -f "$work/retire-out.txt"
+bash "$retire_driver" "$work/retire-home" >"$work/retire-out.txt" 2>&1
+retire_got=$(cat "$work/retire-out.txt" 2>/dev/null | tr '\n' ' ')
+[ "$(grep -c '^RETIRE=OK$' "$work/retire-out.txt" 2>/dev/null)" = 1 ] &&
+  pass "the foreign teardown self-retires: both publication variables are UNSET after a direct call (review-227 r2)" ||
+  fail "the foreign teardown left a publication variable set — the recycled-pid window (got: $retire_got)"
+[ "$(grep -c '^REENTRY=OK$' "$work/retire-out.txt" 2>/dev/null)" = 1 ] &&
+  pass "a teardown re-entered after retirement is a silent no-op: the decoy at the retired root survives (review-227 r2)" ||
+  fail "a teardown re-entered after retirement acted on the fixture — the empty-guard regressed (got: $retire_got)"
+# Backstop: a red run must not leak the decoy's parent root.
+rm -rf "$work/retire-home"
 
 # The project: one source file, a check that fails when the source contains BROKEN.
 git init -q --bare "$work/origin.git"
