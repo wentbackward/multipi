@@ -1318,10 +1318,12 @@ fi
 # --- gate-train.sh x the built-in decisions check (ticket #211) -----------------
 # The journal is append-only: the built-in `decisions` check rides the prose selector's
 # on/off and is green exactly when the train's change to docs/DECISIONS.md only adds
-# lines at the end. Four legs on the #134 fixture (main carries the one-entry journal):
+# lines at the end. Six legs on the #134 fixture (main carries the one-entry journal):
 # green on an appended entry, red naming the first changed old line on a mid-file
-# reword, absent when the config sets `prose: false`, and green on an EMPTY base
-# journal (review-211 finding 1). The appended and reworked lines
+# reword, absent when the config sets `prose: false`, green on an EMPTY base journal
+# (review-211 finding 1), green on an ABSENT base journal and red on an UNDETERMINABLE
+# base (review-211 round 2 finding 2 — the latter through a selective git wrapper under
+# the armed seam). The appended and reworked lines
 # are lint-clean, so the prose check stays green and the legs isolate the decisions
 # verdict.
 if ! command -v node >/dev/null 2>&1; then
@@ -1424,6 +1426,63 @@ EOF
   git checkout -q main
   printf '# Decisions\n- 2026-01-01 — base entry\n' >docs/DECISIONS.md
   git commit -q -am "chore: restore the decisions fixture (Refs #211)" && git push -q origin main
+
+  # Leg 5 — GREEN on an ABSENT base journal (review-211 round 2 finding 2): the
+  # check settles existence with `git cat-file -e` FIRST, so "path absent" stays
+  # green — every line of the train is an append — and only a PRESENT-but-
+  # unreadable path can redden (leg 6). The log names the absent path.
+  git checkout -q main
+  git rm -q docs/DECISIONS.md
+  git commit -q -am "chore: drop the decisions fixture for the absent-base pin (Refs #211)" && git push -q origin main
+  git checkout -q -B feat/211-absentbase origin/main
+  printf '# Decisions\n- 2026-01-01 — first entry under the absent-base pin.\n' >docs/DECISIONS.md
+  git add docs/DECISIONS.md && git commit -q -m "docs: create the journal on an absent base (Refs #211)" && git push -q -u origin feat/211-absentbase
+  rm -f "$dec_log" "$work/home/project/gate-last.txt"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/211-absentbase 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a train that creates an absent base journal is green" "0" "$rc"
+  echo "$out" | grep -q "decisions rc=0" &&
+    pass "the decisions check is green on the absent-base train" ||
+    fail "no decisions rc=0 line on the absent-base run: $out"
+  [ -f "$dec_log" ] && grep -q "is new on the base" "$dec_log" &&
+    pass "the absent-base green names the new-on-base path" ||
+    fail "the absent-base green lacks the new-on-base wording: $(cat "$dec_log" 2>/dev/null)"
+  # Restore the fixture journal for the sections below (the file is ABSENT on main:
+  # the recreation is untracked, so the add is explicit — `commit -am` cannot see it).
+  git checkout -q main
+  printf '# Decisions\n- 2026-01-01 — base entry\n' >docs/DECISIONS.md
+  git add docs/DECISIONS.md && git commit -q -m "chore: restore the decisions fixture (Refs #211)" && git push -q origin main
+
+  # Leg 6 — RED on an UNDETERMINABLE base journal (review-211 round 2 finding 2):
+  # a selective git wrapper fails ONLY the journal `git show` — the object-store
+  # crash shape — while `git cat-file -e` succeeds (the path IS present). The old
+  # code folded the show failure into the absent-base green; the check must now
+  # redden, fail-closed. Seam 0 honors the armed PATH (the leg-20 precedent): the
+  # wrapper serves the gate's own git calls and passes everything else through.
+  crashbin="$work/crashbin"
+  mkdir -p "$crashbin"
+  printf '#!/bin/bash\nif [ "$1" = show ] && [ "$2" = "origin/main:docs/DECISIONS.md" ]; then exit 128; fi\nexec "%s" "$@"\n' "$smoke_real_git" >"$crashbin/git"
+  chmod +x "$crashbin/git"
+  git checkout -q -B feat/211-crashbase origin/main
+  printf -- '- 2026-01-02 — an appended entry under the crashing show.\n' >>docs/DECISIONS.md
+  git commit -q -am "docs: an append under the undeterminable-base pin (Refs #211)" && git push -q -u origin feat/211-crashbase
+  rm -f "$dec_log" "$work/home/project/gate-last.txt"
+  out=$(PATH="$crashbin:$PATH" MULTIPI_GATE_SCRUB_POLICY_SHIMS=0 bash "$plugin/scripts/gate-train.sh" feat/211-crashbase 2>&1)
+  rc=$?
+  echo "$out"
+  expect "an undeterminable base journal reddens the train (fail-closed)" "1" "$rc"
+  echo "$out" | grep -q "decisions rc=1" &&
+    pass "the undeterminable base reports its rc like a configured check" ||
+    fail "no decisions rc=1 line on the crash-base run: $out"
+  echo "$out" | grep -qF "undeterminable" &&
+    pass "the red names the undeterminable cause" ||
+    fail "the red does not name the cause: $out"
+  echo "$out" | grep -qF "decisions ok" &&
+    fail "the crash-base run folded the failure into a green claim" ||
+    pass "the crash-base run never claims green"
+  # No gated train record survives this section (the invariant the cleanup below states).
+  rm -f "$work/home/project/gate-last.txt" "$work/home/project/train-green.txt"
 
   # Leave the fixture as the sections below expect it (the same cleanup the prose
   # section performs: main checked out, no gated train record).
