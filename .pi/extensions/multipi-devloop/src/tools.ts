@@ -5,11 +5,12 @@ import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { allStages, loadConfig, proseRules, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type ProseConfig, type StageSpec } from "./config.ts";
+import { allStages, loadConfig, proseRules, resolveDocsPaths, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type ProseConfig, type StageSpec } from "./config.ts";
 import { decisionsCompact, journalEntries } from "./decision.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
 import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
+import { countGapRows, parseLedger, type LedgerParse } from "./ledger.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
 import { readState, updateState, updateJsonFile, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
 import {
@@ -1016,6 +1017,36 @@ const readText = (p: string): string | null => {
 	}
 };
 
+/** The resolved docs-ledger surface (spec-ledger §1/§4, ticket #191). */
+interface DocsLedgerSurface {
+	/** The resolved `docs.prd` entries (absolute). */
+	prd: string[];
+	/** The resolved `docs.ledger` path (absolute). */
+	ledger: string;
+	/** The parsed ledger AT THE RESOLVED PATH; null = no file there (the first slice: the
+	 * seed has not run). Read from the WORKING TREE — the bytes the analyst child and the
+	 * gate see; the merge step fast-forwards the root checkout onto the base after every
+	 * train (merge-train.sh). */
+	base: LedgerParse | null;
+}
+
+/**
+ * The ONE read of `docs.prd`/`docs.ledger` the analyst brief, the plan lint and the stop
+ * gate share (spec-ledger §4, ticket #191). `surface` null — no ledger material: a focus
+ * dispatch (unchanged, spec §4: the exemption keys off the focus parameter, never off
+ * docs.prd), `docs.prd` unset (the feature is dormant), or the docs paths unresolvable —
+ * `error` then carries the resolver's message, which names the key and the variable: the
+ * plan lint emits it IN PLACE OF the ledger-mode and coverage checks, the brief omits the
+ * whole ledger material, and the next-slice drive stays quiet.
+ */
+function docsLedger(ctx: ToolContext, values: VarValues | undefined, focus: string | undefined): { surface: DocsLedgerSurface | null; error: string | null } {
+	if (focus) return { surface: null, error: null };
+	const docs = resolveDocsPaths(ctx.cfg, values ?? null);
+	if (docs.status !== "ok") return { surface: null, error: docs.status === "error" ? docs.error : null };
+	const text = readText(docs.ledger);
+	return { surface: { prd: docs.prd, ledger: docs.ledger, base: text === null ? null : parseLedger(text) }, error: null };
+}
+
 /**
  * `{{spec}}` for a `focus` dispatch (config-variables spec §2.2): the value stamped on the
  * first open ticket the focus refers to (`#n`) that carries one; else unset. Best effort —
@@ -1163,6 +1194,16 @@ function openIssueNumbers(repoSlug: string): Set<number> | null {
 }
 
 /**
+ * The docsError-class message for docs.prd entries that RESOLVE but cannot be read
+ * (review-191 round 2): one named error replaces the mode checks — a hollowed heading
+ * list never lints green silently, the posture the unparseable base ledger takes.
+ */
+function unreadablePrdError(entries: readonly string[]): string | null {
+	if (entries.length === 0) return null;
+	return `docs.prd ${entries.length === 1 ? "entry" : "entries"} ${entries.map((p) => `\`${p}\``).join(", ")} cannot be read — the lint suspends the ledger checks rather than guess the heading coverage (fix the path or the permissions)`;
+}
+
+/**
  * The analyst finished (spec §4.2): lint the plan — the machine, no model time — and store
  * the plan record. A red lint is the result `plan-invalid`; the next step rides the report.
  * A BLOCKED, interrupted or crashed analyst changes no record. An analyst that ended normally
@@ -1179,10 +1220,28 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 		if (readState(ctx.stateDir)[key]?.status !== "done") return;
 		const plan = parsePlan(text ?? "");
 		const specText = spec ? readText(path.resolve(ctx.cfg.root, spec)) : null;
+		// The docs surface (spec-ledger §4, ticket #191): in ledger mode the covered headings
+		// are EVERY docs.prd file's ##/### headings (the coverage rule moved to the ledger);
+		// without docs.prd, the dispatched spec's headings, as today. A resolver error
+		// replaces the checks: it rides as the lint error, and no mode check coexists.
+		const docs = docsLedger(ctx, values, focus);
+		// An entry that RESOLVES but cannot be read must not hollow out the heading list
+		// silently: an empty list would pass ANY ledger section in mode 1 (review-191
+		// round 2). One named docsError-class error replaces the mode checks instead —
+		// the posture the unparseable base ledger takes.
+		const unreadablePrd: string[] = [];
+		const prdHeadings = docs.surface ? docs.surface.prd.flatMap((p) => {
+			const t = readText(p);
+			if (t === null) unreadablePrd.push(p);
+			return t === null ? [] : specHeadings(t);
+		}) : null;
+		const headings = prdHeadings ?? (specText !== null ? specHeadings(specText) : undefined);
 		const lint = text === null
 			? [`the analyst left no plan file at ${planPath}`]
 			: lintPlan(plan, {
-				specHeadings: specText !== null ? specHeadings(specText) : undefined,
+				specHeadings: docs.error ? undefined : headings,
+				ledger: docs.error || !docs.surface ? undefined : docs.surface.base ? { mode: "later", base: docs.surface.base } : { mode: "first" },
+				docsError: (docs.error ?? unreadablePrdError(unreadablePrd)) ?? undefined,
 				design: !!ctx.cfg.plan.designDirection,
 				stamp: formatStamp(values) ?? undefined,
 				unresolved: ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values).missing : [],
@@ -1500,6 +1559,14 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		const resolved = varsInUse(ctx) ? resolveVars(ctx.cfg, { spec: params.spec ? specVar(params.spec) : focusSpecVar(ctx, params.focus) }) : { values: {}, warnings: [] };
 		for (const w of resolved.warnings) console.warn(`devloop: ${w}`);
 		const values = resolved.values;
+		// The docs-ledger surface (spec-ledger §4, ticket #191): the brief states the slice
+		// rule of the DETECTED mode; focus dispatches, an unset docs.prd and unresolvable
+		// docs paths carry NO ledger material (the lint and the gate own the fail-and-name
+		// surfaces, spec §1).
+		const docs = docsLedger(ctx, values, params.focus);
+		const ledgerSlice = docs.surface
+			? { path: docs.surface.ledger, mode: docs.surface.base === null ? ("first" as const) : ("next" as const), slots: ctx.cfg.heavy.slots }
+			: undefined;
 		// The plan file as it is NOW: the completion compares the result with it (the work
 		// decides, not the words). A file that is already there stays in place.
 		const planBefore = readText(planPath);
@@ -1513,7 +1580,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		};
 		persistEntry(ctx, key, analystEntry);
 		const ac = spawnAndTrack(ctx, key, role, {
-			task: assembleAnalystBrief({ spec: params.spec, focus: params.focus, repoRoot: ctx.cfg.root, planPath, repoSlug: ctx.repoSlug, designDirection: design && design.missing.length === 0 ? design.text : undefined, round, stamp: formatStamp(values) ?? undefined, style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name) }),
+			task: assembleAnalystBrief({ spec: params.spec, focus: params.focus, repoRoot: ctx.cfg.root, planPath, repoSlug: ctx.repoSlug, designDirection: design && design.missing.length === 0 ? design.text : undefined, round, stamp: formatStamp(values) ?? undefined, ledger: ledgerSlice, style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name) }),
 			worktree: ctx.cfg.root,
 			signal,
 			onUpdate,
@@ -2213,6 +2280,12 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 		// changes is a stage fix round: its old APPROVE is stale, so it leaves the gate
 		// pipeline and the ordinary "await the reviewer" clause drives the re-review first.
 		const planWork = planWorkOf(ctx, state);
+		// The next-slice drive (spec-ledger §4, ticket #191): docs.prd set and the base
+		// ledger parsed → the gate decides from the gap count (a settle is no dispatch: the
+		// focus exemption does not apply here).
+		const docsSurface = docsLedger(ctx, undefined, undefined);
+		const baseLedger = docsSurface.surface?.base ?? null;
+		const nextSlice = baseLedger && baseLedger.ok && docsSurface.surface ? { spec: docsSurface.surface.prd[0], gapRows: countGapRows(baseLedger) } : undefined;
 		const stageWork: StageWork[] = [];
 		const staleReview = new Set<number>();
 		if (stagesAt(cfg.stages, "review").some((s) => s.required)) {
@@ -2272,6 +2345,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			gatePipeline: readGatePipeline(ctx.stateDir, ctx.paths.reportsDir).filter((n) => !staleReview.has(n)),
 			stageWork,
 			planWork,
+			nextSlice,
 		});
 		// The clause counts that stay: only the keys that exist now (ticket #184). A clause
 		// whose tickets changed has a new key, so its count starts again.

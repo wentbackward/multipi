@@ -75,6 +75,13 @@ export interface StopGateInputs {
 	 * is withheld; `next` (when set) is the next plan step the orchestrator owes. `next` is
 	 * absent while a plan child runs, and when the round budget is spent (stop and ask). */
 	planWork?: PlanWork;
+	/** The next-slice drive (spec-ledger §4, ticket #191): present when `docs.prd` is set
+	 * and the base ledger parses. `spec` is the first `docs.prd` entry (the analyst dispatch
+	 * the clause instructs); `gapRows` is the ledger's un-ticketed row count. The clause
+	 * fires when the ledger holds gap rows, the startable tickets are FEWER than the free
+	 * implementer slots, and the plan loop owes nothing (`planWork` absent): the analyst
+	 * plans the next slice while the queue runs low. */
+	nextSlice?: { spec: string; gapRows: number };
 }
 
 /** A drafted ticket plan, as the stop gate sees it. */
@@ -377,7 +384,8 @@ function driveFooter(now: number | undefined): string {
  * Pure evaluation of the stop gate.
  * Priority: (1) red fast check, (2) dirty tree, (3) phased loop drive (ticket #147):
  * plan / dispatchable / delivered-awaiting-review / stage / approved-awaiting-gate /
- * gated-awaiting-merge. (1) and (2) are bounded by maxBlocks (bump the counter); the drive
+ * gated-awaiting-merge / next-slice (ticket #191). (1) and (2) are bounded by maxBlocks
+ * (bump the counter); the drive
  * never bumps the bounded counter. Each drive clause has its OWN repeat count (ticket #184):
  * the same instruction is given at most K times, then the clause is quiet until its tickets
  * change. When every clause that could nudge is quiet, the gate passes with an audit line.
@@ -511,6 +519,20 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 			emit: true,
 			text: `${clsEff.gated.length} ticket(s) are dl/gated and await the merge: ${name(clsEff.gated)}. Keep going: merge them in gate order (devloop_merge).`,
 		});
+	}
+	// The next-slice drive (spec-ledger §4, ticket #191): the ledger has gap rows, the queue
+	// is running low (fewer startable tickets than free implementer slots), and the plan
+	// loop owes nothing — the ANALYST plans the next slice, not an implementer. The clause
+	// key carries the gap count: a new count is progress, and the repeat breaker re-arms.
+	if (i.nextSlice && i.nextSlice.gapRows > 0 && !i.planWork) {
+		const freeSlots = i.cap - i.running;
+		if (clsEff.dispatchable.length < freeSlots) {
+			clauses.push({
+				key: clauseKey("slice", [i.nextSlice.gapRows]),
+				emit: true,
+				text: `The ledger holds ${i.nextSlice.gapRows} un-ticketed gap row(s), but only ${clsEff.dispatchable.length} startable ticket(s) for ${freeSlots} free implementer slot(s): the queue runs low. Keep going: devloop_dispatch {role: "analyst", spec: "${i.nextSlice.spec}"} — the analyst plans the NEXT slice of the ledger (its brief names the ledger).`,
+			});
+		}
 	}
 	const liveKeys = clauses.map((c) => c.key);
 	const counts = i.clauseBlocks ?? {};

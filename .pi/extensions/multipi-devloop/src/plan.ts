@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { updateJsonFile } from "./state.ts";
+import { TICKET_SUFFIX, type LedgerParse } from "./ledger.ts";
 import { lintProse, PROSE_LINT_CHAR_CAP, renderFindingLines, type ProseRules } from "./prose.ts";
 
 export const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -24,6 +25,10 @@ export interface PlanTicket {
 	/** The ticket's whole text block (from its `## Ticket:` line), trimmed — what a reviewer
 	 * sees and what the ticket record's sha is taken from. */
 	text: string;
+	/** The value of every `Ledger:` line in the ticket block, in order (spec-ledger §4,
+	 * ticket #191): a named row's requirement text verbatim, or `none`. Empty when the
+	 * ticket carries no such line. */
+	ledgerLines: string[];
 }
 
 export interface CoverageLine {
@@ -33,11 +38,38 @@ export interface CoverageLine {
 	outOfScope: boolean;
 }
 
+/** One row of the plan's `## Ledger` section (spec-ledger §4, ticket #191). */
+export interface PlanLedgerRow {
+	/** The requirement text — the string after the checkbox prefix, with any ` — #<n>`
+	 * suffix removed (the ledger.ts row grammar, single source). */
+	text: string;
+	/** "gap" (`- [ ]`, no ticket number) or "numbered" (a ` — #<n>` suffix, or `- [x]`):
+	 * a numbered row is never one a planned ticket may name. */
+	state: "gap" | "numbered";
+}
+
+/** One entry of the plan's `## Ledger` section: a PRD heading and its rows. */
+export interface PlanLedgerEntry {
+	/** The heading text, normalized the way the coverage parser normalizes it (no `#`
+	 * marker, no backticks). */
+	heading: string;
+	/** `<heading> → out of scope: <reason>` — carries no rows; the seed ignores it. */
+	outOfScope: boolean;
+	rows: PlanLedgerRow[];
+}
+
+/** The plan's `## Ledger` section (null when the plan carries none). */
+export interface PlanLedger {
+	entries: PlanLedgerEntry[];
+}
+
 export interface Plan {
 	tickets: PlanTicket[];
 	hasOutOfScope: boolean;
 	/** Null when the plan has no `## Coverage` section. */
 	coverage: CoverageLine[] | null;
+	/** The `## Ledger` section (spec-ledger §4, ticket #191); null when the plan carries none. */
+	ledger: PlanLedger | null;
 	/** The `## Design direction` text; null when the section is absent. */
 	designDirection: string | null;
 }
@@ -68,9 +100,70 @@ export function specHeadings(specText: string): string[] {
 	return out;
 }
 
+/** A KNOWN plan-section head ENDS the `## Ledger` section: entry heads carry `##` markers
+ * of their own, so a plain "next `##`" rule would cut the section at its first entry (the
+ * termination rule of scripts/ledger.sh's seed reader — ticket #191). */
+const KNOWN_SECTION_HEAD = /^(ticket:|out of scope([^a-z0-9]|$)|coverage([^a-z0-9]|$)|design direction([^a-z0-9]|$))/i;
+/** `<heading> → out of scope: <reason>` — the entry that excludes a heading. */
+const OOS_ENTRY = /(→|->)[ \t]*out of scope([^a-z0-9]|$)/;
+/** The heading text the way the coverage parser and the seed reader normalize it:
+ * trim, surrounding backticks off, a leading `#` marker off, backticks off again, trim. */
+const normHeading = (h: string): string =>
+	h.trim().replace(/^`+/, "").replace(/`+$/, "").replace(/^#{1,6}[ \t]*/, "").replace(/^`+/, "").replace(/`+$/, "").trim();
+
+/** Read the plan's `## Ledger` section (spec-ledger §4, ticket #191). The SECTION rules
+ * mirror scripts/ledger.sh's seed reader: the section opens at a heading whose
+ * text is exactly "ledger" (case-insensitive) and ends at the next KNOWN plan-section
+ * head. NOT fence-aware — exactly like the seed reader: lint and writer must agree on
+ * what the section IS, even inside a code fence. The ROW reading goes BEYOND the seed
+ * reader on purpose: it reads `- [ ]`/`- [x]` checkbox lines, and a ` — #<n>` suffix or
+ * `[x]` classifies the row "numbered" — the seed reader skips every non-gap row, while
+ * the lint must SEE them to refuse a ticket naming one. Rows before the first entry
+ * head belong to no entry and are dropped (the seed writes them under nothing). */
+function parsePlanLedger(text: string): PlanLedger | null {
+	const entries: PlanLedgerEntry[] = [];
+	let inLedger = false;
+	let skipping = false;
+	let cur: PlanLedgerEntry | null = null;
+	for (const raw of text.split("\n")) {
+		const head = /^(#+)[ \t]+(.*)$/.exec(raw);
+		if (head) {
+			const title = head[2].replace(/^[ \t]+/, "");
+			if (!inLedger) {
+				if (title.trim().toLowerCase() === "ledger") inLedger = true;
+				continue;
+			}
+			if (KNOWN_SECTION_HEAD.test(title)) break;
+			const h = normHeading(title);
+			if (OOS_ENTRY.test(h.toLowerCase())) {
+				skipping = true;
+				// Normalize the heading part AFTER the split: a backticked heading
+				// (`` `Auth` → out of scope: … ``) leaves a trailing backtick on the
+				// pre-arrow part, and only normHeading removes it — the coverage parser
+				// splits first, then normalizes, and the two must agree (review-191).
+				entries.push({ heading: normHeading(h.split(/→|->/)[0]), outOfScope: true, rows: [] });
+				continue;
+			}
+			skipping = false;
+			cur = { heading: h, outOfScope: false, rows: [] };
+			entries.push(cur);
+			continue;
+		}
+		if (!inLedger || skipping || cur === null) continue;
+		const row = /^[ \t]*- \[( |x|X)\][ \t]+(.*)$/.exec(raw);
+		if (!row) continue;
+		const bodyText = row[2].trim();
+		if (bodyText === "") continue;
+		const suffix = TICKET_SUFFIX.exec(bodyText);
+		if (suffix) cur.rows.push({ text: bodyText.slice(0, suffix.index).trim(), state: "numbered" });
+		else cur.rows.push({ text: bodyText, state: row[1] === " " ? "gap" : "numbered" });
+	}
+	return inLedger ? { entries } : null;
+}
+
 /** Parse the analyst's plan format (the brief in brief.ts states it). Never throws. */
 export function parsePlan(text: string): Plan {
-	const plan: Plan = { tickets: [], hasOutOfScope: false, coverage: null, designDirection: null };
+	const plan: Plan = { tickets: [], hasOutOfScope: false, coverage: null, ledger: null, designDirection: null };
 	for (const s of sections(text)) {
 		const ticket = /^Ticket:\s*(.*)$/i.exec(s.head);
 		if (ticket) {
@@ -88,6 +181,10 @@ export function parsePlan(text: string): Plan {
 				size: (field("Size") ?? "").split(/\s/)[0],
 				visual: visual === "yes" ? true : visual === "no" ? false : null,
 				text: [`## ${s.head}`, ...body].join("\n").trim(),
+				ledgerLines: body
+					.map((l) => /^ledger:\s*(.*)$/i.exec(l.trim()))
+					.filter((m): m is RegExpExecArray => m !== null)
+					.map((m) => m[1].trim()),
 			});
 		} else if (/^out of scope\b/i.test(s.head)) {
 			plan.hasOutOfScope = true;
@@ -107,6 +204,7 @@ export function parsePlan(text: string): Plan {
 			plan.designDirection = s.body.join("\n").trim();
 		}
 	}
+	plan.ledger = parsePlanLedger(text);
 	return plan;
 }
 
@@ -132,6 +230,26 @@ export interface LintOptions {
 	 * §4.1, ticket #205): every ticket block is linted with them, and each finding is an
 	 * error naming the ticket. Absent, or `false` (the off-switch): no prose rule. */
 	prose?: ProseRules | false;
+	/** The ledger mode (spec-ledger §4, ticket #191), set by the call site only for a
+	 * NON-focus dispatch whose `docs.prd` resolves:
+	 *  - "first" — no ledger on the base: the plan must carry a `## Ledger` section whose
+	 *    entries cover every `specHeadings` heading (an out-of-scope entry counts), the
+	 *    `## Coverage` requirement steps aside, and every ticket's `Ledger:` lines must
+	 *    name gap rows of the plan's own section;
+	 *  - "later" — the base ledger exists: `## Coverage` is not required, a `## Ledger`
+	 *    section is an error, and every ticket's `Ledger:` lines must name gap rows of
+	 *    `base`. A base that parses with ZERO rows keeps the mode; its row errors name
+	 *    the empty state. A base that does not parse REPLACES the row checks with the parse error
+	 *    (the wording ledger.sh's rc 3 prints) — never a silent skip.
+	 * Absent = no ledger mode: `docs.prd` unset (today's coverage lint, unchanged), a focus
+	 * dispatch (exempt from BOTH modes, keyed off the focus parameter), or an unresolved
+	 * docs path (the resolver's message rides `docsError`). */
+	ledger?: { mode: "first" } | { mode: "later"; base: LedgerParse };
+	/** The docs-resolution error (resolveDocsPaths): names the key and the variable. It
+	 * REPLACES the ledger-mode and coverage checks — the same mechanism as `unresolved`
+	 * for `plan.design_direction`: without a resolvable `docs.prd` there are no headings
+	 * and no base rows to check, so the error never coexists with them. */
+	docsError?: string;
 }
 
 /** Letters and digits only, lower case: what two headings share when only marks differ. */
@@ -169,6 +287,92 @@ function nearCoverage(heading: string, unmatched: readonly string[]): string | u
 /** True when `title` names the design foundation ticket. */
 export const isFoundation = (title: string): boolean => /^design foundation\b/i.test(title.trim());
 
+/** `Ledger: none` — the single exception form (the seed reader's rule, case-insensitive). */
+const isNoneForm = (v: string): boolean => /^none([^a-z0-9]|$)/i.test(v);
+
+/**
+ * The `Ledger:` line errors of one ticket (spec-ledger §4, ticket #191): the grammar (no
+ * checkbox in the value, no ` — #<n>` suffix, no empty value, `none` never shares a ticket)
+ * and the row match — every named row must be a GAP row of `rows`; `source` names the row
+ * set in the error (the plan's own section, or the base ledger). A ticketed or merged row
+ * is called out as such; an unknown text is named as no row at all.
+ */
+function ledgerLineErrors(t: PlanTicket, rows: readonly PlanLedgerRow[], source: string): string[] {
+	const where = `ticket "${t.title}"`;
+	const values = t.ledgerLines;
+	if (values.length === 0) {
+		return [`${where}: no \`Ledger:\` line and no \`Ledger: none\` — every planned ticket names the ledger rows it covers (\`Ledger: <requirement text>\`, one line per row) or carries \`Ledger: none\``];
+	}
+	const errors: string[] = [];
+	const noneCount = values.filter(isNoneForm).length;
+	if (noneCount > 0 && (noneCount !== values.length || values.length > 1)) {
+		errors.push(`${where}: \`Ledger: none\` is the single exception form — it cannot share a ticket with named rows (keep \`Ledger: none\` alone, or drop it and name the rows)`);
+	}
+	const gaps = new Set(rows.filter((r) => r.state === "gap").map((r) => r.text));
+	const numbered = new Set(rows.filter((r) => r.state !== "gap").map((r) => r.text));
+	for (const v of values) {
+		if (isNoneForm(v)) continue;
+		if (v === "") {
+			errors.push(`${where}: an empty \`Ledger:\` line — one line per named row: \`Ledger: <requirement text>\``);
+		} else if (/^\s*(?:-\s*)?\[[ xX]\]/.test(v)) {
+			errors.push(`${where}: \`Ledger:\` value "${v}" carries a checkbox — the value is the requirement text verbatim (the exact string after the \`- [ ] \` prefix)`);
+		} else {
+			const suffix = TICKET_SUFFIX.exec(v);
+			if (suffix) {
+				errors.push(`${where}: \`Ledger:\` value "${v}" carries a ticket suffix — drop \`${v.slice(suffix.index).trim()}\`: the value is the requirement text verbatim`);
+			} else if (gaps.has(v)) {
+				// a named gap row: accepted.
+			} else if (numbered.has(v)) {
+				errors.push(`${where}: \`Ledger:\` names "${v}", which is a ticketed or merged row — a planned ticket names a GAP row only (${source})`);
+			} else {
+				errors.push(`${where}: \`Ledger:\` names "${v}", which is no row of ${source}`);
+			}
+		}
+	}
+	return errors;
+}
+
+/**
+ * The ledger-mode lint (spec-ledger §4, ticket #191). Mode "first": the plan's own
+ * `## Ledger` section must cover every heading (an out-of-scope entry counts), and the
+ * tickets' rows are checked against it. Mode "later": the tickets' rows are checked
+ * against the base ledger and a `## Ledger` section is refused; a base that does not
+ * parse yields the parse error ALONE — the row checks can never run, and a silent skip
+ * would let every `Ledger:` line pass.
+ */
+function ledgerModeErrors(plan: Plan, led: NonNullable<LintOptions["ledger"]>, heads: string[] | undefined): string[] {
+	if (led.mode === "later") {
+		if (!led.base.ok) return [`multipi: ledger: line ${led.base.line}: ${led.base.reason}`];
+		const errors: string[] = [];
+		if (plan.ledger) errors.push("the plan carries a `## Ledger` section — the ledger is on the base now: a later slice's plan has none (the seed already wrote it)");
+		const rows: PlanLedgerRow[] = [];
+		for (const s of led.base.sections) for (const r of s.rows) rows.push({ text: r.text, state: r.state === "gap" ? "gap" : "numbered" });
+		// A base that exists but holds ZERO rows (a file hand-created before the first
+		// seed lands): the mode stays "later", but the error names the empty state —
+		// a plain "no row of the base ledger" reads as a bug when the file has no rows.
+		const source = rows.length === 0 ? "the base ledger (the file exists but holds no rows)" : "the base ledger";
+		for (const t of plan.tickets) errors.push(...ledgerLineErrors(t, rows, source));
+		return errors;
+	}
+	const errors: string[] = [];
+	if (!plan.ledger) {
+		errors.push("the plan has no `## Ledger` section (docs.prd is set and the base has no ledger — the first slice writes the full gap there)");
+	}
+	if (plan.ledger && heads) {
+		const covered = new Set(plan.ledger.entries.map((e) => norm(e.heading)));
+		const wanted = new Set(heads.map(norm));
+		const unmatched = plan.ledger.entries.map((e) => e.heading).filter((c) => !wanted.has(norm(c)));
+		for (const h of heads) {
+			if (covered.has(norm(h))) continue;
+			const near = nearCoverage(h, unmatched);
+			errors.push(`spec heading "${h}": the ledger section does not list it${near ? ` (found "${near}" — write the heading text only, exactly as in the PRD)` : ""}`);
+		}
+	}
+	const rows = plan.ledger?.entries.flatMap((e) => e.rows) ?? [];
+	for (const t of plan.tickets) errors.push(...ledgerLineErrors(t, rows, "the plan's `## Ledger` section"));
+	return errors;
+}
+
 /**
  * Lint a plan (spec §4.2). Returns the errors, each naming the ticket or the heading; [] =
  * green. Classes: (1) a ticket with no criterion / Size / Visual; (2) a duplicate title;
@@ -180,7 +384,10 @@ export const isFoundation = (title: string): boolean => /^design foundation\b/i.
  * (6) a ticket no coverage line names; (7) the design rules; (8) a prose finding of a
  * ticket block when `prose` carries rules (the error names the ticket, the line inside
  * the block, the rule and the quote; a block past the shared 16384-character window is
- * linted to the cut, the cut an error of its own; identical lines carry `[hit i/m]`).
+ * linted to the cut, the cut an error of its own; identical lines carry `[hit i/m]`);
+ * (9) the ledger modes of spec-ledger §4 (ticket #191) — with `ledger`: the `## Ledger`
+ * section and the tickets' `Ledger:` lines (mode "first"), or the base ledger's rows and
+ * the refused section (mode "later"); `docsError` replaces classes 4–6 and 9 alike.
  * Classes 5, 6 and the Coverage half of 4 apply only with `specHeadings`.
  */
 export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
@@ -228,8 +435,11 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 	for (const name of o.unresolved ?? []) {
 		errors.push(`plan.design_direction: cannot resolve \`{{${name}}}\` — the variable has no value (a config error: fix .devloop.json or the variable's file; the analyst cannot fix this)`);
 	}
+	if (o.docsError) errors.push(o.docsError);
 	if (!plan.hasOutOfScope) errors.push("the plan has no `## Out of scope` section");
-	if (o.specHeadings) {
+	if (o.ledger && !o.docsError) {
+		errors.push(...ledgerModeErrors(plan, o.ledger, o.specHeadings));
+	} else if (o.specHeadings && !o.docsError) {
 		if (plan.coverage === null) errors.push("the plan has no `## Coverage` section");
 		else {
 			const titles = new Set(plan.tickets.map((t) => norm(t.title)));
