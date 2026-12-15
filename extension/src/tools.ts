@@ -6,7 +6,7 @@ import { Type, type TSchema } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { allStages, loadConfig, proseRules, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type ProseConfig, type StageSpec } from "./config.ts";
-import { journalEntries } from "./decision.ts";
+import { decisionsCompact, journalEntries } from "./decision.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
 import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
@@ -2711,9 +2711,9 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				let compactNote: string | null = null;
 				if (ctx.cfg.prose !== false) {
 					try {
-						const n = journalEntries(readFileSync(path.join(ctx.cfg.root, "docs", "DECISIONS.md"), "utf8")).length;
-						if (n > ctx.cfg.prose.decisionEntries) {
-							compactNote = `decisions: compact — ${n} entries over the prose.decision_entries budget (${ctx.cfg.prose.decisionEntries}): raise one compaction ticket (scripts/docs-archive.sh journal)`;
+						const entries = journalEntries(readFileSync(path.join(ctx.cfg.root, "docs", "DECISIONS.md"), "utf8"));
+						if (decisionsCompact(entries, ctx.cfg.prose.decisionEntries)) {
+							compactNote = `decisions: compact — ${entries.length} entries over the prose.decision_entries budget (${ctx.cfg.prose.decisionEntries}): raise one compaction ticket (scripts/docs-archive.sh journal)`;
 						}
 					} catch {
 						/* no journal to measure — no line */
