@@ -72,7 +72,6 @@ while IFS=$'\t' read -r ln dt tx; do
   texts+=("$tx")
 done <<<"$(dl_journal_index "$top/$file")"
 count=${#lines[@]}
-total=$(LC_ALL=C awk 'END{print NR}' "$top/$file")
 
 if [ "$count" -le "$budget" ]; then
   say "$file has $count entries, within $budget: nothing to move"
@@ -108,7 +107,6 @@ fi
 first=${lines[0]}
 last=${lines[move - 1]}
 moved=$((last - first + 1))
-kept=$((total - moved))
 from=${dates[0]}
 to=${dates[move - 1]}
 stem=docs/archive/DECISIONS-${from}--${to}
@@ -119,7 +117,7 @@ while [ -e "$top/$name" ]; do
   n=$((n + 1))
 done
 
-say "$file has $count entries, over $budget: $([ -n "$apply" ] && echo moving || echo would move) $move entries (lines ${first}-${last}) to $name, keeping $kept lines"
+say "$file has $count entries, over $budget: $([ -n "$apply" ] && echo moving || echo would move) $move entries (lines ${first}-${last}) to $name, keeping $((count - move)) entries"
 for ((i = 0; i < move; i++)); do say "  ${texts[i]}"; done
 if [ "$((count - move))" -gt "$budget" ]; then
   say "$file stays over $budget: the entries around the Standing decisions section cannot move"
