@@ -485,6 +485,29 @@ test("#191 lint mode 2: an unparseable base ledger emits the ledger.sh rc-3 word
 	]);
 });
 
+test("#191 lint mode 2: a base ledger file that exists but holds ZERO rows names the empty state in the row error — the mode stays 'later', nothing passes silently", () => {
+	const empty = parseLedger("");
+	assert.ok(empty.ok, "fixture: an empty file parses with zero rows");
+	const errs = lintPlan(parsePlan(laterSlicePlan()), { specHeadings: PRD_HEADS, ledger: { mode: "later", base: empty } });
+	// The `Ledger: none` ticket still passes; the one named row fails — and the error
+	// says WHY: the file is there but empty, not a mysterious "no row".
+	assert.equal(errs.length, 1);
+	assert.match(errs[0], /ticket "Build caves": `Ledger:` names "Caves appear below layer 10", which is no row of the base ledger/);
+	assert.match(errs[0], /holds no rows/);
+});
+
+test("#191 lint mode 1: a BACKTICKED out-of-scope entry covers its PRD heading — the heading part is normalized AFTER the arrow split, and the coverage parser agrees on the same shape", () => {
+	const backticked = FIRST_SLICE_PLAN.replace("## Multiplayer → out of scope: PRD §9 Future", "## `Multiplayer` → out of scope: PRD §9 Future");
+	const p = parsePlan(backticked);
+	assert.equal(p.ledger!.entries.find((e) => e.outOfScope)?.heading, "Multiplayer");
+	assert.deepEqual(lintPlan(p, FIRST), []);
+	// Parity leg: the identical backticked shape in `## Coverage` parses to the same
+	// heading — the two surfaces never disagree on an entry shape the brief tolerates.
+	const cov = parsePlan("## Coverage\n- `Multiplayer` → out of scope: PRD §9 Future\n");
+	assert.equal(cov.coverage![0].heading, "Multiplayer");
+	assert.equal(cov.coverage![0].heading, p.ledger!.entries.find((e) => e.outOfScope)!.heading);
+});
+
 test("#191 lint: a focus plan is exempt from BOTH ledger modes — the exemption keys off the focus parameter, never docs.prd", () => {
 	const focusPlan = parsePlan(`${ticket("Only")}\n## Out of scope\n- none\n`);
 	// docs.prd set + a ledger on the base, focus dispatch: the call site passes NO ledger
