@@ -97,7 +97,9 @@ wait_for() {
 # suite had NO cleanup at all, and ~270 dirs drove /tmp's inodes to 100% (ticket #224).
 # The fixtures drive tests/smoke-scratch.sh — the SAME code path the suite's own init uses.
 # The sweep fixture: old roots die; young roots, foreign prefixes and files live. The trap
-# fixtures: a normally-exiting run AND a SIGTERM'd run both leave no root behind.
+# fixtures: a normally-exiting run AND a SIGTERM'd run both leave no root behind. The (c)
+# fixtures extend the trap pins to the d3 leg's FOREIGN fixture (#227 review round 1). The
+# (c2) fixture pins the teardown's self-retirement (#227 review round 2).
 
 # (a) The sweep. Four fixtures: an old smoke root, a young smoke root, an old
 # multipi-ledger.* root, and an OLD plain FILE named multipi-smoke.not-a-dir. The file is a
@@ -167,6 +169,130 @@ expect "a SIGTERM'd run exits 143" "143" "$term_rc"
 [ -n "$term_work" ] && [ ! -e "$term_work" ] &&
   pass "a SIGTERM'd run removes its own scratch root" ||
   fail "the scratch root survived SIGTERM: $term_work"
+
+# (c) The foreign fixture's crash-path coverage (ticket #227, review round 1). The (d3)
+# leg spawns a FOREIGN watch daemon and a fixture root OUTSIDE this run's scratch. A run
+# that died between spawn and teardown leaked both forever: no trap covered them, and the
+# sweep matches a different prefix. The fix publishes them as FOREIGN_WD / FOREIGN_HOME;
+# the four traps tear them down. These fixtures drive that SAME public surface: a driver
+# inits through the lib, publishes the foreign fixture like the leg does, then takes the
+# suite's own SIGTERM. After the driver exits, the daemon must be dead and the root gone.
+# LIMIT: a SIGKILLed suite runs NOTHING. Reclaiming after SIGKILL needs an init-time
+# pidfile sweep — recorded future work, not built here.
+foreign_pin_driver="$work/foreign-trap-driver.sh"
+cat >"$foreign_pin_driver" <<EOF
+#!/usr/bin/env bash
+. "$plugin/tests/smoke-scratch.sh"
+smoke_scratch_init || exit 1
+FOREIGN_HOME="\$1"
+mkdir -p "\$FOREIGN_HOME/project" || exit 1
+# The daemon derives its state dir as MULTIPI_HOME/<repo basename of the cwd>, and it
+# requires a git repo there — the (d3) leg spawns from \$work/project, so its pidfile
+# lands at project/watch.pid. Mirror that geometry exactly.
+git init -q "\$FOREIGN_HOME/project" || exit 1
+cd "\$FOREIGN_HOME/project" || exit 1
+env MULTIPI_HOME="\$FOREIGN_HOME" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 &
+FOREIGN_WD=\$!
+i=0
+while [ "\$i" -lt 50 ] && [ ! -s "\$FOREIGN_HOME/project/watch.pid" ]; do sleep 0.1; i=\$((i + 1)); done
+[ -s "\$FOREIGN_HOME/project/watch.pid" ] || exit 1
+printf '%s\n' "\$SMOKE_WORK" >"\$3"
+printf '%s\n' "\$FOREIGN_WD" >"\$2"
+while :; do sleep 0.2; done
+EOF
+
+mkdir -p "$work/foreign-pin-tmp"
+foreign_pin_home="$work/foreign-pin-tmp/foreign-home"
+rm -f "$work/foreign-pin-wd.txt" "$work/foreign-pin-work.txt"
+TMPDIR="$work/foreign-pin-tmp" bash "$foreign_pin_driver" "$foreign_pin_home" \
+  "$work/foreign-pin-wd.txt" "$work/foreign-pin-work.txt" >/dev/null 2>&1 &
+fpin_pid=$!
+wait_for 10000 test -s "$work/foreign-pin-wd.txt" \
+  || fail "the foreign-trap driver never reported its daemon pid"
+fpin_wd=$(cat "$work/foreign-pin-wd.txt" 2>/dev/null)
+fpin_work=$(cat "$work/foreign-pin-work.txt" 2>/dev/null)
+kill -TERM "$fpin_pid" 2>/dev/null
+wait "$fpin_pid"
+_i=0
+while [ "$_i" -lt 50 ] && [ -n "$fpin_wd" ] && kill -0 "$fpin_wd" 2>/dev/null; do sleep 0.1; _i=$((_i + 1)); done
+[ -n "$fpin_work" ] && [ ! -e "$fpin_work" ] &&
+  pass "the extended trap still removes the driver's OWN scratch root (the #224 body)" ||
+  fail "the driver's own scratch root survived the extended trap: $fpin_work"
+[ -n "$fpin_wd" ] && ! kill -0 "$fpin_wd" 2>/dev/null &&
+  pass "the trap-driven teardown killed the FOREIGN watch daemon (review-227)" ||
+  fail "the FOREIGN watch daemon survived the trap-driven teardown (the review-227 leak)"
+[ ! -e "$foreign_pin_home" ] &&
+  pass "the trap-driven teardown removed the FOREIGN fixture root" ||
+  fail "the FOREIGN fixture root survived the trap-driven teardown: $foreign_pin_home"
+# Backstop: a red run must not leak the very fixture it pins.
+kill -9 "$fpin_wd" 2>/dev/null || true
+rm -rf "$foreign_pin_home"
+
+# The guard (review-227): a run that never published the fixture touches no stale path.
+# A decoy wearing the fixture's NAME under TMPDIR must survive a TERM'd run that published
+# nothing — the teardown acts only on this run's own published variables.
+foreign_decoy="${TMPDIR:-/tmp}/multipi-foreign-fixture.decoy.$$"
+mkdir -p "$foreign_decoy"
+printf 'decoy' >"$foreign_decoy/marker"
+cat >"$work/foreign-nospawn-driver.sh" <<EOF
+#!/usr/bin/env bash
+. "$plugin/tests/smoke-scratch.sh"
+smoke_scratch_init || exit 1
+printf '%s\n' "\$SMOKE_WORK" >"$work/foreign-nospawn-path.txt"
+while :; do sleep 0.2; done
+EOF
+rm -f "$work/foreign-nospawn-path.txt"
+bash "$work/foreign-nospawn-driver.sh" >/dev/null 2>&1 & fnsp_pid=$!
+wait_for 10000 test -f "$work/foreign-nospawn-path.txt" \
+  || fail "the never-spawn driver never started"
+kill -TERM "$fnsp_pid" 2>/dev/null
+wait "$fnsp_pid"
+[ -f "$foreign_decoy/marker" ] &&
+  pass "a run that published no fixture spares a stale foreign-named decoy (the tight guard)" ||
+  fail "the TERM'd run touched the stale decoy — the guard regressed"
+rm -rf "$foreign_decoy"
+
+# (c2) The self-retiring teardown (ticket #227, review round 2). The leg's old shape was two
+# statements: call the teardown, THEN unset the publication. A signal landing in that gap
+# re-entered a trap with the just-retired pid still set. A reaped pid can be recycled onto an
+# innocent process, which the trap would then TERM.
+# The fix moves the unset INTO the function, as its last act: any later trap reads empty
+# variables and the guard no-ops. This driver publishes a disposable fixture and calls the
+# teardown directly — the leg's happy-path shape. It pins both sides of the invariant.
+# The publication is UNSET after the call, and a teardown re-entered after retirement
+# touches nothing — the decoy at the retired root survives the second call.
+retire_driver="$work/foreign-retire-driver.sh"
+cat >"$retire_driver" <<EOF
+#!/usr/bin/env bash
+# Publishes a disposable fixture shaped like the d3 leg's (a pid + a root), then calls
+# the teardown directly. Reports the publication state as tokens, then re-enters the
+# teardown with a decoy at the retired root. No daemon: a disposable sleep is the pid,
+# and the teardown TERM-waits-KILLs and reaps it. The suite turns each token into a pin.
+. "$plugin/tests/smoke-scratch.sh"
+FOREIGN_HOME="\$1"
+mkdir -p "\$FOREIGN_HOME" || exit 1
+sleep 30 & FOREIGN_WD=\$!
+smoke_scratch_foreign_teardown
+[ -z "\${FOREIGN_WD+set}" ] && [ -z "\${FOREIGN_HOME+set}" ] && echo RETIRE=OK || echo RETIRE=LEAK
+# The re-entry shape a late signal takes after retirement: both variables read empty, so the
+# second call must be a silent no-op. The decoy sits at the retired root, addressed by the
+# driver's own argument (the variable is gone by design). It must survive the second call.
+mkdir -p "\$1/reentry"
+printf 'decoy' >"\$1/reentry/marker"
+smoke_scratch_foreign_teardown
+[ -f "\$1/reentry/marker" ] && echo REENTRY=OK || echo REENTRY=HARM
+EOF
+rm -f "$work/retire-out.txt"
+bash "$retire_driver" "$work/retire-home" >"$work/retire-out.txt" 2>&1
+retire_got=$(cat "$work/retire-out.txt" 2>/dev/null | tr '\n' ' ')
+[ "$(grep -c '^RETIRE=OK$' "$work/retire-out.txt" 2>/dev/null)" = 1 ] &&
+  pass "the foreign teardown self-retires: both publication variables are UNSET after a direct call (review-227 r2)" ||
+  fail "the foreign teardown left a publication variable set — the recycled-pid window (got: $retire_got)"
+[ "$(grep -c '^REENTRY=OK$' "$work/retire-out.txt" 2>/dev/null)" = 1 ] &&
+  pass "a teardown re-entered after retirement is a silent no-op: the decoy at the retired root survives (review-227 r2)" ||
+  fail "a teardown re-entered after retirement acted on the fixture — the empty-guard regressed (got: $retire_got)"
+# Backstop: a red run must not leak the decoy's parent root.
+rm -rf "$work/retire-home"
 
 # The project: one source file, a check that fails when the source contains BROKEN.
 git init -q --bare "$work/origin.git"
@@ -6289,6 +6415,65 @@ if wait_for 200 [ -f "$work/lv-waitfor-never" ]; then
 else
   pass "bounded poll: a condition that never arrives exhausts the 200 ms bound with rc 1 (finite, no hang)"
 fi
+# --- concurrent-run isolation of the watch-daemon pins (ticket #227) --------------------
+# Every fixture daemon this suite starts carries its ownership in MULTIPI_HOME: a path
+# under this run's private scratch root ($work — one mktemp per run). The old hygiene
+# lines killed by a MACHINE-WIDE cmdline pattern (`pkill -f 'multipi-watch.sh --daemon
+# --interval 1'`): two concurrent smoke runs on one host killed each other's daemons
+# mid-run — symmetric spurious FAILs on untouched sections, and failures that LOOKED like
+# product defects (the two 2026-12-14 incidents). Every count and kill below resolves
+# candidates through /proc and keeps ONLY processes whose MULTIPI_HOME is under $work:
+# a foreign suite's daemon can never match, however identical its cmdline. /proc is the
+# same surface the product's own pidfile identity check reads (lv_watch_daemon). The
+# reads are pure bash (no per-pid fork): the count feeds a 0.2 s poll loop.
+lv_owned_pids() { # lv_owned_pids FRAGMENT — one pid per line: every process whose
+  # cmdline carries FRAGMENT (literal substring) AND whose MULTIPI_HOME is under this
+  # run's scratch root. A process outside the root — a foreign suite's — is never listed,
+  # whatever its cmdline (#227). An unreadable environ (another user's process) reads as
+  # unowned: exclusion is the fail-safe direction.
+  local frag=$1 p arg cmd mh
+  for p in /proc/[0-9]*; do
+    p=${p#/proc/}
+    cmd=
+    while IFS= read -r -d '' arg; do cmd+="$arg "; done 2>/dev/null <"/proc/$p/cmdline" || continue
+    case "$cmd" in
+      *"$frag"*) ;;
+      *) continue ;;
+    esac
+    mh=
+    while IFS= read -r -d '' arg; do
+      case "$arg" in
+        MULTIPI_HOME=*) mh=${arg#MULTIPI_HOME=} ;;
+      esac
+    done 2>/dev/null <"/proc/$p/environ" || continue
+    case "$mh" in
+      "$work"/*) printf '%s\n' "$p" ;;
+    esac
+  done
+}
+daemon_loop_count() { # 0-safe: an empty candidate list counts 0 — pgrep -fc's contract
+  # (it PRINTS 0 at zero matches), ownership-scoped per #227.
+  local n=0 p
+  while read -r p; do n=$((n + 1)); done < <(lv_owned_pids 'multipi-watch.sh --daemon --interval 1')
+  printf '%s' "$n"
+}
+lv_hygiene_kill() { # lv_hygiene_kill FRAGMENT — TERM then a bounded KILL to every watch
+  # daemon THIS run owns (lv_owned_pids): the hygiene goal is unchanged — no stray daemon
+  # leaks past the section — but the signal set is ownership-scoped: a foreign suite's
+  # matching process is never signalled (#227).
+  local frag=$1 p _i alive
+  while read -r p; do kill "$p" 2>/dev/null || true; done < <(lv_owned_pids "$frag")
+  _i=0
+  while [ "$_i" -lt 25 ]; do
+    alive=0
+    while read -r p; do kill -0 "$p" 2>/dev/null && alive=1; done < <(lv_owned_pids "$frag")
+    [ "$alive" = 0 ] && return 0
+    sleep 0.2
+    _i=$((_i + 1))
+  done
+  while read -r p; do kill -9 "$p" 2>/dev/null || true; done < <(lv_owned_pids "$frag")
+}
+
 # (d) watch --daemon: single instance, the pidfile, and a loop that actually checks
 unset LV_NOW   # wall clock for the daemon (LV_NOW only bound the one-shot runs above)
 mkstate idle 1000 0 0
@@ -6307,12 +6492,6 @@ echo "$dl_daemon_second" | grep -qF "already running" && pass "watch daemon: the
 # (or a first-1 poll) is racy under load. Require the count to hold at exactly 1 across
 # CONSECUTIVE reads inside a bound: the steady state is one persistent loop; anything else
 # is the startup/teardown transient, which consecutive-stable reads outlast.
-daemon_loop_count() { # 0-safe: pgrep -fc PRINTS 0 and exits 1 at zero matches, so a
-  # `|| echo 0` backstop would double-print ("0\n0") — capture rc, don't append.
-  local n
-  n=$(pgrep -fc 'multipi-watch.sh --daemon --interval 1' 2>/dev/null) || n=0
-  printf '%s' "$n"
-}
 settle_one_loop() { # settle_one_loop — 0 once the count is 1 for 5 consecutive 0.2s reads
   local stable=0 i=0
   while [ "$i" -lt 50 ]; do
@@ -6348,7 +6527,7 @@ while [ "$_i" -lt 25 ] && kill -0 "$WD_PID" 2>/dev/null; do sleep 0.2; _i=$((_i 
 kill -9 "$WD_PID" 2>/dev/null || true
 wait "$WD_PID" 2>/dev/null || true
 [ -f "$lvstate/watch.pid" ] && fail "the daemon left its pidfile behind" || pass "watch daemon: the pidfile is released on exit"
-pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true   # no stragglers may leak past this section
+lv_hygiene_kill 'multipi-watch.sh --daemon --interval 1'   # no stragglers may leak past this section (#227: ownership-scoped)
 # (d2) watch --daemon: the pidfile is VERSION-STAMPED (ticket #149). The incident: a
 # resident daemon predates the script that would replace it — bash parses the script once
 # at startup, and a liveness-only pidfile can never notice. The pidfile becomes one line
@@ -6590,7 +6769,7 @@ expect "watch daemon zero step: a zero poll step is refused with rc 4 (usage cla
 expect "watch daemon zero step: no daemon loop was started" "0" "$(daemon_loop_count)"
 u8=0; u8=$(grep -cF 'UPGRADE' "$wl" 2>/dev/null) || u8=0
 expect "watch daemon zero step: a refused launch leaves no UPGRADE side effects" "0" "$u8"
-pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true   # no stragglers may leak past this section
+lv_hygiene_kill 'multipi-watch.sh --daemon --interval 1'   # no stragglers may leak past this section (#227: ownership-scoped)
 # (d2b) the #153 daemon lifecycle boundary: the daemon is repo-owned, not launcher-owned —
 # a DEAD pidfile (a crashed predecessor / a launcher's corpse) is swept at the next launch
 # and the new daemon takes ownership; a LIVE pidfile is never stolen (pinned above).
@@ -6610,7 +6789,7 @@ while [ "$_i" -lt 25 ] && kill -0 "$WD3_PID" 2>/dev/null; do sleep 0.2; _i=$((_i
 kill -9 "$WD3_PID" 2>/dev/null || true
 wait "$WD3_PID" 2>/dev/null || true
 [ -f "$lvstate/watch.pid" ] && fail "watch daemon (stale pidfile): the pidfile leaked" || pass "watch daemon (stale pidfile): the pidfile is released on exit"
-pkill -f 'multipi-watch.sh --daemon --interval 1' 2>/dev/null || true
+lv_hygiene_kill 'multipi-watch.sh --daemon --interval 1'
 # (e) watch --daemon + a malformed clock seam (#80, the #78 review tail): the daemon loop's
 # CHECK-FAILED used to re-invoke lv_now, re-emitting the SAME refusal line a second time onto
 # the daemon's (dropped) stderr while one_shot's own stderr redirect had already parked it in
@@ -6640,8 +6819,55 @@ while [ "$_i" -lt 25 ] && kill -0 "$WD2_PID" 2>/dev/null; do sleep 0.2; _i=$((_i
 kill -9 "$WD2_PID" 2>/dev/null || true
 wait "$WD2_PID" 2>/dev/null || true
 [ -f "$lvstate/watch.pid" ] && fail "watch daemon (bad clock): the pidfile leaked" || pass "watch daemon (bad clock): the pidfile is released on exit"
-pkill -f 'multipi-watch.sh --daemon --interval 2' 2>/dev/null || true
+lv_hygiene_kill 'multipi-watch.sh --daemon --interval 2'
 rm -f "$DERR"
+
+# (d3) concurrent-run collision (ticket #227): the two 2026-12-14 incidents — two smoke
+# suites on one host, each killing the other's watch daemon by the machine-wide pattern
+# (`pkill -f` over a cmdline fragment any suite's daemon carries). Symmetric spurious
+# FAILs on untouched sections, and a failure that LOOKS like a product defect. The leg
+# pins the regression from BOTH sides: the FOREIGN daemon (same cmdline fragment, a state
+# root outside this run's scratch) is invisible to the loop count and SURVIVES this run's
+# cleanup; this run's OWN daemon does not. Pre-fix the count saw 2 and the machine-wide
+# kill took the foreign daemon with it — the leg fails.
+lvfresh
+mkstate idle 1000 0 0
+# The foreign fixture root is a SIBLING of this run's scratch root: unique per run
+# (it carries the run's mktemp suffix), outside $work — that is what makes it foreign.
+# The sweep never touches it (different prefix); this leg removes it at the end.
+FOREIGN_HOME="${TMPDIR:-/tmp}/multipi-foreign-fixture.${work##*.}"
+if mkdir -p "$FOREIGN_HOME/project" 2>/dev/null; then
+  env MULTIPI_HOME="$FOREIGN_HOME" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & FOREIGN_WD=$!
+  wait_for 5000 pidfile_stamped "$FOREIGN_HOME/project/watch.pid" \
+    || fail "concurrent-run collision: the foreign fixture daemon never started"
+  env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & COLLIDE_WD=$!
+  wait_for 5000 pidfile_mine "$lvstate/watch.pid" "$COLLIDE_WD" \
+    || fail "concurrent-run collision: the local fixture daemon never started"
+  expect "concurrent-run collision: the loop count sees only this run's daemon (the foreign one is invisible)" "1" "$(daemon_loop_count)"
+  lv_hygiene_kill 'multipi-watch.sh --daemon --interval 1'
+  kill -0 "$FOREIGN_WD" 2>/dev/null \
+    && pass "concurrent-run collision: the foreign suite's daemon SURVIVES this run's cleanup" \
+    || fail "concurrent-run collision: cleanup killed the FOREIGN suite's daemon (the 2026-12-14 collision)"
+  kill -0 "$COLLIDE_WD" 2>/dev/null \
+    && fail "concurrent-run collision: cleanup spared this run's OWN daemon (a stray-daemon leak)" \
+    || pass "concurrent-run collision: this run's OWN daemon did not survive cleanup"
+  [ -f "$lvstate/watch.pid" ] \
+    && fail "concurrent-run collision: the own daemon left its pidfile behind" \
+    || pass "concurrent-run collision: the own daemon's pidfile was released with it"
+  # Teardown: the foreign fixture is MINE to remove (created above, outside this run's
+  # scratch root). The shared teardown TERM-s, waits bounded, KILL-s, drops the root, then
+  # UNSETS both variables — its last act. The run's four traps call the SAME function on
+  # every exit path. A run that dies between spawn and here no longer leaks the daemon or
+  # the root (review-227).
+  # LIMIT: a SIGKILLed suite runs NOTHING. Reclaiming after SIGKILL needs an init-time
+  # pidfile sweep — recorded future work, not built here.
+  # The self-retiring unset closes the old two-statement gap. A signal landing after the
+  # call re-enters a trap that reads empty variables and no-ops. A pid the kernel
+  # recycles onto an innocent process never meets the trap later (review-227 round 2).
+  smoke_scratch_foreign_teardown
+else
+  fail "concurrent-run collision: the foreign fixture root could not be created at $FOREIGN_HOME"
+fi
 
 # (f) blocked-ticket surfacing (ticket #104): the blocked-age wake — an open dl/blocked
 # ticket older than MULTIPI_WATCH_BLOCKED_MS (default 4h) is woken once per ticket per
