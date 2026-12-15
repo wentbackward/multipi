@@ -160,24 +160,24 @@ test("the stale sweep removes an aged root, read-only nesting included, and spar
 		// The #224 smoke-sweep fixture geometry, adapted to the unit prefix.
 		const aged = (Date.now() - 25 * 3600 * 1000) / 1000;
 		const stamp = (p: string): void => utimesSync(p, aged, aged);
-		mkdirSync(path.join(sb, "multipi-unit.old111", "nested"), { recursive: true });
-		writeFileSync(path.join(sb, "multipi-unit.old111", "nested", "blob"), "x\n");
-		mkdirSync(path.join(sb, "multipi-unit.young222"));
+		mkdirSync(path.join(sb, "multipi-unit-old111", "nested"), { recursive: true });
+		writeFileSync(path.join(sb, "multipi-unit-old111", "nested", "blob"), "x\n");
+		mkdirSync(path.join(sb, "multipi-unit-young222"));
 		mkdirSync(path.join(sb, "multipi-smoke.old333"));
 		mkdirSync(path.join(sb, "multipi-ledger.old444"));
-		writeFileSync(path.join(sb, "multipi-unit.not-a-dir"), "blob");
-		chmodSync(path.join(sb, "multipi-unit.old111", "nested"), 0o555);
+		writeFileSync(path.join(sb, "multipi-unit-not-a-dir"), "blob");
+		chmodSync(path.join(sb, "multipi-unit-old111", "nested"), 0o555);
 		// Stamp the roots LAST: creating the nesting above bumped their own mtimes (#224).
-		stamp(path.join(sb, "multipi-unit.old111"));
+		stamp(path.join(sb, "multipi-unit-old111"));
 		stamp(path.join(sb, "multipi-smoke.old333"));
 		stamp(path.join(sb, "multipi-ledger.old444"));
-		stamp(path.join(sb, "multipi-unit.not-a-dir"));
+		stamp(path.join(sb, "multipi-unit-not-a-dir"));
 		sweepStale()(sb, Date.now());
-		assert.ok(!existsSync(path.join(sb, "multipi-unit.old111")), "an aged root must go, chmod-then-rm");
-		assert.ok(existsSync(path.join(sb, "multipi-unit.young222")), "a young root may belong to a live run");
+		assert.ok(!existsSync(path.join(sb, "multipi-unit-old111")), "an aged root must go, chmod-then-rm");
+		assert.ok(existsSync(path.join(sb, "multipi-unit-young222")), "a young root may belong to a live run");
 		assert.ok(existsSync(path.join(sb, "multipi-smoke.old333")), "another tool's prefix is never touched");
 		assert.ok(existsSync(path.join(sb, "multipi-ledger.old444")), "another tool's prefix is never touched");
-		assert.ok(existsSync(path.join(sb, "multipi-unit.not-a-dir")), "a name-matching FILE is not scratch");
+		assert.ok(existsSync(path.join(sb, "multipi-unit-not-a-dir")), "a name-matching FILE is not scratch");
 	} finally {
 		drop(sb);
 	}
@@ -186,12 +186,12 @@ test("the stale sweep removes an aged root, read-only nesting included, and spar
 test("a fresh run's init sweeps the aged orphan a killed run left", () => {
 	const sb = sandbox();
 	try {
-		mkdirSync(path.join(sb, "multipi-unit.orphan", "nested"), { recursive: true });
-		writeFileSync(path.join(sb, "multipi-unit.orphan", "nested", "blob"), "x\n");
-		mkdirSync(path.join(sb, "multipi-unit.young"));
+		mkdirSync(path.join(sb, "multipi-unit-orphan", "nested"), { recursive: true });
+		writeFileSync(path.join(sb, "multipi-unit-orphan", "nested", "blob"), "x\n");
+		mkdirSync(path.join(sb, "multipi-unit-young"));
 		const aged = (Date.now() - 25 * 3600 * 1000) / 1000;
-		utimesSync(path.join(sb, "multipi-unit.orphan", "nested"), aged, aged);
-		utimesSync(path.join(sb, "multipi-unit.orphan"), aged, aged);
+		utimesSync(path.join(sb, "multipi-unit-orphan", "nested"), aged, aged);
+		utimesSync(path.join(sb, "multipi-unit-orphan"), aged, aged);
 		// A bare import: the module's init sweep is the code under test. No git needed.
 		const script = writeScript(sb, `import ${JSON.stringify(fixturesPath)};\n`);
 		const res = spawnSync(process.execPath, [script], {
@@ -200,8 +200,8 @@ test("a fresh run's init sweeps the aged orphan a killed run left", () => {
 			timeout: 60_000,
 		});
 		assert.equal(res.status, 0, `the init run must succeed: ${res.stderr}`);
-		assert.ok(!existsSync(path.join(sb, "multipi-unit.orphan")), "the aged orphan must be swept at init");
-		assert.ok(existsSync(path.join(sb, "multipi-unit.young")), "a young root survives the init sweep");
+		assert.ok(!existsSync(path.join(sb, "multipi-unit-orphan")), "the aged orphan must be swept at init");
+		assert.ok(existsSync(path.join(sb, "multipi-unit-young")), "a young root survives the init sweep");
 	} finally {
 		drop(sb);
 	}
