@@ -1106,6 +1106,12 @@ The five named checks — `ts`, `unit` (`node --test tests/unit/*.test.ts`, INCL
 freshness pins), `smoke`, `hygiene`, `shellcheck` — live in the repo's `.devloop.json` and are
 what the batch gate runs.
 
+The smoke suite keeps ONE scratch root: `${TMPDIR:-/tmp}/multipi-smoke.XXXXXX`. Traps remove
+it on every exit path — normal exit and INT/TERM/HUP alike. A SIGKILL skips traps, so every
+init also sweeps roots older than 24 h (the backstop for the loop's documented OOM deaths).
+`TMPDIR` relocates the whole scratch, root and nested tool temps together. See
+`tests/smoke-scratch.sh` (ticket #224).
+
 The **batch gate** (`devloop_gate` / `gate-train.sh`) runs the checks from the MAIN repo's
 `.devloop.json` ONCE per train — never per branch — in the gate worktree, heavy checks through
 `heavy.sh`, the scenario stage last (store on). Whenever `docs.prd` is set a built-in `ledger`

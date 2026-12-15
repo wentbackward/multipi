@@ -5,13 +5,22 @@
 # contract, ticket #68) — its absence is a "broken test environment" (the pin fails loudly), not a
 # vacuous pass. Run: bash tests/smoke.sh
 #
+# Scratch-root policy (#224): the run's workdir is removed by traps on every exit path —
+# normal exit, INT/TERM/HUP. Roots older than 24 h are swept at init; that is the SIGKILL
+# backstop. TMPDIR relocates the whole scratch. See tests/smoke-scratch.sh.
+#
 # The suite scrubs the dogfood policy shims off its OWN PATH before the first git call (ticket
 # #151, authority separation): it IS the loop's verification, and the shims deny the fixtures'
 # throwaway (foreign) repo git ops. The P3 section re-arms explicitly, per invocation, on its
 # own fixture's shim dir.
 set -u
 plugin=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-work=$(mktemp -d "${TMPDIR:-/tmp}/multipi-smoke.XXXXXX")
+# Scratch-root policy (#224): the lib sweeps stale roots, mktemps THIS run's root and arms
+# the EXIT/INT/TERM/HUP cleanup traps. TMPDIR relocates the whole scratch (root + nested
+# tool temps) — deliberately no root-only seam (docs/DECISIONS.md 2026-12-14).
+. "$plugin/tests/smoke-scratch.sh"
+smoke_scratch_init || exit 1
+work="$SMOKE_WORK"
 export MULTIPI_HOME="$work/home" MULTIPI_LOCK_DIR="$work/locks" MULTIPI_GH_SETTLE_SECONDS=0
 export FAKE_GH_DIR="$work/gh" GIT_CONFIG_GLOBAL="$work/gitconfig"
 
@@ -82,6 +91,82 @@ wait_for() {
   done
   return 1
 }
+
+# --- scratch-root policy (#224): the sweep and the exit traps -----------------------
+# The residue this pins: every smoke run used to LEAK its multipi-smoke.* workdir. The
+# suite had NO cleanup at all, and ~270 dirs drove /tmp's inodes to 100% (ticket #224).
+# The fixtures drive tests/smoke-scratch.sh — the SAME code path the suite's own init uses.
+# The sweep fixture: old roots die; young roots, foreign prefixes and files live. The trap
+# fixtures: a normally-exiting run AND a SIGTERM'd run both leave no root behind.
+
+# (a) The sweep. Four fixtures: an old smoke root, a young smoke root, an old
+# multipi-ledger.* root, and an OLD plain FILE named multipi-smoke.not-a-dir. The file is a
+# candidate on name AND age. Only two type filters stand between it and rm -rf: `-type d` in
+# the find, and the `[ -d ]` guard in smoke_scratch_rm. A pre-review fixture named not-a-dir
+# matched no glob, so the leg could never fail (review-224, vacuous pin). The old smoke root's
+# nested dir is READ-ONLY and holds a file. Git's 555 object dirs are that real-world case:
+# a plain rm -rf fails on them (rc 1, tree left behind).
+sweep_fixture="$work/sweep-fixture"
+mkdir -p "$sweep_fixture/multipi-smoke.old111/nested" \
+         "$sweep_fixture/multipi-smoke.young222" \
+         "$sweep_fixture/multipi-ledger.old333"
+printf 'blob' >"$sweep_fixture/multipi-smoke.old111/nested/blob"
+touch "$sweep_fixture/multipi-smoke.not-a-dir"
+chmod 555 "$sweep_fixture/multipi-smoke.old111/nested"
+# The root's own mtime is what the age gate reads — stamp it LAST (creating the nested
+# dir above bumped it to now). The fixture FILE gets the same stamp: age membership is what
+# puts it in the sweep's candidate set, so only the type filters can spare it.
+touch -d '25 hours ago' "$sweep_fixture/multipi-smoke.old111" "$sweep_fixture/multipi-ledger.old333" "$sweep_fixture/multipi-smoke.not-a-dir"
+smoke_sweep_stale "$sweep_fixture"
+[ ! -e "$sweep_fixture/multipi-smoke.old111" ] &&
+  pass "the sweep removes a smoke root older than the age, read-only nesting included" ||
+  fail "the sweep left an old smoke root behind (read-only nesting defeats rm?)"
+[ -d "$sweep_fixture/multipi-smoke.young222" ] &&
+  pass "the sweep never touches a root younger than the age" ||
+  fail "the sweep deleted a YOUNG smoke root"
+[ -d "$sweep_fixture/multipi-ledger.old333" ] &&
+  pass "the sweep spares another tool's scratch (multipi-ledger.*)" ||
+  fail "the sweep deleted a multipi-ledger root — the name match is too broad"
+[ -f "$sweep_fixture/multipi-smoke.not-a-dir" ] &&
+  pass "the sweep spares a name-matching FILE (non-directory)" ||
+  fail "the sweep deleted the name-matching file — a type filter regressed"
+
+# (b) The traps. A driver inits through the lib, then exits or spins until TERMed. It
+# reports its root path OUTSIDE the root, so the path survives the cleanup it is about to
+# undergo. Both fates must leave NO root behind. The TERM fate keeps the conventional exit
+# 143 (128+15).
+trap_driver="$work/trap-driver.sh"
+cat >"$trap_driver" <<EOF
+#!/usr/bin/env bash
+. "$plugin/tests/smoke-scratch.sh"
+smoke_scratch_init || exit 1
+printf '%s\n' "\$SMOKE_WORK" >"$work/trap-driver-path.txt"
+touch "\$SMOKE_WORK/ready"
+[ "\$1" = term ] && { while :; do sleep 0.2; done; }
+exit 0
+EOF
+chmod +x "$trap_driver"
+
+mkdir -p "$work/trap-normal-tmp"
+rm -f "$work/trap-driver-path.txt"
+TMPDIR="$work/trap-normal-tmp" bash "$trap_driver" normal >/dev/null 2>&1; normal_rc=$?
+normal_work=$(cat "$work/trap-driver-path.txt" 2>/dev/null)
+expect "the trap driver exits 0 on the normal path" "0" "$normal_rc"
+[ -n "$normal_work" ] && [ ! -e "$normal_work" ] &&
+  pass "a normally-exiting run removes its own scratch root" ||
+  fail "the scratch root survived a normal exit: $normal_work"
+
+mkdir -p "$work/trap-term-tmp"
+rm -f "$work/trap-driver-path.txt"
+TMPDIR="$work/trap-term-tmp" bash "$trap_driver" term >/dev/null 2>&1 & term_pid=$!
+wait_for 10000 test -f "$work/trap-driver-path.txt" || fail "the TERM driver never reported its root"
+term_work=$(cat "$work/trap-driver-path.txt" 2>/dev/null)
+kill -TERM "$term_pid" 2>/dev/null
+wait "$term_pid"; term_rc=$?
+expect "a SIGTERM'd run exits 143" "143" "$term_rc"
+[ -n "$term_work" ] && [ ! -e "$term_work" ] &&
+  pass "a SIGTERM'd run removes its own scratch root" ||
+  fail "the scratch root survived SIGTERM: $term_work"
 
 # The project: one source file, a check that fails when the source contains BROKEN.
 git init -q --bare "$work/origin.git"
@@ -8826,5 +8911,7 @@ fi
 git -C "$GP" checkout -q main
 cd "$work/project" || exit 1
 
-echo "smoke: $passed passed, $failed failed (work dir $work)"
+echo "smoke: $passed passed, $failed failed"
+# (The scratch root is removed by the EXIT trap a moment later — naming it here would
+# promise a dir that no longer exists. The gate's summary regex keys off this line.)
 [ "$failed" -eq 0 ]
