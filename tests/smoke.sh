@@ -185,6 +185,11 @@ cat >"$foreign_pin_driver" <<EOF
 smoke_scratch_init || exit 1
 FOREIGN_HOME="\$1"
 mkdir -p "\$FOREIGN_HOME/project" || exit 1
+# The daemon derives its state dir as MULTIPI_HOME/<repo basename of the cwd>, and it
+# requires a git repo there — the (d3) leg spawns from \$work/project, so its pidfile
+# lands at project/watch.pid. Mirror that geometry exactly.
+git init -q "\$FOREIGN_HOME/project" || exit 1
+cd "\$FOREIGN_HOME/project" || exit 1
 env MULTIPI_HOME="\$FOREIGN_HOME" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 &
 FOREIGN_WD=\$!
 i=0
