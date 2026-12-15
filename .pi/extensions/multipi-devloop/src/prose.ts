@@ -377,7 +377,8 @@ const MARK_WRAP = /^(?:\*\*|__|\*|_)(.*?)(?:\*\*|__|\*|_)$/;
  * The skeleton of an over-budget report (spec 2026-12-13 §5, ticket #208): its ATX
  * section headings and its contract lines (STATUS:, VERDICT:, VERIFICATION:), in
  * document order — the render the late-report surface swaps the body for. Fenced
- * lines and 4-space-indented blocks are never headings or contract lines (a
+ * lines and indented blocks (four spaces or a tab — one tab IS an indented code
+ * block, CommonMark) are never headings or contract lines (a
  * copied template in either is not a claim); surrounding bold/italic marks are
  * stripped from a contract line and the stripped line renders.
  */
@@ -387,7 +388,7 @@ export function reportSkeleton(text: string): string[] {
 	for (const raw of text.replace(/\r\n/g, "\n").split("\n")) {
 		if (FENCE_LINE.test(raw)) { fenceChar = fenceToggle(raw, fenceChar); continue; }
 		if (fenceChar !== "") continue;
-		if (/^\s{4}/.test(raw)) continue; // 4+ whitespace: an indented block, not a claim (review-208)
+		if (/^(?:\s{4}|\t)/.test(raw)) continue; // four spaces or a tab: an indented block, not a claim (review-208)
 		if (/^\s{0,3}#{1,6}(\s|$)/.test(raw)) { out.push(raw.trim()); continue; }
 		const line = raw.trim();
 		const bare = (MARK_WRAP.exec(line)?.[1] ?? line).trim();

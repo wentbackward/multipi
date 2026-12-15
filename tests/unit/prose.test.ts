@@ -327,4 +327,9 @@ test("reportSkeleton never renders an indented block's contract lines as claims 
 		"STATUS: DONE",
 	].join("\n");
 	assert.deepEqual(reportSkeleton(text), ["# Summary", "STATUS: DONE"], "only the real contract lines survive");
+	// Review round 2: a tab IS an indented code block in Markdown (one tab = four
+	// spaces), so the tab-indented variants of the same hiding place are claims never.
+	assert.deepEqual(reportSkeleton("\tSTATUS: FAKE line"), [], "a tab-indented marker renders nothing");
+	assert.deepEqual(reportSkeleton("\tVERDICT: PASS"), [], "a tab-indented verdict is not a claim");
+	assert.deepEqual(reportSkeleton("\t# Copied heading"), [], "a tab-indented heading is not a claim");
 });
