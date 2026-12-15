@@ -7973,6 +7973,9 @@ echo "$out" | grep -qE "ledger: line [0-9]+" &&
 # stacked-train wrapper around the pure shape is git's line merge, which ABSORBS it (both
 # sides agree on the deletion at the original position; the moved copy is uncontested), so
 # the union is never invoked and the guard is pinned where it lives (review-189 round 3).
+# The train-shape legs (ticket #215) close the loop the CLI note describes: the two-branch
+# resurrection and duplication trains git's line merge absorbs — red naming the accountable
+# branch (the per-branch own-range attribution), green on the legitimate append+move shape.
 # The tracker is reachable for every leg (MULTIPI_GATE_SCRUB_POLICY_SHIMS=0 keeps the
 # fake-gh on PATH — the gate's own scrub would otherwise drop it as an interpreted
 # script); issue 11 — the base ledger's pre-ticked row — is planted MERGED (closed +
@@ -8359,6 +8362,159 @@ echo "$out" | grep -qF "Tick target" &&
   pass "gate-ledger: the mirrored refusal names the row" ||
   fail "the mirrored refusal does not name the row: $out"
 rm -f "$GLB" "$GLO" "$GLT"
+
+# --- the train-shape leg (ticket #215): resurrection and duplication on the REAL gate ------
+# The shapes git's line merge ABSORBS without any conflict (the #189 round-3 residual risk:
+# "detecting deletion-loss after a clean merge is a new gate check"). Shape 1: one branch
+# deletes a ledger row, another branch's MOVE hunk re-adds the same row elsewhere — the
+# hunks never touch, the union resolver never runs, and the train carries the deleted row.
+# Shape 2: opposing moves on cleanly-merging hunks yield TWO copies of one row. Every
+# row-level check reads the rows THAT EXIST and stays vacuous on both. Pre-fix evidence:
+# both two-branch trains below certify TRAIN GREEN on origin/main's gate (verified during
+# the ticket's development — the same shapes on the same fixture); post-fix they redden,
+# the resurrection naming the DELETING branch (the per-branch own-range attribution — never
+# the cumulative base..train-top comparison, which hides the deletion when the train ends
+# up carrying the row again), the duplication naming the branch that raised the count. The
+# green companion (append + number-carrying move) stays green — the leg never false-reds
+# the legitimate ledger shapes.
+TICKROW='- [ ] Tick target — #61'
+MIXEDROW='- [ ] Mixed target — #80'
+
+# shape 1 — RESURRECTION: feat/90-res-a deletes the tick row, feat/90-res-b moves it to the
+# top of the section; git absorbs the pair (the agreed deletion at the original position,
+# the uncontested moved copy) and the train carries the deleted row.
+glbranch feat/90-res-a
+sed -i "/^- \[ \] Tick target — #61$/d" "$GP/docs/PROGRESS.md"
+git -C "$GP" commit -q -am "feat: delete the tick row (Refs #90)" && git -C "$GP" push -q -u origin feat/90-res-a
+glbranch feat/90-res-b
+sed -i -e "/^- \[ \] Tick target — #61$/d" -e "s/^## Core$/## Core\n$TICKROW/" "$GP/docs/PROGRESS.md"
+git -C "$GP" commit -q -am "feat: move the tick row to the top (Refs #90)" && git -C "$GP" push -q -u origin feat/90-res-b
+out=$(glg "" feat/90-res-a feat/90-res-b); rc=$?
+expect "gate-ledger: a resurrected row is TRAIN RED" "1" "$rc"
+echo "$out" | grep -qF "resurrection" &&
+  pass "gate-ledger: the train-shape leg names the resurrection shape" ||
+  fail "the resurrection red does not name the shape: $out"
+echo "$out" | grep -qF '"Tick target" (#61)' &&
+  pass "gate-ledger: the resurrection red names the row" ||
+  fail "the resurrection red does not name the row: $out"
+echo "$out" | grep -qF "feat/90-res-a" &&
+  pass "gate-ledger: the resurrection red names the DELETING branch" ||
+  fail "the resurrection red does not name the deleting branch: $out"
+echo "$out" | grep -qF "(branch feat/90-res-b)" &&
+  fail "gate-ledger: the resurrection red blames the moving (innocent-hunk) branch" ||
+  pass "gate-ledger: the mover is not blamed as the deleting branch"
+
+# shape 2 — DUPLICATION: feat/91-dup-a moves the tick row before Out of scope, feat/91-dup-b
+# moves it to the top; the opposing moves merge cleanly and the train carries TWO copies.
+glbranch feat/91-dup-a
+sed -i -e "/^- \[ \] Tick target — #61$/d" -e "s/^## Out of scope$/$TICKROW\n## Out of scope/" "$GP/docs/PROGRESS.md"
+git -C "$GP" commit -q -am "feat: move the tick row down (Refs #91)" && git -C "$GP" push -q -u origin feat/91-dup-a
+glbranch feat/91-dup-b
+sed -i -e "/^- \[ \] Tick target — #61$/d" -e "s/^## Core$/## Core\n$TICKROW/" "$GP/docs/PROGRESS.md"
+git -C "$GP" commit -q -am "feat: move the tick row up (Refs #91)" && git -C "$GP" push -q -u origin feat/91-dup-b
+out=$(glg "" feat/91-dup-a feat/91-dup-b); rc=$?
+expect "gate-ledger: a duplicated row is TRAIN RED" "1" "$rc"
+echo "$out" | grep -qF "duplicated requirement" &&
+  pass "gate-ledger: the train-shape leg names the duplication shape" ||
+  fail "the duplication red does not name the shape: $out"
+echo "$out" | grep -qF '"Tick target" (#61) appears 2 times' &&
+  pass "gate-ledger: the duplication red names the row and the count" ||
+  fail "the duplication red does not name the row/count: $out"
+echo "$out" | grep -qF "feat/91-dup-b" &&
+  pass "gate-ledger: the duplication red names the branch that raised the count" ||
+  fail "the duplication red does not name the duplicating branch: $out"
+
+# the green companion: an appended ticked row (the (b) contract) plus a number-carrying
+# move of the Mixed row — the legitimate compaction shape stays GREEN through the leg.
+glbranch feat/92-green
+sed -i -e "s/^## Out of scope$/- [x] Zeta feature is done — #92\n\n## Out of scope/" \
+  -e "/^- \[ \] Mixed target — #80$/d" -e "s/^## Core$/## Core\n$MIXEDROW/" "$GP/docs/PROGRESS.md"
+git -C "$GP" commit -q -am "feat: append zeta and move mixed (Refs #92)" && git -C "$GP" push -q -u origin feat/92-green
+out=$(glg "" feat/92-green); rc=$?
+expect "gate-ledger: the append-plus-move companion is TRAIN GREEN" "0" "$rc"
+echo "$out" | grep -qF "ledger ok" &&
+  pass "gate-ledger: the companion's ledger step reports ok (the leg ran, not skipped)" ||
+  fail "no ledger ok line on the companion: $out"
+git -C "$GP" checkout -q main
+
+# --- the chain-build failure path leaks no temp file (review-215 SHOULD FIX) ------------
+# The shape-chain builder calls mktemp once per stacked branch, before any verdict runs.
+# A mktemp failure there used to `return 1` past the `$base_file` cleanup further down:
+# one temp file leaked per red run.
+
+# The fixture mktemp stand-in arms on CONTENT, not on a call ordinal (review-215
+# follow-up): the leg writes an arm file just before invoking the gate, and the stand-in
+# fails the first mktemp call that finds a handed-out temp already holding
+# $MKTEMP_SHIM_SIG — the ledger's signature row, a snapshot's mark — while the MOST
+# RECENT handout sits unused (empty) or consumed-and-removed (gone). Under the current
+# gate that is the chain builder's first call: the base-file temp holds the signature,
+# and leg (d)'s stderr temp was queried and removed before the chain loop starts. There
+# is no ordinal to shift. A mktemp call added before the base snapshot cannot redirect
+# the injection. If a future geometry ever defeats the arming, the `.fired` assertion
+# below fails loudly instead of passing vacuously.
+# The stand-in is scoped to this one gate run through PATH. The leg pins the contract:
+# the run stays RED and names the cause, no temp file survives it, and the injection
+# demonstrably fired. Pre-fix evidence: the base-file temp remained afterwards;
+# post-fix: none remains.
+GKM="$work/gatemktemp"
+mkdir -p "$GKM"
+cat >"$GKM/mktemp" <<'EOF'
+#!/usr/bin/env bash
+# Fixture mktemp stand-in — NOT a loop script, a test fixture for the leg below.
+# Hands out $MKTEMP_SHIM_DIR/tmp.<n>. The arm file in $MKTEMP_SHIM_DIR arms it; the leg
+# touches it just before invoking the gate. While armed and unfired, the stand-in fails
+# the first call that finds a handed-out temp already holding $MKTEMP_SHIM_SIG (the
+# ledger's signature row) while the MOST RECENT handout is empty (unused) or gone
+# (consumed and removed): the chain builder's first mktemp, reached after the base
+# snapshot and leg (d)'s removed stderr temp. No call ordinals. Fires at most once;
+# .fired records the shot. Unarmed or fired, it is a plain mktemp.
+d="$MKTEMP_SHIM_DIR"
+n=$(cat "$d/.count" 2>/dev/null) || n=
+case "$n" in ''|*[!0-9]*) n=0 ;; esac
+n=$((n + 1))
+printf '%s' "$n" >"$d/.count"
+if [ -f "$d/arm" ] && [ ! -f "$d/.fired" ]; then
+  sig_seen=no; i=1
+  while [ "$i" -lt "$n" ]; do
+    p="$d/tmp.$i"
+    if [ -f "$p" ] && grep -qF -- "$MKTEMP_SHIM_SIG" "$p" 2>/dev/null; then
+      sig_seen=yes
+    fi
+    i=$((i + 1))
+  done
+  prev="$d/tmp.$((n - 1))"
+  if [ "$sig_seen" = yes ] && { [ ! -e "$prev" ] || [ ! -s "$prev" ]; }; then
+    : >"$d/.fired"
+    printf 'mktemp: injected failure (test fixture)\n' >&2
+    exit 1
+  fi
+fi
+f="$d/tmp.$n"
+: >"$f"
+printf '%s\n' "$f"
+EOF
+chmod +x "$GKM/mktemp"
+glbranch feat/93-tmpfail
+echo "a line" >>"$GP/src.txt"
+git -C "$GP" commit -q -am "chore: fixture work for the chain-failure leg (Refs #215)"
+git -C "$GP" push -q -u origin feat/93-tmpfail
+rm -f "$GKM"/tmp.* "$GKM/.count" "$GKM/.fired" "$GKM/arm"
+touch "$GKM/arm" # the leg arms the stand-in immediately before the gate invocation
+out=$(cd "$GP" && env FAKE_GH_DIR="$GL" MULTIPI_GATE_SCRUB_POLICY_SHIMS=0 \
+  MKTEMP_SHIM_DIR="$GKM" MKTEMP_SHIM_SIG='Delta feature is done — #11' \
+  PATH="$GKM:$PATH" \
+  bash "$plugin/scripts/gate-train.sh" feat/93-tmpfail) 2>&1
+rc=$?
+[ -f "$GKM/.fired" ] &&
+  pass "gate-ledger: the content-armed injection fired on the chain build" ||
+  fail "the injected mktemp failure never fired — the arming missed the chain builder: $out"
+expect "gate-ledger: a failed chain build is TRAIN RED" "1" "$rc"
+echo "$out" | grep -qF "cannot build the train-shape chain" &&
+  pass "gate-ledger: the chain-build failure names its cause" ||
+  fail "the chain-build red does not name the cause: $out"
+residue=$(find "$GKM" -maxdepth 1 -name 'tmp.*' | wc -l | tr -d '[:space:]')
+expect "gate-ledger: the chain-build failure leaves no temp residue" "0" "$residue"
+git -C "$GP" checkout -q main
 
 # --- prose-lint.sh: the STE-lite prose lint CLI (ticket #204) -------------------
 # The engine is extension/src/prose.ts; the CLI drives it through node (the repo's
