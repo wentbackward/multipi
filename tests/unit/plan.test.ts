@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, planOwes, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, PLAN_RECORD_FILE, type PlanRecord, type PlanStages } from "../../extension/src/plan.ts";
-import { allStages, defaultProseConfig, parsePlanBlock, proseRules, BUILTIN_PLAN_STAGES } from "../../extension/src/config.ts";
+import { allStages, defaultProseConfig, loadConfig, parsePlanBlock, proseRules, resolveDocsPaths, BUILTIN_PLAN_STAGES } from "../../extension/src/config.ts";
+import { parseLedger } from "../../extension/src/ledger.ts";
+import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
 import { PROSE_LINT_CHAR_CAP } from "../../extension/src/prose.ts";
 
 const ticket = (title: string, extra = "", deps = "none", visual = "no") =>
@@ -330,4 +332,181 @@ test("#205 plan lint: a ticket block past the 16 KiB window is linted to the cut
 	assert.ok(errs.some((e) => e.includes(`only the first ${PROSE_LINT_CHAR_CAP} characters were linted`)), `the cut is an error: ${errs.join(" | ")}`);
 	assert.ok(errs.some((e) => e.includes("very robust")), "the pre-cut finding still fires");
 	assert.ok(!errs.some((e) => e.includes("actually")), "the post-cut banned word is never linted");
+});
+
+// ---- ticket #191: the plan loop sliced against the ledger (spec 2026-12-12 §4) ---------
+//
+// Two lint modes replace the `## Coverage` rule when `docs.prd` is set: the FIRST slice
+// (no ledger on the base) demands the plan's own `## Ledger` section; every LATER slice
+// validates the tickets' `Ledger:` lines against the base ledger. The regressions these
+// tests guard: a heading covered by nothing sailing through, a ticket naming no row, a
+// `Ledger:` line naming a row that is not a gap, an unparseable base ledger passing every
+// line silently, a later slice smuggling a `## Ledger` section, the focus dispatch (and an
+// unresolvable docs path) dragging ledger errors it must not carry.
+
+const PRD_HEADS = ["World generation", "Inventory", "Water", "Multiplayer"];
+
+const FIRST_SLICE_PLAN = [
+	"# Plan — the first slice",
+	"",
+	"## Ledger",
+	"",
+	"## World generation",
+	"- [ ] Terrain is generated from a seed",
+	"- [ ] Caves appear below layer 10",
+	"",
+	"### Water",
+	"- [ ] Lakes form in low terrain",
+	"",
+	"## Inventory",
+	"- [ ] Items stack to 64",
+	"",
+	"## Multiplayer → out of scope: PRD §9 Future",
+	"",
+	ticket("Build caves", "Ledger: Caves appear below layer 10"),
+	ticket("Carve lakes", "Ledger: Lakes form in low terrain\nLedger: Items stack to 64"),
+	"## Out of scope",
+	"- sync",
+	"",
+].join("\n");
+const FIRST = { specHeadings: PRD_HEADS, ledger: { mode: "first" as const } };
+
+const BASE_LEDGER_TEXT = [
+	"# Progress — PRD.md",
+	"<!-- multipi:ledger prd=PRD.md -->",
+	"",
+	"## World generation",
+	"- [x] Terrain is generated from a seed — #12",
+	"- [ ] Caves appear below layer 10",
+	"- [ ] Ores are placed by depth — #13",
+	"",
+	"## Inventory",
+	"- [ ] Items stack to 64",
+	"",
+].join("\n");
+const LATER = { specHeadings: PRD_HEADS, ledger: { mode: "later" as const, base: parseLedger(BASE_LEDGER_TEXT) } };
+/** A later slice: one ticket names a base gap row, one carries `Ledger: none`. */
+const laterSlicePlan = (buildCaves = "Ledger: Caves appear below layer 10", extra = "") =>
+	[
+		"# Plan — a later slice",
+		"",
+		ticket("Build caves", buildCaves),
+		ticket("Stock shelves", "Ledger: none"),
+		"## Out of scope",
+		"- sync",
+		extra,
+	].join("\n");
+
+test("#191 parsePlan: the ## Ledger section reads as entries with their rows (an out-of-scope entry carries none), and the tickets' Ledger: lines read in order", () => {
+	const p = parsePlan(FIRST_SLICE_PLAN);
+	assert.ok(p.ledger);
+	assert.deepEqual(p.ledger!.entries.map((e) => e.heading), ["World generation", "Water", "Inventory", "Multiplayer"]);
+	assert.deepEqual(p.ledger!.entries.map((e) => e.outOfScope), [false, false, false, true]);
+	assert.deepEqual(p.ledger!.entries[0].rows, [
+		{ text: "Terrain is generated from a seed", state: "gap" },
+		{ text: "Caves appear below layer 10", state: "gap" },
+	]);
+	assert.deepEqual(p.tickets[0].ledgerLines, ["Caves appear below layer 10"]);
+	assert.deepEqual(p.tickets[1].ledgerLines, ["Lakes form in low terrain", "Items stack to 64"]);
+	// a plan without the section: null, and no ledger lines
+	assert.equal(parsePlan(GOOD).ledger, null);
+	assert.deepEqual(parsePlan(GOOD).tickets[0].ledgerLines, []);
+	// a ` — #<n>` suffix or `- [x]` makes the row "numbered" — never a gap the lint accepts
+	const p2 = parsePlan(FIRST_SLICE_PLAN.replace("- [ ] Caves appear below layer 10", "- [ ] Caves appear below layer 10 — #12\n- [x] The sky is blue — #99"));
+	assert.deepEqual(p2.ledger!.entries[0].rows, [
+		{ text: "Terrain is generated from a seed", state: "gap" },
+		{ text: "Caves appear below layer 10", state: "numbered" },
+		{ text: "The sky is blue", state: "numbered" },
+	]);
+});
+
+test("#191 lint mode 1 (first slice): the ledger section covers every PRD heading, an out-of-scope entry counts, and no ## Coverage section is required", () => {
+	assert.deepEqual(lintPlan(parsePlan(FIRST_SLICE_PLAN), FIRST), []);
+});
+
+test("#191 lint mode 1: a PRD heading expressed ONLY as an out-of-scope line passes, a heading listed nowhere still errors", () => {
+	// Multiplayer is covered by its out-of-scope line alone — the happy fixture proves it.
+	// Drop the Inventory ENTRY (and the row that named it): the heading must error.
+	const noInventory = FIRST_SLICE_PLAN.replace("## Inventory\n- [ ] Items stack to 64\n\n", "").replace("Ledger: Items stack to 64\n", "");
+	assert.deepEqual(lintPlan(parsePlan(noInventory), FIRST), ['spec heading "Inventory": the ledger section does not list it']);
+	// Drop the out-of-scope line: Multiplayer is listed nowhere and must error too.
+	const noMultiplayer = FIRST_SLICE_PLAN.replace("## Multiplayer → out of scope: PRD §9 Future\n\n", "");
+	assert.deepEqual(lintPlan(parsePlan(noMultiplayer), FIRST), ['spec heading "Multiplayer": the ledger section does not list it']);
+});
+
+test("#191 lint mode 1: a ticket with neither a Ledger: line nor Ledger: none errors", () => {
+	const bare = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10\n", "");
+	assert.deepEqual(lintPlan(parsePlan(bare), FIRST), ['ticket "Build caves": no `Ledger:` line and no `Ledger: none` — every planned ticket names the ledger rows it covers (`Ledger: <requirement text>`, one line per row) or carries `Ledger: none`']);
+});
+
+test("#191 lint mode 1: a Ledger: line naming a row absent from the plan's ## Ledger section errors", () => {
+	const bad = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", "Ledger: No such row anywhere");
+	assert.deepEqual(lintPlan(parsePlan(bad), FIRST), ['ticket "Build caves": `Ledger:` names "No such row anywhere", which is no row of the plan\'s `## Ledger` section']);
+});
+
+test("#191 lint mode 1: a Ledger: line naming a ticketed or merged row errors", () => {
+	const ticketed = FIRST_SLICE_PLAN.replace("- [ ] Terrain is generated from a seed", "- [ ] Terrain is generated from a seed — #12").replace("Ledger: Caves appear below layer 10", "Ledger: Terrain is generated from a seed");
+	assert.deepEqual(lintPlan(parsePlan(ticketed), FIRST), ['ticket "Build caves": `Ledger:` names "Terrain is generated from a seed", which is a ticketed or merged row — a planned ticket names a GAP row only (the plan\'s `## Ledger` section)']);
+	const merged = FIRST_SLICE_PLAN.replace("- [ ] Caves appear below layer 10", "- [x] The sky is blue — #99").replace("Ledger: Caves appear below layer 10", "Ledger: The sky is blue");
+	assert.deepEqual(lintPlan(parsePlan(merged), FIRST), ['ticket "Build caves": `Ledger:` names "The sky is blue", which is a ticketed or merged row — a planned ticket names a GAP row only (the plan\'s `## Ledger` section)']);
+});
+
+test("#191 lint mode 1: a ticket carrying only Ledger: none passes", () => {
+	const none = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", "Ledger: none");
+	assert.deepEqual(lintPlan(parsePlan(none), FIRST), []);
+});
+
+test("#191 lint mode 1: the Ledger: grammar — no checkbox, no — #<n> suffix, no empty value, and none never shares a ticket", () => {
+	const grammar = (value: string) => lintPlan(parsePlan(FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", value)), FIRST);
+	assert.match(grammar("Ledger: - [ ] Caves appear below layer 10").join("\n"), /ticket "Build caves": `Ledger:` value .* carries a checkbox/);
+	assert.match(grammar("Ledger: Caves appear below layer 10 — #12").join("\n"), /ticket "Build caves": `Ledger:` value .* carries a ticket suffix/);
+	assert.match(grammar("Ledger:").join("\n"), /ticket "Build caves": an empty `Ledger:` line/);
+	assert.match(grammar("Ledger: none\nLedger: Caves appear below layer 10").join("\n"), /`Ledger: none` is the single exception form/);
+	// each shape is its ONE error — the grammar error replaces the row match for that value
+	assert.equal(grammar("Ledger: - [ ] Caves appear below layer 10").length, 1);
+});
+
+test("#191 lint mode 2 (later slice): Ledger: lines name base-ledger gap rows, Ledger: none passes, ## Coverage is not required, and a ## Ledger section is an error", () => {
+	assert.deepEqual(lintPlan(parsePlan(laterSlicePlan()), LATER), []);
+	const withSection = lintPlan(parsePlan(laterSlicePlan("Ledger: Caves appear below layer 10", "## Ledger\n")), LATER);
+	assert.equal(withSection.length, 1);
+	assert.match(withSection[0], /the plan carries a `## Ledger` section/);
+	assert.match(lintPlan(parsePlan(laterSlicePlan("Ledger: Terrain is generated from a seed")), LATER).join("\n"), /names "Terrain is generated from a seed", which is a ticketed or merged row/);
+	assert.match(lintPlan(parsePlan(laterSlicePlan("Ledger: Ores are placed by depth")), LATER).join("\n"), /names "Ores are placed by depth", which is a ticketed or merged row/);
+	assert.deepEqual(lintPlan(parsePlan(laterSlicePlan("Ledger: No such row")), LATER), ['ticket "Build caves": `Ledger:` names "No such row", which is no row of the base ledger']);
+	assert.match(lintPlan(parsePlan(laterSlicePlan("")), LATER).join("\n"), /ticket "Build caves": no `Ledger:` line and no `Ledger: none`/);
+});
+
+test("#191 lint mode 2: an unparseable base ledger emits the ledger.sh rc-3 wording as the ONE named error — never a silent skip that lets every Ledger: line pass", () => {
+	const bad = parseLedger("## Ok\n- [ ] a row\nprose has no place here\n");
+	assert.equal(bad.ok, false);
+	assert.deepEqual(lintPlan(parsePlan(laterSlicePlan()), { specHeadings: PRD_HEADS, ledger: { mode: "later", base: bad } }), [
+		"multipi: ledger: line 3: not a section, marker, row or bullet",
+	]);
+});
+
+test("#191 lint: a focus plan is exempt from BOTH ledger modes — the exemption keys off the focus parameter, never docs.prd", () => {
+	const focusPlan = parsePlan(`${ticket("Only")}\n## Out of scope\n- none\n`);
+	// docs.prd set + a ledger on the base, focus dispatch: the call site passes NO ledger
+	// option and NO docsError — the lint sees a plain focus plan and it is green.
+	assert.deepEqual(lintPlan(focusPlan, {}), []);
+	// the contrast: the options a NON-focus first slice carries would refuse the same plan.
+	const errs = lintPlan(focusPlan, { specHeadings: PRD_HEADS, ledger: { mode: "first" } }).join("\n");
+	assert.match(errs, /no `## Ledger` section/);
+	assert.match(errs, /no `Ledger:` line and no `Ledger: none`/);
+});
+
+test("#191 lint: an unresolvable docs path REPLACES the mode checks — one error naming the key and the variable, no ledger or coverage error alongside", () => {
+	const fx = makeFixture(JSON.stringify({ ...JSON.parse(BASE_CONFIG), docs: { prd: "{{nostamp}}/PRD.md" } }));
+	try {
+		const cfg = loadConfig(fx.repo);
+		assert.ok(cfg);
+		const docs = resolveDocsPaths(cfg, {});
+		assert.equal(docs.status, "error");
+		if (docs.status !== "error") return;
+		assert.match(docs.error, /docs\.prd: cannot resolve `\{\{nostamp\}\}`/);
+		// The first-slice plan (no ## Coverage at all) lints to the resolver error ALONE:
+		// the coverage and ledger checks never coexist with it.
+		assert.deepEqual(lintPlan(parsePlan(FIRST_SLICE_PLAN), { specHeadings: PRD_HEADS, docsError: docs.error }), [docs.error]);
+	} finally { fx.cleanup(); }
 });
