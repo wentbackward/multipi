@@ -302,7 +302,13 @@ obrows() {
   local conf=$1 df=$2
   local def='{"implementer":400,"code-reviewer":600,"verifier":600,"analyst":800}'
   if [ -z "${MULTIPI_NO_JQ:-}" ] && command -v jq >/dev/null 2>&1; then
-    jq -r --argjson def "$def" --argjson cfg "$(cat "$conf" 2>/dev/null || printf '{}')" '
+    # A missing, empty or malformed config reads as {} — the board's default posture
+    # (cfg()'s json_get answers empty on a parse failure); the python fallback does
+    # the same, so the two backends never disagree on a corrupt config.
+    local cfgjson
+    cfgjson=$(cat "$conf" 2>/dev/null || true)
+    printf '%s' "$cfgjson" | jq -e type >/dev/null 2>&1 || cfgjson='{}'
+    jq -r --argjson def "$def" --argjson cfg "$cfgjson" '
       def budgets:
         ($cfg.prose) as $p
         | if $p == false then {}
