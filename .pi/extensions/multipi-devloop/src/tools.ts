@@ -6,6 +6,7 @@ import { Type, type TSchema } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { allStages, loadConfig, proseRules, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type ProseConfig, type StageSpec } from "./config.ts";
+import { journalEntries } from "./decision.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
 import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
@@ -2702,6 +2703,22 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					overByRole.set(e.role, (overByRole.get(e.role) ?? 0) + 1);
 				}
 				const overBudgetLine = [...overByRole.entries()].map(([r, c]) => (c === 1 ? `1 ${r}` : `${c} ${r}s`)).join(", ");
+				// (#212) decisions: compact — an informational line: the journal's live
+				// entries past prose.decision_entries name the compaction ticket the
+				// orchestrator raises (plain-language spec §7.2). Suppressed at
+				// prose: false, within budget, or when the journal cannot be read — a
+				// display line never fails the status.
+				let compactNote: string | null = null;
+				if (ctx.cfg.prose !== false) {
+					try {
+						const n = journalEntries(readFileSync(path.join(ctx.cfg.root, "docs", "DECISIONS.md"), "utf8")).length;
+						if (n > ctx.cfg.prose.decisionEntries) {
+							compactNote = `decisions: compact — ${n} entries over the prose.decision_entries budget (${ctx.cfg.prose.decisionEntries}): raise one compaction ticket (scripts/docs-archive.sh journal)`;
+						}
+					} catch {
+						/* no journal to measure — no line */
+					}
+				}
 				// (#186) Retry the pending merge follow-ups BEFORE rendering: the lines below
 				// reflect this retry's outcome (completed entries leave the ledger here).
 				const followupLines = retryMergeFollowups(ctx);
@@ -2772,7 +2789,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), ...(compactNote ? [compactNote] : []), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});

@@ -120,6 +120,8 @@ Findings sharing one rendered line carry a `[hit i/m]` per-hit marker — one se
 
 Both `devloop_status` and `scripts/multipi-board.sh` count the over-budget reports per role over the dispatch history: every entry whose persisted count passes its role's `prose.report_words` budget. The status line reads `Over-budget reports: 2 implementers, 1 code-reviewer`; the board line is the same shape, lower-case. Both lines are suppressed at zero. The board's rc contract is untouched. A role the map does not name has no budget.
 
+**Journal compaction (ticket #212).** `devloop_status` prints `decisions: compact — <n> entries over the prose.decision_entries budget (<b>): raise one compaction ticket (scripts/docs-archive.sh journal)` when the journal's live entries pass `prose.decision_entries`. `scripts/doctor.sh` prints the same information line (`info decisions: compact …`). Neither surface ever blocks: the doctor's rc and ready count are unchanged, and the status only gains a display line. `prose: false` suppresses both. The devloop skill tells the orchestrator to raise ONE compaction ticket when the marker appears. The compaction itself is `scripts/docs-archive.sh journal` (§12): a dry run unless `--apply` writes, and the gate's `decisions` check accepts only a verified compaction (§14).
+
 Every `devloop_*` call is bounded by `orchestrator.tool_timeout_minutes` (default 45 min;
 `MULTIPI_TOOL_TIMEOUT_MS` overrides, 0 disables): on expiry the call RESOLVES with a
 reconciliation error text — it never rejects and never hangs; abandoned side effects (a spawned
