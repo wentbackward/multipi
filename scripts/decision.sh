@@ -23,9 +23,10 @@
 #   0 appended — one entry at the end of docs/DECISIONS.md
 #   1 refused  — over prose.decision_words words or a prose-lint finding (the findings
 #                printed; the file byte-unchanged)
-#   2 usage or config — bad arguments; missing --ticket; empty text; a text that is not
-#     one line; a malformed MULTIPI_DECISION_NOW; not inside a git repository; no
-#     .devloop.json; no node or no engine
+#   2 usage, config or write failure — bad arguments; missing --ticket; empty text; a
+#     text that is not one line; a malformed MULTIPI_DECISION_NOW; not inside a git
+#     repository; no .devloop.json; no node or no engine; a journal that cannot be read
+#     or written (an IO failure — rc 1 stays exclusively a content refusal)
 set -u
 
 die() { echo "decision: $1" >&2; exit 2; }

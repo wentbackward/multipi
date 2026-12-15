@@ -11,9 +11,10 @@
  * the findings printed, and the file stays byte-unchanged. `prose: false` skips the
  * content checks — the off-switch covers every part of the spec — and still appends.
  *
- * rc: 0 appended · 1 refused (findings printed) · 2 usage or config (bad arguments,
- * missing --ticket, empty text, not inside a repository, no .devloop.json, a malformed
- * MULTIPI_DECISION_NOW, no node/engine — the script wrapper answers that last one).
+ * rc: 0 appended · 1 refused (findings printed) · 2 usage, config or write failure —
+ * bad arguments, missing --ticket, empty text, not inside a repository, no .devloop.json,
+ * a malformed MULTIPI_DECISION_NOW, no node/engine (the script wrapper answers that last
+ * one), or a journal that cannot be read or written (IO failure — never a content refusal).
  */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -87,12 +88,21 @@ if (cfg.prose !== false) {
 
 const file = path.join(repoRoot, "docs", "DECISIONS.md");
 let prefix = "";
-if (existsSync(file)) {
-	const buf = readFileSync(file);
-	// An old file without a trailing newline keeps its bytes; the separator rides
-	// between the old content and the new entry (the old file stays a byte prefix).
-	if (buf.length > 0 && buf[buf.length - 1] !== 0x0a) prefix = "\n";
+// Every touch of the journal is wrapped: an IO failure (read-only fs, bad permissions,
+// the path is not a plain file) is rc 2 like any other refusal-to-run. rc 1 stays
+// exclusively a CONTENT refusal, so a throw here must never escape as one.
+try {
+	if (existsSync(file)) {
+		const buf = readFileSync(file);
+		// An old file without a trailing newline keeps its bytes; the separator rides
+		// between the old content and the new entry (the old file stays a byte prefix).
+		if (buf.length > 0 && buf[buf.length - 1] !== 0x0a) prefix = "\n";
+	}
+	mkdirSync(path.dirname(file), { recursive: true });
+	appendFileSync(file, prefix + entry + "\n");
+} catch (err) {
+	const msg = err instanceof Error ? err.message : String(err);
+	console.error(`decision: could not read or write docs/DECISIONS.md — ${msg}`);
+	process.exit(2);
 }
-mkdirSync(path.dirname(file), { recursive: true });
-appendFileSync(file, prefix + entry + "\n");
 console.log(entry);
