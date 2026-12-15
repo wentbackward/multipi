@@ -58,7 +58,7 @@ import {
 import { runGateTrain, type GateOutcome } from "./gate.ts";
 import { runMergeTrain, type MergeOutcome } from "./merge.ts";
 import { formatTarget, applyFormat } from "./formatter.ts";
-import { lintProse, type ProseFinding } from "./prose.ts";
+import { lintProse, PROSE_LINT_CHAR_CAP, renderFindingLines } from "./prose.ts";
 import { resolveToolTimeoutMs, timeoutText, withTimeout } from "./liveness.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -246,33 +246,6 @@ function writeReportFile(ctx: ToolContext, key: string, res: ChildResult): void 
 /** How many findings the dispatch warning shows (spec §4.4 item 4: "the count and the first 5 findings"). */
 const PROSE_WARNING_SHOWN = 5;
 
-/** The body window the dispatch lints (#209 review round): the lint engine runs quadratic
- * time on degenerate bodies, and a 64 KB body blocked the event loop for seconds per
- * dispatch. The cap bounds that synchronous cost; findings past the cut are reported as
- * not linted, never silently dropped. */
-const PROSE_LINT_CHAR_CAP = 16 * 1024;
-
-/** Render the findings as receipt lines. Findings sharing one rendered line (the same
- * line, rule and quote — one sentence holding the same banned term twice) form a group,
- * and every member of a group larger than one carries a `[hit i/m]` marker, so identical
- * lines stay distinguishable. Group totals count the FULL finding list, so a group cut
- * by the shown slice keeps an honest denominator. */
-function renderFindingLines(findings: ProseFinding[]): string[] {
-	const size = new Map<string, number>();
-	const seen = new Map<string, number>();
-	for (const f of findings) {
-		const key = `${f.line}|${f.rule}|${f.quote}`;
-		size.set(key, (size.get(key) ?? 0) + 1);
-	}
-	return findings.map((f) => {
-		const key = `${f.line}|${f.rule}|${f.quote}`;
-		const n = (seen.get(key) ?? 0) + 1;
-		seen.set(key, n);
-		const line = `line ${f.line} ${f.rule}: ${f.quote}`;
-		return (size.get(key) ?? 1) > 1 ? `  ${line} [hit ${n}/${size.get(key)}]` : `  ${line}`;
-	});
-}
-
 /** The prose warning of an implementer dispatch (spec 2026-12-13 §4.4 item 4, ticket #209):
  * every ticket passes through dispatch, so the receipt lints the ticket body with the
  * configured rules and carries a WARNING block — the count and at most the first five
@@ -285,7 +258,7 @@ function proseWarningLines(prose: ProseConfig | false, body: string, ticket: num
 	const truncated = body.length > PROSE_LINT_CHAR_CAP;
 	const findings = lintProse(truncated ? body.slice(0, PROSE_LINT_CHAR_CAP) : body, rules);
 	if (findings.length === 0 && !truncated) return undefined;
-	const shown = renderFindingLines(findings).slice(0, PROSE_WARNING_SHOWN);
+	const shown = renderFindingLines(findings, "  ").slice(0, PROSE_WARNING_SHOWN);
 	const head = findings.length === 0
 		? `WARNING prose: the ticket body of #${ticket} holds no finding(s)`
 		: `WARNING prose: the ticket body of #${ticket} holds ${findings.length} finding(s)${findings.length > shown.length ? ` — showing the first ${shown.length}` : ""}:`;
@@ -1202,6 +1175,7 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 				stamp: formatStamp(values) ?? undefined,
 				unresolved: ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values).missing : [],
 				openIssues: openIssueNumbers(ctx.repoSlug),
+				prose: proseRules(ctx.cfg.prose),
 			});
 		const sourceSha = planSourceSha(ctx, spec, focus);
 		updatePlanRecord(ctx.stateDir, (prev) => {

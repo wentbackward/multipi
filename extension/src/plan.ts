@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { updateJsonFile } from "./state.ts";
+import { lintProse, PROSE_LINT_CHAR_CAP, renderFindingLines, type ProseRules } from "./prose.ts";
 
 export const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -127,6 +128,10 @@ export interface LintOptions {
 	 * so a `#<n>` entry fails as unknown — a caller that never consults the tracker cannot
 	 * smuggle an unverified dependency past the lint. */
 	openIssues?: Set<number> | null;
+	/** The prose rules of the configured `prose` block (plain-language spec 2026-12-13
+	 * §4.1, ticket #205): every ticket block is linted with them, and each finding is an
+	 * error naming the ticket. Absent, or `false` (the off-switch): no prose rule. */
+	prose?: ProseRules | false;
 }
 
 /** Letters and digits only, lower case: what two headings share when only marks differ. */
@@ -172,8 +177,11 @@ export const isFoundation = (title: string): boolean => /^design foundation\b/i.
  * open ticket (`openIssues`; `null` accepts it structurally); (4) no Out of scope /
  * Coverage section;
  * (5) a spec heading the coverage omits, or a coverage line naming no ticket of the plan;
- * (6) a ticket no coverage line names; (7) the design rules. Classes 5, 6 and the Coverage
- * half of 4 apply only with `specHeadings`.
+ * (6) a ticket no coverage line names; (7) the design rules; (8) a prose finding of a
+ * ticket block when `prose` carries rules (the error names the ticket, the line inside
+ * the block, the rule and the quote; a block past the shared 16384-character window is
+ * linted to the cut, the cut an error of its own; identical lines carry `[hit i/m]`).
+ * Classes 5, 6 and the Coverage half of 4 apply only with `specHeadings`.
  */
 export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 	const errors: string[] = [];
@@ -196,6 +204,19 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 			} else {
 				errors.push(`${where}: \`Depends on\` names "${d}", which is no earlier ticket of this plan`);
 			}
+		}
+		// The prose rule (plain-language spec 2026-12-13 §4.1, ticket #205): the whole
+		// ticket block is the subject; every finding names the ticket and its line inside.
+		// The window is the shared #209 cap: a degenerate block is linted only to the cut,
+		// and the cut is an error — a silent cap would read as a clean block. Findings
+		// sharing one rendered line carry the #209 `[hit i/m]` marker (review-205 nit).
+		if (o.prose) {
+			const truncated = t.text.length > PROSE_LINT_CHAR_CAP;
+			if (truncated) {
+				errors.push(`${where}: the block is longer than the prose lint window — only the first ${PROSE_LINT_CHAR_CAP} characters were linted (trim the block)`);
+			}
+			const findings = lintProse(truncated ? t.text.slice(0, PROSE_LINT_CHAR_CAP) : t.text, o.prose);
+			for (const line of renderFindingLines(findings, `${where}: `)) errors.push(line);
 		}
 		seen.push(norm(t.title));
 	}
