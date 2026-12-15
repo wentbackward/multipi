@@ -145,8 +145,11 @@ dl_canonical() {
 # the gate's `decisions` compaction leg and scripts/doctor.sh (the TS surfaces read
 # the mirror in extension/src/decision.ts journalEntries). An entry is a `- YYYY-MM-DD`
 # line (optionally followed by a space) OUTSIDE code fences and OUTSIDE a
-# `## Standing decisions` section — a section ends at the next `## ` heading. The
-# fence rule (a line opening with up to three spaces then ``` or ~~~ toggles) is
+# `## Standing decisions` section. The section is the heading plus its tight list:
+# it ends at the first blank line, at the next `## ` heading, or at the last line —
+# whichever comes first (a LOOSE standing list, blank lines between its items, leaks
+# its later items into the entry count: the compaction ticket writes a tight one).
+# The fence rule (a line opening with up to three spaces then ``` or ~~~ toggles) is
 # repeated verbatim in the two awk programs below; they sit side by side on purpose.
 
 # dl_journal_index FILE: one "<line-number>\t<date>\t<entry text>" line per entry,
@@ -160,6 +163,7 @@ dl_journal_index() {
       instand = (h == "## standing decisions")
       next
     }
+    instand && /^[ \t]*$/ { instand = 0; next }
     instand { next }
     {
       text = $0; sub(/\r$/, "", text)
@@ -169,8 +173,8 @@ dl_journal_index() {
 }
 
 # dl_journal_standing FILE: "<start>\t<end>" — the 1-based line range of the first
-# `## Standing decisions` section (the heading line through the line before the next
-# `## ` heading, or the last line), nothing when the journal has no such section.
+# `## Standing decisions` section (the heading line through its last content line),
+# nothing when the journal has no such section. The first section only.
 dl_journal_standing() {
   LC_ALL=C awk '
     /^[ ]{0,3}(```|~~~)/ { infence = !infence; next }
@@ -181,6 +185,7 @@ dl_journal_standing() {
       if (instand && !e) { e = NR - 1; instand = 0 }
       next
     }
+    instand && /^[ \t]*$/ { if (!e) { e = NR - 1; instand = 0 }; next }
     END { if (s) printf "%d\t%d\n", s, (e ? e : NR) }' "$1"
 }
 
