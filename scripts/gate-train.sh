@@ -904,6 +904,9 @@ fi
 # train is an append. `prose: false` removes
 # the check entirely (no line, no log file), exactly like the prose step; the
 # undeterminable case (the selector errored) reddens naming the same cause.
+# The base blob's EXISTENCE is settled with `git cat-file -e` before the absent/
+# empty green applies (review-211 round 2 finding 2): a present-but-unreadable
+# journal is a crash, never an absent journal — fail-closed.
 run_decisions_step() {
   if [ "$prose_mode" = error ]; then
     echo "decisions: $prose_err"
@@ -911,14 +914,33 @@ run_decisions_step() {
   fi
   local base_file head_file=docs/DECISIONS.md out
   base_file=$(mktemp) || { echo "decisions: the check could not build its temp file"; return 1; }
-  if ! git show "$DL_REMOTE/$DL_BASE:docs/DECISIONS.md" >"$base_file" 2>/dev/null || [ ! -s "$base_file" ]; then
-    # Absent OR EMPTY on the base. An empty base must join the absent case: the awk
-    # FNR==NR idiom below misroutes every head line into b[] when the first file
-    # contributes no record, reddening an append-only train with "1 r" (review-211
-    # finding 1). The guard keeps "green exactly when only appends" true in that state.
+  if ! git cat-file -e "$DL_REMOTE/$DL_BASE:docs/DECISIONS.md" 2>/dev/null; then
+    # Absent on the base: there is no old line to preserve, so every train line
+    # is an append.
     rm -f "$base_file"
     if [ -e "$head_file" ]; then
-      echo "decisions ok (docs/DECISIONS.md is new or empty on the base — every line is an append)"
+      echo "decisions ok (docs/DECISIONS.md is new on the base — every line is an append)"
+    else
+      echo "decisions ok (no docs/DECISIONS.md in the train)"
+    fi
+    return 0
+  fi
+  if ! git show "$DL_REMOTE/$DL_BASE:docs/DECISIONS.md" >"$base_file" 2>/dev/null; then
+    # The path EXISTS on the base but could not be read: undeterminable, not
+    # absent. An object-store crash must never green the check (review-211
+    # round 2 finding 2 — the fail-open posture the old folded condition carried).
+    echo "decisions: docs/DECISIONS.md exists on $DL_REMOTE/$DL_BASE but could not be read — the check is undeterminable (fail-closed)"
+    rm -f "$base_file"
+    return 1
+  fi
+  if [ ! -s "$base_file" ]; then
+    # EMPTY on the base joins the absent case: the awk FNR==NR idiom below
+    # misroutes every head line into b[] when the first file contributes no
+    # record, reddening an append-only train with "1 r" (review-211 finding 1).
+    # The guard keeps "green exactly when only appends" true in that state.
+    rm -f "$base_file"
+    if [ -e "$head_file" ]; then
+      echo "decisions ok (docs/DECISIONS.md is empty on the base — every line is an append)"
     else
       echo "decisions ok (no docs/DECISIONS.md in the train)"
     fi
@@ -937,7 +959,14 @@ run_decisions_step() {
     END { n = (nb < nh) ? nb : nh
       for (i = 1; i <= n; i++) if (b[i] != h[i]) { print i " c"; exit }
       if (nb > nh) print (nh + 1) " r" }' "$base_file" "$head_file")
+  awk_rc=$?
   rm -f "$base_file"
+  if [ "$awk_rc" -ne 0 ]; then
+    # The comparison itself failed (review-211 round 2 nit, the same fail-open
+    # class): an empty `out` from a crashed awk must never read as "appends only".
+    echo "decisions: the base/train comparison failed (awk rc $awk_rc) — undeterminable (fail-closed)"
+    return 1
+  fi
   case "$out" in
     *" c")
       echo "decisions: the train changed docs/DECISIONS.md at old line ${out%% *} — the journal is append-only (scripts/decision.sh)"

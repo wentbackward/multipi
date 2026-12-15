@@ -1040,7 +1040,7 @@ operator = set for the operator's own sessions/checks):
 | `MULTIPI_LIST_LAG_RETRY_MS` | all | the one open-ticket list-lag retry delay (default 1500 ms) |
 | `MULTIPI_TOOL_TIMEOUT_MS` | all | devloop_* tool-call bound override (0 disables) |
 | `MULTIPI_APPROVE_NOW_MS` | operator | ask-machinery issuing-clock override (tests drive TTL without sleeping) |
-| `MULTIPI_DECISION_NOW` | operator | the entry date of `scripts/decision.sh add` (`YYYY-MM-DD`; tests pin the journal date without a day wait — malformed ⇒ rc 2, empty = unset) |
+| `MULTIPI_DECISION_NOW` | operator | the entry date of `scripts/decision.sh add` (`YYYY-MM-DD`, a real calendar date — month overflow and Feb-30-style days are malformed; tests pin the journal date without a day wait — malformed ⇒ rc 2, empty = unset) |
 | `MULTIPI_GATE_SCRUB_POLICY_SHIMS` | gate | `1` (default) scrubs policy shims from the gate's PATH; `0` restores the armed PATH for tests |
 | `MULTIPI_SHIM_REAL_GH` / `MULTIPI_SHIM_REAL_GIT` | loop-spawned processes | shim real-binary resolution override (fail closed, never a PATH fallback) |
 | `MULTIPI_STATUS_STALE_MS` / `MULTIPI_STATUS_MEMINFO` / `MULTIPI_STATUS_PI_PAT` | operator | status-script test seams |
@@ -1144,7 +1144,9 @@ Whenever the `prose` block is not `false`, a built-in `decisions` check runs on 
 (ticket #211, plain-language spec §7.1). The journal `docs/DECISIONS.md` is append-only: the check
 is green exactly when the train's change to it only adds lines at the end. A mid-file edit, a
 deletion or a reorder reddens the check, naming the first changed old line. A journal absent or
-empty on the base passes — every line of the train is an append. The check shares the `prose`
+empty on the base passes — every line of the train is an append. An undeterminable base —
+the journal present on the base ref but unreadable — reddens the check, fail-closed
+(existence is settled with `git cat-file -e` before the green applies). The check shares the `prose`
 selector's on/off: `prose: false` removes it entirely — no line, no log file. Writers append
 through `scripts/decision.sh add` (§12); the old entries stay frozen.
 
