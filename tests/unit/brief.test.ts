@@ -227,7 +227,7 @@ test("analyst brief: the later-slice mode states ONLY the later-slice rule, with
 	assert.ok(!brief.includes("One entry per PRD heading"), "a later slice must not carry the section");
 	assert.ok(!brief.includes("out of scope: <reason>"), "no section format at all");
 	assert.ok(brief.includes("one `Ledger:` line per named row"), "the grammar is required on every slice");
-	assert.ok(brief.includes("at most 4 tickets"), "the slice cap is 2 × heavy.slots");
+	assert.ok(/at most 4 tickets/i.test(brief), "the slice cap is 2 × heavy.slots");
 });
 
 test("analyst brief: a focus dispatch carries no ledger material — no sentence, no slice rule, no format block", () => {
@@ -244,10 +244,11 @@ test("analyst brief: unresolvable docs paths render the rest of the brief with t
 		const cfg = loadConfig(fx.repo);
 		assert.ok(cfg);
 		const docs = resolveDocsPaths(cfg, {});
-		assert.equal(docs.status, "error", "fixture: the placeholder has no value");
-		// The call site omits the whole ledger material on a resolver error: no placeholder
-		// text leaks into the brief, and nothing thrown blocks the dispatch.
-		const brief = assembleAnalystBrief({ ...LEDGER_BRIEF_INPUT, ledger: docs.status === "ok" ? { path: docs.ledger, mode: "first", slots: 4 } : undefined });
+		assert.ok(docs.status === "error", "fixture: the placeholder has no value");
+		// What the call site computes for this config (tools.ts docsLedger): an error → no
+		// surface → the whole ledger material omitted. No placeholder text leaks, nothing
+		// thrown blocks the dispatch.
+		const brief = assembleAnalystBrief({ ...LEDGER_BRIEF_INPUT, ledger: undefined });
 		assert.ok(!/ledger/i.test(brief), "the ledger material is absent");
 		assert.ok(!brief.includes("nostamp"), "no placeholder text leaks");
 		assert.ok(brief.includes("`docs/PRD.md`"), "the rest of the brief renders");
