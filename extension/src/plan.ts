@@ -135,7 +135,11 @@ function parsePlanLedger(text: string): PlanLedger | null {
 			const h = normHeading(title);
 			if (OOS_ENTRY.test(h.toLowerCase())) {
 				skipping = true;
-				entries.push({ heading: h.split(/→|->/)[0].trim(), outOfScope: true, rows: [] });
+				// Normalize the heading part AFTER the split: a backticked heading
+				// (`` `Auth` → out of scope: … ``) leaves a trailing backtick on the
+				// pre-arrow part, and only normHeading removes it — the coverage parser
+				// splits first, then normalizes, and the two must agree (review-191).
+				entries.push({ heading: normHeading(h.split(/→|->/)[0]), outOfScope: true, rows: [] });
 				continue;
 			}
 			skipping = false;
