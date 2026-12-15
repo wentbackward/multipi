@@ -236,7 +236,8 @@ export interface LintOptions {
 	 *    name gap rows of the plan's own section;
 	 *  - "later" — the base ledger exists: `## Coverage` is not required, a `## Ledger`
 	 *    section is an error, and every ticket's `Ledger:` lines must name gap rows of
-	 *    `base`. A base that does not parse REPLACES the row checks with the parse error
+	 *    `base`. A base that parses with ZERO rows keeps the mode; its row errors name
+	 *    the empty state. A base that does not parse REPLACES the row checks with the parse error
 	 *    (the wording ledger.sh's rc 3 prints) — never a silent skip.
 	 * Absent = no ledger mode: `docs.prd` unset (today's coverage lint, unchanged), a focus
 	 * dispatch (exempt from BOTH modes, keyed off the focus parameter), or an unresolved
@@ -344,7 +345,11 @@ function ledgerModeErrors(plan: Plan, led: NonNullable<LintOptions["ledger"]>, h
 		if (plan.ledger) errors.push("the plan carries a `## Ledger` section — the ledger is on the base now: a later slice's plan has none (the seed already wrote it)");
 		const rows: PlanLedgerRow[] = [];
 		for (const s of led.base.sections) for (const r of s.rows) rows.push({ text: r.text, state: r.state === "gap" ? "gap" : "numbered" });
-		for (const t of plan.tickets) errors.push(...ledgerLineErrors(t, rows, "the base ledger"));
+		// A base that exists but holds ZERO rows (a file hand-created before the first
+		// seed lands): the mode stays "later", but the error names the empty state —
+		// a plain "no row of the base ledger" reads as a bug when the file has no rows.
+		const source = rows.length === 0 ? "the base ledger (the file exists but holds no rows)" : "the base ledger";
+		for (const t of plan.tickets) errors.push(...ledgerLineErrors(t, rows, source));
 		return errors;
 	}
 	const errors: string[] = [];
