@@ -83,6 +83,78 @@ wait_for() {
   return 1
 }
 
+# --- scratch-root policy (#224): the sweep and the exit traps -----------------------
+# The residue this pins: every smoke run used to LEAK its multipi-smoke.* workdir — the
+# suite had NO cleanup at all — and ~270 dirs drove /tmp's inodes to 100% (ticket #224).
+# The fixtures drive tests/smoke-scratch.sh, the SAME code path the suite's own init
+# uses: the sweep (old roots die; young roots, foreign prefixes and files live) and the
+# traps (a normally-exiting run AND a SIGTERM'd run both leave no root behind).
+
+# (a) The sweep. One old smoke root whose nested dir is READ-ONLY and holds a file —
+# git's 555 object dirs are the real-world case where a plain rm -rf fails (rc 1, tree
+# left); one young smoke root; one old multipi-ledger.* root (another tool's scratch);
+# one plain FILE carrying the smoke name pattern.
+sweep_fixture="$work/sweep-fixture"
+mkdir -p "$sweep_fixture/multipi-smoke.old111/nested" \
+         "$sweep_fixture/multipi-smoke.young222" \
+         "$sweep_fixture/multipi-ledger.old333"
+printf 'blob' >"$sweep_fixture/multipi-smoke.old111/nested/blob"
+touch "$sweep_fixture/not-a-dir"
+chmod 555 "$sweep_fixture/multipi-smoke.old111/nested"
+# The root's own mtime is what the age gate reads — stamp it LAST (creating the nested
+# dir above bumped it to now).
+touch -d '25 hours ago' "$sweep_fixture/multipi-smoke.old111" "$sweep_fixture/multipi-ledger.old333"
+smoke_sweep_stale "$sweep_fixture"
+[ ! -e "$sweep_fixture/multipi-smoke.old111" ] &&
+  pass "the sweep removes a smoke root older than the age, read-only nesting included" ||
+  fail "the sweep left an old smoke root behind (read-only nesting defeats rm?)"
+[ -d "$sweep_fixture/multipi-smoke.young222" ] &&
+  pass "the sweep never touches a root younger than the age" ||
+  fail "the sweep deleted a YOUNG smoke root"
+[ -d "$sweep_fixture/multipi-ledger.old333" ] &&
+  pass "the sweep spares another tool's scratch (multipi-ledger.*)" ||
+  fail "the sweep deleted a multipi-ledger root — the name match is too broad"
+[ -f "$sweep_fixture/not-a-dir" ] &&
+  pass "the sweep spares non-directories" ||
+  fail "the sweep deleted a file"
+
+# (b) The traps. A driver inits through the lib, reports its root path OUTSIDE the root
+# (so the path survives the cleanup it is about to undergo), then either exits or spins
+# until TERMed. Both fates must leave NO root behind; the TERM fate keeps the conventional
+# 143 exit (128+15) the trap used to be free of by dying to the signal's default action.
+trap_driver="$work/trap-driver.sh"
+cat >"$trap_driver" <<EOF
+#!/usr/bin/env bash
+. "$plugin/tests/smoke-scratch.sh"
+smoke_scratch_init || exit 1
+printf '%s\n' "\$SMOKE_WORK" >"$work/trap-driver-path.txt"
+touch "\$SMOKE_WORK/ready"
+[ "\$1" = term ] && { while :; do sleep 0.2; done; }
+exit 0
+EOF
+chmod +x "$trap_driver"
+
+mkdir -p "$work/trap-normal-tmp"
+rm -f "$work/trap-driver-path.txt"
+TMPDIR="$work/trap-normal-tmp" bash "$trap_driver" normal >/dev/null 2>&1; normal_rc=$?
+normal_work=$(cat "$work/trap-driver-path.txt" 2>/dev/null)
+expect "the trap driver exits 0 on the normal path" "0" "$normal_rc"
+[ -n "$normal_work" ] && [ ! -e "$normal_work" ] &&
+  pass "a normally-exiting run removes its own scratch root" ||
+  fail "the scratch root survived a normal exit: $normal_work"
+
+mkdir -p "$work/trap-term-tmp"
+rm -f "$work/trap-driver-path.txt"
+TMPDIR="$work/trap-term-tmp" bash "$trap_driver" term >/dev/null 2>&1 & term_pid=$!
+wait_for 10000 test -f "$work/trap-driver-path.txt" || fail "the TERM driver never reported its root"
+term_work=$(cat "$work/trap-driver-path.txt" 2>/dev/null)
+kill -TERM "$term_pid" 2>/dev/null
+wait "$term_pid"; term_rc=$?
+expect "a SIGTERM'd run exits 143" "143" "$term_rc"
+[ -n "$term_work" ] && [ ! -e "$term_work" ] &&
+  pass "a SIGTERM'd run removes its own scratch root" ||
+  fail "the scratch root survived SIGTERM: $term_work"
+
 # The project: one source file, a check that fails when the source contains BROKEN.
 git init -q --bare "$work/origin.git"
 git clone -q "$work/origin.git" "$work/project" 2>/dev/null
