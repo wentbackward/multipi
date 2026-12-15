@@ -112,6 +112,41 @@ test("classifyDrive (#186): a dependency counts as done only when merged or in f
 	assert.deepEqual(classifyDrive([dep9], [], [7]).dispatchable, [9], "#7 in flight: the stacking allowance stands");
 });
 
+// Ticket #238: the nudge's parenthetical must state the ACTUAL satisfaction basis. The
+// dispatch rule counts a dep as done when merged OR in flight, so the line may never claim
+// "dependencies merged" while an unmerged dependency still flies. (The unsatisfied branch —
+// an open, not-in-flight dep and the hand-closed shape — keeps its silence: pinned above by
+// "ticket waiting on an open dependency is not startable" and the #186 test.)
+
+test("#238 startable nudge keeps 'dependencies merged' when every dependency is merged", () => {
+	const d = evaluateStopGate({ ...base, issues: [{ number: 9, blocked: false, deps: [7] }], closed: [7], merged: [7] });
+	assert.equal(d.action, "block");
+	assert.match(d.message, /\(unblocked, dependencies merged\)/);
+	assert.match(d.message, /: #9\. Keep going/);
+	assert.doesNotMatch(d.message, /in flight/);
+});
+
+test("#238 startable nudge discloses an in-flight dependency instead of claiming it merged", () => {
+	const d = evaluateStopGate({ ...base, issues: [{ number: 9, blocked: false, deps: [7] }], inFlight: [7] });
+	assert.equal(d.action, "block");
+	assert.match(d.message, /deps merged or in flight: #7 running/);
+	assert.match(d.message, /: #9\. Keep going/);
+	assert.doesNotMatch(d.message, /dependencies merged/);
+});
+
+test("#238 startable nudge lists every unmerged in-flight dep once, merged deps stay out of the list", () => {
+	const issues: IssueInfo[] = [
+		{ number: 9, blocked: false, deps: [7, 8] },
+		{ number: 10, blocked: false, deps: [8, 11] },
+	];
+	const d = evaluateStopGate({ ...base, issues, inFlight: [7, 8], merged: [11] });
+	assert.equal(d.action, "block");
+	assert.match(d.message, /: #9, #10\. Keep going/);
+	assert.match(d.message, /deps merged or in flight: #7, #8 running/);
+	assert.doesNotMatch(d.message, /#11 running/);
+	assert.doesNotMatch(d.message, /dependencies merged/);
+});
+
 test("red fast check outranks the loop drive (priority ordering)", () => {
 	const d = evaluateStopGate({
 		...base,
