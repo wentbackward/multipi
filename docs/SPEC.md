@@ -13,7 +13,7 @@ Relationship to the other documents:
   documented drift fix.
 - `docs/LEARNINGS.md` — the operational lessons (symptom → root cause → prevention → pin).
 - `docs/DECISIONS.md` — the decision log (spec-silent choices).
-- `AGENTS.md` — how to work in this repo (conventions, seams, guard limits).
+- `AGENTS.md` — how to work in this repo: the working rules, plus pointers into this spec.
 
 **Freshness discipline (pinned):** if a change alters a contract surface — a control-plane tool,
 a loop label, a script exit code, a `.devloop.json` key, or the child protocol — update this
@@ -1114,8 +1114,7 @@ A seed plan with no `## Ledger` section. A `Ledger:` value matching no base-ledg
 ## 13. Environment seams
 
 Every `MULTIPI_*` variable is a documented seam; never introduce undocumented ones. This table
-is the authoritative inventory; AGENTS.md adds detail for some of the seams (child = set for one-shot children,
-operator = set for the operator's own sessions/checks):
+is the authoritative inventory; AGENTS.md points here for the seam detail instead of repeating it:
 
 | Seam | Who | Meaning |
 |---|---|---|

@@ -6,6 +6,7 @@
 
 - Work end to end without asking for approval: plan, ticket, build, test, commit, review,
   gate, merge, run, verify. The workflow is the `devloop` skill of the multipi extension.
+  Bootstrap another project with the `devloop-setup` skill.
 - Stop and ask only for the stop conditions below.
 - When the spec is silent, choose the simplest option that fits it, record it in
   `docs/DECISIONS.md` (date, decision, reason, alternatives), and continue.
@@ -65,7 +66,7 @@ code must earn its cost.
   regressions. Each test names the regression it prevents. Prefer one
   behaviour test over several narrow ones. A test that cannot fail for a
   real bug is a cost, not a benefit.
-- Findings about tests, comments or docs alone park as a comment on the reviewed
-  ticket once — the ticket's own comment thread is the record, and no
+- Findings about tests, comments or docs alone park as one comment on the
+  reviewed ticket. The ticket's own comment thread is the record; no
   polish-backlog ticket is ever created.
 - Deleting code or tests that add no protection is a valid improvement.
