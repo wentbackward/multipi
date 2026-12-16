@@ -6162,6 +6162,14 @@ wk_msgs() { # wk_msgs — every pending message, oldest-first, one per line
     [ -n "$f" ] && wk_get "$f" message
   done < <(wklist)
 }
+# wk_seqnorm (stdin -> stdout): every embedded [seq=…] replaced by the placeholder
+# [seq=<seq>]. The intent seq is dynamic (clock.pid.n), so the exact-message legs pin
+# the TEMPLATE around the seq instead of its value (#243: every daemon-composed wake
+# carries its own seq; a message whose bracket is missing or malformed fails these
+# legs — the expectation carries the placeholder, the substitution cannot produce it).
+wk_seqnorm() {
+  sed -E 's/\[seq=[^]]*\]/[seq=<seq>]/'
+}
 wk_kind_n() { # wk_kind_n KIND — the pending intents of one kind
   local n=0 f k
   while IFS= read -r f; do
@@ -6262,8 +6270,8 @@ mkstate active 1000 1 780000   # tool in flight 13 min — BEFORE the 45-min bou
 LV_WAKE_OUT=$(lvwatch); rc=$LV_RC
 expect "watch rc 0: a 13-min tool is woken (not left to the 45-min bound)" "0" "$LV_RC"
 expect "watch: the exact WAKE line (the tool named, 13 min)" \
-  "WAKE (multipi-watch): devloop_gate has been in flight 13min. If it is wedged, say so and abort/retry; otherwise continue." \
-  "$(wk_first_msg)"
+  "WAKE [seq=<seq>] (multipi-watch): devloop_gate has been in flight 13min. If it is wedged, say so and abort/retry; otherwise continue." \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "watch log: the WAKE is recorded at the seam's clock" "1" "$(grep -c '^1000000000000 WAKE' "$wl" 2>/dev/null)"
 TOOLINT=$(wklist | sed -n 1p)
 expect "watch log: the intent is ledgered INBOX with its own seq (kind=tool)" "1" "$(grep -cF "INBOX kind=tool seq=$(wk_get "$TOOLINT" seq)" "$wl" 2>/dev/null)"
@@ -6297,8 +6305,8 @@ mkstate active 61000 0 0   # heartbeat 61 s old vs a 10 s stale bound (wedge thr
 lvwatch MULTIPI_STATUS_STALE_MS=10000
 expect "watch rc 0: a 61 s-silent orchestrator (bound 10 s) gets the WEDGE wake" "0" "$LV_RC"
 expect "watch: the exact WEDGE line (1 min, the recovery steps, the pid)" \
-  "WEDGE SUSPECTED (multipi-watch): no orchestrator heartbeat for 1min. Check scripts/multipi-status.sh; if dead, kill $LVPID and resume in a fresh session (step 0)." \
-  "$(wk_first_msg)"
+  "WEDGE SUSPECTED [seq=<seq>] (multipi-watch): no orchestrator heartbeat for 1min. Check scripts/multipi-status.sh; if dead, kill $LVPID and resume in a fresh session (step 0)." \
+  "$(wk_first_msg | wk_seqnorm)"
 lvfresh
 mkstate active 61000 3 780000   # BOTH conditions true
 lvwatch MULTIPI_STATUS_STALE_MS=10000
@@ -6434,8 +6442,8 @@ LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3
 expect "stall rc 0: K consecutive no-move ticks wake the session" "0" "$LV_RC"
 expect "stall: the exact wake line (3 ticks, artifact move 3m ago, a young child in flight)" \
-  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 3 ticks — last artifact move 3m ago, 1 child in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
-  "$(wk_first_msg)"
+  "ZERO-PROGRESS STALL [seq=<seq>] (multipi-watch): no loop state progress for 3 ticks — last artifact move 3m ago, 1 child in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "stall log: the delivered wake is ledgered as a WAKE line (the wall axis sees it)" \
   "1" "$(grep -cF ' WAKE stall ticks=3 kids=1' "$wl" 2>/dev/null)"
 expect "stall: the wake does NOT bump the tool-seq axis (lastWakeSeq stays -1)" "-1" "$(lvget lastWakeSeq)"
@@ -6465,8 +6473,8 @@ expect "stall dedupe: the wall window held (still exactly one wake line)" "1" "$
 LV_NOW=$((LV_NOW + 3600000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3
 expect "stall: after the window the wake repeats (streak 4 — the count survived the suppression)" \
-  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 4 ticks — last artifact move 1h3m ago, 1 child in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
-  "$(wk_msgs | tail -1)"
+  "ZERO-PROGRESS STALL [seq=<seq>] (multipi-watch): no loop state progress for 4 ticks — last artifact move 1h3m ago, 1 child in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "$(wk_msgs | wk_seqnorm | tail -1)"
 # An over-bound in-flight child blocks the triad (clause b): no accrual, no wake — a
 # legitimately slow child never starts a streak.
 LV_NOW=$((LV_NOW + 60000))
@@ -6526,8 +6534,8 @@ LV_NOW=$((LV_NOW + 60000))
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=2
 expect "stall: the retry delivers once a target returns (streak 3 — no restart)" \
-  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 3 ticks — last artifact move 4m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
-  "$(wk_first_msg)"
+  "ZERO-PROGRESS STALL [seq=<seq>] (multipi-watch): no loop state progress for 3 ticks — last artifact move 4m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "$(wk_first_msg | wk_seqnorm)"
 # The #133 interaction: the triad evaluates only on ACTIVE ticks. The sidecar's state is
 # the authoritative busy/idle signal ("active" = a tool in flight; the report no-op
 # fixtures are idle). An idle session with an unchanged artifact set is the ordinary no-op
@@ -6627,8 +6635,8 @@ expect "stall log: a pid:0 entry past its bound is not an in-flight child — th
 LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=2 MULTIPI_BOARD_CHILD_BOUND_MIN=1   # n=2 → the wake
 expect "stall: the wake's child count excludes the pid:0 phantom (0 children in flight)" \
-  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 2 ticks — last artifact move 3m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
-  "$(wk_first_msg)"
+  "ZERO-PROGRESS STALL [seq=<seq>] (multipi-watch): no loop state progress for 2 ticks — last artifact move 3m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "stall log: the delivered wake ledger the phantom as terminal (kids=0)" "1" "$(grep -cF ' WAKE stall ticks=2 kids=0' "$wl" 2>/dev/null)"
 # Cleanup: leave the state exactly as this section found it (later sections key off it).
 kill "$STPID" 2>/dev/null || true
@@ -6653,8 +6661,8 @@ plant_report_entry 42 implementer done
 lvwatch
 expect "watch rc 0: an uncollected terminal report wakes the session" "0" "$LV_RC"
 expect "watch: the exact REPORT LANDED line (numeric key, role, status, the collect instruction)" \
-  "REPORT LANDED (multipi-watch): #42 implementer -> done — run devloop_status to collect it (act in this turn)." \
-  "$(wk_first_msg)"
+  "REPORT LANDED [seq=<seq>] (multipi-watch): #42 implementer -> done — run devloop_status to collect it (act in this turn)." \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "watch log: the delivered report wake is ledgered per key+generation" "1" "$(grep -cF 'REPORT n=42 t=999999000000' "$wl" 2>/dev/null)"
 lvwatch
 expect "watch dedupe: the second tick injects NOTHING for the same report" "1" "$(wk_n)"
@@ -6672,8 +6680,27 @@ mkstate idle 1000 0 0
 plant_report_entry review-42 code-reviewer crashed
 lvwatch
 expect "watch: a non-numeric key names plainly (no ticket-number prefix)" \
-  "REPORT LANDED (multipi-watch): review-42 code-reviewer -> crashed — run devloop_status to collect it (act in this turn)." \
-  "$(wk_first_msg)"
+  "REPORT LANDED [seq=<seq>] (multipi-watch): review-42 code-reviewer -> crashed — run devloop_status to collect it (act in this turn)." \
+  "$(wk_first_msg | wk_seqnorm)"
+# (c-r provenance, #243): seq self-attestation. The composed wake embeds the intent's
+# OWN seq ([seq=<seq>] right after the kind label), and the embedded seq must equal the
+# intent file's seq (the <seq>-<kind>.json filename) AND the INBOX ledger line's seq —
+# the three-way agreement that lets a collector reject an unprovenanced wake (a seq
+# that is absent or matches no consumed intent) without trusting the text at all.
+lvfresh
+mkstate idle 1000 0 0
+plant_report_entry 45 implementer done
+lvwatch
+PROVF=$(wklist | sed -n 1p)
+PROVEMB=$(wk_first_msg | sed -nE 's/.*\[seq=([^]]*)\].*/\1/p')
+PROVFILE=$(basename "$PROVF" .json); PROVFILE=${PROVFILE%-report}
+expect "watch: the REPORT LANDED wake embeds its intent seq (the seq-carrying template)" \
+  "REPORT LANDED [seq=<seq>] (multipi-watch): #45 implementer -> done — run devloop_status to collect it (act in this turn)." \
+  "$(wk_first_msg | wk_seqnorm)"
+expect "watch: the embedded seq equals the intent file's seq (filename <seq>-<kind>.json)" \
+  "$PROVFILE" "$PROVEMB"
+expect "watch: the embedded seq equals the INBOX ledger's seq (the three-way agreement)" \
+  "1" "$(awk -v s="$PROVEMB" '$2 == "INBOX" && $3 == "kind=report" && $4 == "seq=" s' "$wl" 2>/dev/null | wc -l)"
 # Wall axis: a WAKE within the last 3600 s suppresses a due report wake (one wake per hour, the
 # safety wakes' own axis — a report is surfaced at the next stop-gate turn if the wall holds).
 lvfresh
@@ -6765,7 +6792,7 @@ lvfresh
 # the per-pty capture pins of the paste era (which pinned a channel that could never
 # deliver) are deleted. Targets are LIVE PROCESSES now: plain sleeps stand in for
 # sessions; no pty, no stty, no typescripts.
-R71="REPORT LANDED (multipi-watch): #71 implementer -> done — run devloop_status to collect it (act in this turn)."
+R71="REPORT LANDED [seq=<seq>] (multipi-watch): #71 implementer -> done — run devloop_status to collect it (act in this turn)."
 sleep 20 & PA_PID=$!; sleep 20 & PB_PID=$!
 sleep 0.3
 lvfresh
@@ -6780,7 +6807,7 @@ lvwatch
 expect "retarget rc 0: a due report under the registry target is queued" "0" "$LV_RC"
 expect "retarget log: the first resolution is ledgered as TARGET (the launcher's pid)" "1" "$(grep -cF " TARGET pid=$PA_PID" "$wl" 2>/dev/null)"
 expect "retarget log: the report's marker lands (once)" "1" "$(grep -cF 'REPORT n=71 t=999999000000' "$wl" 2>/dev/null)"
-expect "retarget inbox: the queued intent carries the exact report text" "1" "$(wk_msgs | grep -cxF "$R71")"
+expect "retarget inbox: the queued intent carries the exact report text" "1" "$(wk_msgs | wk_seqnorm | grep -cxF "$R71")"
 # Session B joins (newer startedAt). The sidecar is STILL the launcher's (A) — pre-#153
 # would keep waking A's mounted-but-abandoned terminal; now the resolution flips to B
 # (RETARGET ledgered) and BOTH intents rest in the one project-wide inbox.
@@ -6793,7 +6820,7 @@ expect "retarget log: the flip is ledgered as RETARGET (B's pid, not the launche
 expect "retarget log: the pre-flip report stays ledgred, not re-sent (REPORT-SKIP seen)" "1" "$(grep -cF 'REPORT-SKIP n=71 seen' "$wl" 2>/dev/null)"
 expect "retarget log: the flipped-in report's marker lands exactly once" "1" "$(grep -cF 'REPORT n=72 t=999999000001' "$wl" 2>/dev/null)"
 expect "retarget inbox: the inbox now carries exactly the two report intents" "2" "$(wk_kind_n report)"
-expect "retarget inbox: the order is oldest-first (the consumer's contract)" "1" "$(wk_msgs | sed -n 1p | grep -cxF "$R71")"
+expect "retarget inbox: the order is oldest-first (the consumer's contract)" "1" "$(wk_msgs | wk_seqnorm | sed -n 1p | grep -cxF "$R71")"
 lvwatch
 expect "retarget dedupe: a third tick queues NOTHING more (the markers hold)" "2" "$(wk_n)"
 expect "retarget dedupe: the repeats are logged with their reason" "3" "$(grep -cF 'REPORT-SKIP ' "$wl" 2>/dev/null)"
@@ -7336,8 +7363,8 @@ mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH" GH_REPO=owner/fixture
 expect "blocked rc 0: a 5-day dl/blocked ticket is woken (a healthy sidecar still rc 0)" "0" "$LV_RC"
 expect "blocked: the exact wake line (ticket, human age, the question's first line)" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Keep or delete the old snapshots?". Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "Keep or delete the old snapshots?". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked log: the wake is recorded with the exact age, no resumable/approx flags" \
   "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=0 approx=0' "$wl" 2>/dev/null)"
 expect "blocked: exactly ONE line hit the TTY (the healthy core added no WAKE/WEDGE)" \
@@ -7402,8 +7429,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_Q" GH_REPO=owner/fixture
 expect "blocked (#183): the nudge names the question of an older comment" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Which bucket holds the fixtures?". Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "Which bucket holds the fixtures?". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 
 # (f4) dedupe: at most one wake per ticket per 24h (ledger: the watch log), then re-arm.
 # The three steps SHARE the ledger (no lvfresh between them): wake → +1h skip → +25h re-wake.
@@ -7412,8 +7439,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_M" GH_REPO=owner/fixture MULTIPI_WATCH_BLOCKED_MS=60000
 expect "blocked dedupe step 1: the first wake lands (exact line, age 1m)" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 1m — "Is the bound right?". Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 1m — "Is the bound right?". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked dedupe step 1: exactly one wake entry in the ledger" "1" "$(grep -cF ' BLOCKED n=1 ' "$wl" 2>/dev/null)"
 LV_NOW=$((TB2 + 61000 + 3600000))
 mkstate idle 1000 0 0
@@ -7426,8 +7453,8 @@ LV_NOW=$((TB2 + 61000 + 25 * 3600000))
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_M" GH_REPO=owner/fixture MULTIPI_WATCH_BLOCKED_MS=60000
 expect "blocked dedupe step 3: 25h after the wake the window lapsed → woken again" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 25h1m — "Is the bound right?". Resume or drop it.' \
-  "$(wk_msgs | tail -1)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 25h1m — "Is the bound right?". Resume or drop it.' \
+  "$(wk_msgs | wk_seqnorm | tail -1)"
 expect "blocked dedupe step 3: the ledger now carries TWO wake entries for the ticket" \
   "2" "$(grep -cF ' BLOCKED n=1 ' "$wl" 2>/dev/null)"
 
@@ -7450,8 +7477,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_R" GH_REPO=owner/fixture
 expect "blocked resumable: the now-resumable wording (every Depends-on MERGED)" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "May we proceed now?". Its dependencies are all merged — now resumable. Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "May we proceed now?". Its dependencies are all merged — now resumable. Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked resumable: the log flags resumed=1" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
 
 # (f5b) (#186 review round 1) the loop's OWN dependency shape: a merged ticket carries its
@@ -7476,8 +7503,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_R2" GH_REPO=owner/fixture
 expect "blocked resumable (two-label dep): the now-resumable wording survives the area label" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "May we proceed now with two labels?". Its dependencies are all merged — now resumable. Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "May we proceed now with two labels?". Its dependencies are all merged — now resumable. Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked resumable (two-label dep): the log flags resumed=1" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
 
 # (f6) mixed deps: one dep MERGED, one still OPEN → NOT claimed (the plain line, resumed=0)
@@ -7497,8 +7524,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_X" GH_REPO=owner/fixture
 expect "blocked mixed deps: an OPEN dependency keeps the plain line (no resumable claim)" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Can we start either?". Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "Can we start either?". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked mixed deps: the log keeps resumed=0 (never claimed on partial closure)" \
   "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=0 approx=0' "$wl" 2>/dev/null)"
 
@@ -7518,8 +7545,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_CM" GH_REPO=owner/fixture
 expect "blocked (#186): a CLOSED-not-MERGED dependency suppresses the claim" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Is the work really done?". Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "Is the work really done?". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked (#186): the log keeps resumed=0 (closed alone is never the claim)" \
   "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=0 approx=0' "$wl" 2>/dev/null)"
 
@@ -7538,8 +7565,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_F" GH_REPO=owner/fixture
 expect "blocked fallback: the updatedAt age still wakes (5h > 4h default)" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5h0m — "Which one?". Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5h0m — "Which one?". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked fallback: the approximation is flagged approx=1 in the log (not silent)" \
   "1" "$(grep -cF ' BLOCKED n=1 age=18000000 resumed=0 approx=1' "$wl" 2>/dev/null)"
 expect "blocked fallback: the timeline WAS attempted first (calls.log proves the preference)" \
@@ -7613,8 +7640,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_T" GH_REPO=owner/fixture
 expect "blocked throttle: the first probe wakes the overdue ticket" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Throttle me gently?". Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "Throttle me gently?". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked throttle: the probe stamps exactly one BL-PROBE ledger line" "1" "$(grep -cF ' BL-PROBE' "$wl" 2>/dev/null)"
 thr_calls_before=$(wc -l <"$BLGH_T/calls.log" 2>/dev/null || echo 0)
 LV_NOW=$((LV_NOW + 60000))   # 1 min later: inside the throttle window AND the 24h dedupe
@@ -7631,8 +7658,8 @@ LV_NOW=$((THR_T + 5 * 86400000 + 90060000))   # 25h+1m after the wake: 24h dedup
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_T" GH_REPO=owner/fixture
 expect "blocked throttle: 25h+1m later (dedupe lapsed) the second probe wakes again" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 6d — "Throttle me gently?". Resume or drop it.' \
-  "$(wk_msgs | tail -1)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 6d — "Throttle me gently?". Resume or drop it.' \
+  "$(wk_msgs | wk_seqnorm | tail -1)"
 expect "blocked throttle: the inbox holds the fresh re-wake (the 25h-old first intent aged out and was TTL-swept)" "1" "$(wk_n)"
 expect "blocked throttle: the second probe stamped a second BL-PROBE line (and a second ledger entry)" \
   "2" "$(grep -cF ' BL-PROBE' "$wl" 2>/dev/null)"
@@ -7675,8 +7702,8 @@ LV_NOW=$((LV_NOW + 900000))   # 16 min after the stamp: the throttle window has 
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_C" GH_REPO=owner/fixture
 expect "blocked wake-deferral: the moment probing is permitted again, the due wake lands" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Any TTY nearby?". Resume or drop it.' \
-  "$(wk_msgs | tail -1)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "Any TTY nearby?". Resume or drop it.' \
+  "$(wk_msgs | wk_seqnorm | tail -1)"
 expect "blocked wake-deferral: the late wake starts the 24h window (one BLOCKED entry)" \
   "1" "$(grep -cF ' BLOCKED n=1 ' "$wl" 2>/dev/null)"
 
@@ -7719,8 +7746,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_P" GH_REPO=owner/fixture
 expect "blocked pagination: the age comes from the NEWEST of several dl/blocked events (5d, not 6d)" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Which park?". Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "Which park?". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked pagination: the timeline call paginates and slurps into one array" \
   "1" "$(grep -cF -e 'api --paginate --slurp repos/owner/fixture/issues/1/timeline' "$BLGH_P/calls.log" 2>/dev/null)"
 
@@ -7745,8 +7772,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_D" GH_REPO=owner/fixture
 expect "blocked dep-cluster: a parenthetical #ref on the marker line is NOT a dependency (claim stands)" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "Go?". Its dependencies are all merged — now resumable. Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "Go?". Its dependencies are all merged — now resumable. Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked dep-cluster: the log flags resumed=1" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
 
 # (f16) dep-cap refusal: MORE THAN 10 distinct dependencies cannot all be verified —
@@ -7768,8 +7795,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_K11" GH_REPO=owner/fixture
 expect "blocked dep cap: 11 closed deps (cap exceeded) REFUSES the resumable claim" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "All closed?". Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "All closed?". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked dep cap: the log keeps resumed=0 (unverifiable above the cap, never claimed)" \
   "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=0 approx=0' "$wl" 2>/dev/null)"
 BLGH_K10="$work/blgh-cap10"; mkdir -p "$BLGH_K10"
@@ -7787,8 +7814,8 @@ lvfresh
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_K10" GH_REPO=owner/fixture
 expect "blocked dep cap: exactly 10 merged deps (fully verifiable) keep the claim" \
-  'BLOCKED (multipi-watch): #1 has awaited a human decision for 5d — "All closed, exactly ten?". Its dependencies are all merged — now resumable. Resume or drop it.' \
-  "$(wk_first_msg)"
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "All closed, exactly ten?". Its dependencies are all merged — now resumable. Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
 expect "blocked dep cap: the log flags resumed=1 at the exact cap" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
 
 rm -rf "$BLGH" "$BLGH_M" "$BLGH_M2" "$BLGH_R" "$BLGH_R2" "$BLGH_X" "$BLGH_CM" "$BLGH_F" "$BLGH_N" "$BLGH_O" "$BLGH_E" "$work/blgh-nox" "$BLGH_T" "$BLGH_C" "$BLGH_B" "$BLGH_P" "$BLGH_D" "$BLGH_K11" "$BLGH_K10"

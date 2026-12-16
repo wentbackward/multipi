@@ -17,12 +17,23 @@
 # not advancing escalates `WAKE-DEAD session=<pid>` + the kill-and-resume hint (once per
 # session per 3600 s; informational — the one-shot rc table is untouched).
 #
+# SEQ PROVENANCE (ticket #243): every daemon-composed wake message embeds the intent's
+# OWN seq — [seq=<seq>] right after the kind label — substituted by lv_write_intent at
+# the compose site, so the message's seq, the <seq>-<kind>.json filename and the INBOX
+# ledger line carry the SAME value by construction. The collector cross-references the
+# embedded seq against wake-inbox/consumed/; a wake whose seq is absent or unmatchable
+# is UNPROVENANCED — refuse it, ledger the refusal, never act on it. (Unprovenanced
+# "REPORT LANDED" wakes were observed arriving from outside every recorded delivery
+# path — pid alive, child mid-round; the seq is what makes such an injection
+# self-identifying.) The interrupt surface's operator text is not a daemon template and
+# carries no embedded seq — the operator's own action is its provenance.
+#
 # ONE-SHOT CHECK (the testable core) reads the sidecar and, against the pinned thresholds:
 #   • a tool in flight longer than MULTIPI_WATCH_TOOL_MS (default 720000 = 12 min — BEFORE the
-#     45-min bound) → wake:  WAKE (multipi-watch): <tool> has been in flight <N>min. …
+#     45-min bound) → wake:  WAKE [seq=<seq>] (multipi-watch): <tool> has been in flight <N>min. …
 #   • a heartbeat older than 5 × the stale bound (MULTIPI_STATUS_STALE_MS, default 120000,
 #     so the default wedge threshold is 10 min) → the stronger wake:
-#     WEDGE SUSPECTED (multipi-watch): no orchestrator heartbeat for <N>min. …
+#     WEDGE SUSPECTED [seq=<seq>] (multipi-watch): no orchestrator heartbeat for <N>min. …
 #   When BOTH fire, the WEDGE (the stronger wake) is chosen.
 #   • A zero-progress stall (ticket #157): K consecutive ticks (MULTIPI_WATCH_STALL_TICKS,
 #     default 6; 0 = disabled; malformed ⇒ the silent default, the runtime-threshold
@@ -44,7 +55,7 @@
 #     child, a stale heartbeat all reset it); K consecutive hits make the wake due. Same
 #     tick, same wake channel, one-shot rc table untouched; the WEDGE and the long-tool
 #     WAKE outrank it, it outranks the report wake. The wake line:
-#     ZERO-PROGRESS STALL (multipi-watch): no loop state progress for <N> ticks — last
+#     ZERO-PROGRESS STALL [seq=<seq>] (multipi-watch): no loop state progress for <N> ticks — last
 #     artifact move <age>, <k> children in flight. …  Accumulating ticks ledger
 #     `STALL n=<n>`; the delivered wake ledgers as a WAKE line (`WAKE stall ticks=<n>
 #     kids=<k>`) so the shared 3600 s wall axis sees it in BOTH directions (a recent
@@ -59,7 +70,7 @@
 #   • Blocked-ticket nudge (ticket #104): an open ticket labelled dl/blocked whose blocked
 #     age is older than MULTIPI_WATCH_BLOCKED_MS (default 14400000 = 4h) → an informational
 #     line in the watch log AND (where a live session exists to target) a wake:
-#     BLOCKED (multipi-watch): #<n> has awaited a human decision for <age> — "<question>".
+#     BLOCKED [seq=<seq>] (multipi-watch): #<n> has awaited a human decision for <age> — "<question>".
 #     Resume or drop it.   (When every "Depends on #k" on the ticket is verifiably MERGED
 #     — CLOSED AND carrying dl/merged, the merge bookkeeping's fact, ticket #186 —
 #     "Its dependencies are all merged — now resumable." is inserted before the last
@@ -84,7 +95,7 @@
 #   • Report-landing wake (ticket #133, fire-and-poll dispatch): a child entry that turned
 #     terminal (done/crashed/no-status/interrupted) in <state>/dispatch.json whose generation is NOT in
 #     the ack ledger (<state>/reconcile-seen.json) → one wake intent PER uncollected report:
-#     REPORT LANDED (multipi-watch): #<key> <role> -> <status> — run devloop_status to collect it (act in this turn).
+#     REPORT LANDED [seq=<seq>] (multipi-watch): #<key> <role> -> <status> — run devloop_status to collect it (act in this turn).
 #     (non-numeric keys — review-/analyst-/verifier- — name plainly, the late-report surface's rule).
 #     Priority: the WEDGE and the tool WAKE outrank it (a report stays due — unacked — until
 #     collected, so losing the race only delays it a tick). Dedupe is a SEPARATE axis:
@@ -373,7 +384,7 @@ bl_check() {
         done
       fi
     fi
-    msg="BLOCKED (multipi-watch): #$num has awaited a human decision for $(lv_human_dur "$age") — \"$q\"."
+    msg="BLOCKED [seq=__SEQ__] (multipi-watch): #$num has awaited a human decision for $(lv_human_dur "$age") — \"$q\"."
     [ "$resumed" = 1 ] && msg="$msg Its dependencies are all merged — now resumable."
     msg="$msg Resume or drop it."
     resolve_target "$pid"
@@ -509,11 +520,11 @@ core_check() {
   # the race only delays it a tick).
   kind=WAKE
   min_n=$((tool_age / 60000))
-  msg="WAKE (multipi-watch): ${toolname} has been in flight ${min_n}min. If it is wedged, say so and abort/retry; otherwise continue."
+  msg="WAKE [seq=__SEQ__] (multipi-watch): ${toolname} has been in flight ${min_n}min. If it is wedged, say so and abort/retry; otherwise continue."
   if [ "$wedge_cond" = 1 ]; then
     kind=WEDGE
     min_n=$((wedge_age / 60000))
-    msg="WEDGE SUSPECTED (multipi-watch): no orchestrator heartbeat for ${min_n}min. Check scripts/multipi-status.sh; if dead, kill ${pid} and resume in a fresh session (step 0)."
+    msg="WEDGE SUSPECTED [seq=__SEQ__] (multipi-watch): no orchestrator heartbeat for ${min_n}min. Check scripts/multipi-status.sh; if dead, kill ${pid} and resume in a fresh session (step 0)."
   elif [ "$tool_cond" = 0 ] && [ "$stall_due" = 1 ]; then
     local rc
     stall_check "$now" "$pid" "$streak" "$kids" "$art_ms" || rc=$?
@@ -750,7 +761,7 @@ report_check() {
   while IFS=$'\t' read -r rk rr rs rt; do
     [ -n "$rk" ] || continue
     case "$rk" in '' | *[!0-9]*) rid="$rk" ;; *) rid="#$rk" ;; esac
-    msg="REPORT LANDED (multipi-watch): ${rid} ${rr} -> ${rs} — run devloop_status to collect it (act in this turn)."
+    msg="REPORT LANDED [seq=__SEQ__] (multipi-watch): ${rid} ${rr} -> ${rs} — run devloop_status to collect it (act in this turn)."
     # One intent per report: the inbox holds them independently (multiple reports queue,
     # one intent each), so no append-ordering hazard exists on this channel.
     if lv_write_intent report "$msg" >/dev/null; then
@@ -792,7 +803,7 @@ stall_check() {
     art_age="never"
   fi
   case "$kids" in 1) kids_txt="1 child" ;; *) kids_txt="${kids} children" ;; esac
-  msg="ZERO-PROGRESS STALL (multipi-watch): no loop state progress for ${streak} ticks — last artifact move ${art_age}, ${kids_txt} in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)."
+  msg="ZERO-PROGRESS STALL [seq=__SEQ__] (multipi-watch): no loop state progress for ${streak} ticks — last artifact move ${art_age}, ${kids_txt} in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)."
   resolve_target "$pid"
   if [ -z "$LV_TARGET_PID" ]; then
     wlog "$now" "STALL-NO-TARGET ticks=$streak"
