@@ -65,7 +65,7 @@ code must earn its cost.
   regressions. Each test names the regression it prevents. Prefer one
   behaviour test over several narrow ones. A test that cannot fail for a
   real bug is a cost, not a benefit.
-- Findings about tests, comments or docs alone park as a comment on the reviewed
-  ticket once — the ticket's own comment thread is the record, and no
+- Findings about tests, comments or docs alone park as one comment on the
+  reviewed ticket. The ticket's own comment thread is the record; no
   polish-backlog ticket is ever created.
 - Deleting code or tests that add no protection is a valid improvement.
