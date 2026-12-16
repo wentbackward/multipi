@@ -3,7 +3,7 @@ import test from "node:test";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runGateTrain } from "../../extension/src/gate.ts";
 import { runMergeTrain } from "../../extension/src/merge.ts";
@@ -290,5 +290,38 @@ test("gate: the ledger entry carries the BASE oid in field 5 and the base-derive
 		}
 		const key = createHash("sha256").update(`${baseOid}\nfeat/1-a,feat/2-b`).digest("hex").slice(0, 16);
 		assert.match(entries[0], new RegExp(`^\\d+-${key}\\.txt$`), `entry name must carry the base-derived key ${key}`);
+	} finally { fx.cleanup(); }
+});
+
+test("cleanup: an abandoned ledger entry past stale_days is swept, a young one stays (#251)", async () => {
+	// Regression pinned: a green train that is ABANDONED leaves its <state>/trains/ entry
+	// forever (an entry is consumed only on a FULL merge), and the dispatch check rescans
+	// every entry. cleanup-worktrees.sh reclaims entries past cleanup.stale_days under its
+	// own consent: DRYRUN without --apply, removal with.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }] }));
+	try {
+		const e = env(fx);
+		branch(fx, "feat/1-a", "a.txt", "a\n");
+		branch(fx, "feat/2-b", "b.txt", "b\n");
+		assert.equal((await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e })).status, "green");
+		assert.equal((await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/2-b"], env: e })).status, "green");
+		const trainsDir = path.join(fx.dir, "home", "proj", "trains");
+		const entries = readdirSync(trainsDir);
+		assert.equal(entries.length, 2, "two green trains, two entries");
+		const oldEntry = entries.find((n) => readFileSync(path.join(trainsDir, n), "utf8").startsWith("feat/1-a "))!;
+		const youngEntry = entries.find((n) => n !== oldEntry)!;
+		// Backdate the feat/1-a entry 20 days — past the default 14-day stale window.
+		const suffix = oldEntry.slice(oldEntry.indexOf("-") + 1);
+		const staleName = `${Date.now() - 20 * 86400 * 1000}-${suffix}`;
+		renameSync(path.join(trainsDir, oldEntry), path.join(trainsDir, staleName));
+		const cleanup = (...args: string[]) =>
+			execFileSync("bash", [path.join(ROOT, "scripts", "cleanup-worktrees.sh"), ...args, fx.repo], {
+				cwd: fx.repo, env: e, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8",
+			});
+		assert.ok(cleanup().includes(`DRYRUN ${staleName}`), "dry-run names the stale entry");
+		assert.ok(existsSync(path.join(trainsDir, staleName)), "dry-run removes nothing");
+		cleanup("--apply");
+		assert.ok(!existsSync(path.join(trainsDir, staleName)), "the abandoned entry past stale_days is swept");
+		assert.ok(existsSync(path.join(trainsDir, youngEntry)), "a young entry is kept");
 	} finally { fx.cleanup(); }
 });

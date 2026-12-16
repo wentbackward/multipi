@@ -1093,7 +1093,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/gate-train.sh` | 0 green (train recorded) · 1 red (incl. `gate_setup` failure; log kept) · 2 usage/config · 3 rebase conflict (branch named) |
 | `scripts/merge-train.sh` | 0 all merged · 2 usage/config · 3 replay conflict · 4 tree differs from the gated one (re-gate) · 5 notes file missing · 6 branch changed since the gate · 7 PR not merged / gh failed · 8 not gated green |
 | `scripts/scenario-stage.sh` | 0 green (store off: `scenarios skipped`, still 0) · 1 red (invalid/empty store, failing scenarios) · 2 usage/config |
-| `scripts/cleanup-worktrees.sh` | 0 done (dry-run or `--apply`; idempotent) · 2 usage/config. Default DRYRUN; open issues always win; tracker failures keep the worktree (`cannot classify`) |
+| `scripts/cleanup-worktrees.sh` | 0 done (dry-run or `--apply`; idempotent) · 2 usage/config. Default DRYRUN; open issues always win; tracker failures keep the worktree (`cannot classify`); it also sweeps `<state>/trains/` entries older than `cleanup.stale_days` (ticket #251) |
 | `scripts/ledger.sh` | 0 written · 1 nothing to write · 2 usage or config · 3 the ledger on the base does not parse |
 | `scripts/multipi-status.sh` | 0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage / unreadable sidecar |
 | `scripts/multipi-interrupt.sh` | 0 intent queued · 4 bad usage · 5 no live session · 6 no live session to target (kill-and-resume fallback printed) |
@@ -1285,8 +1285,10 @@ as today.
 
 A green record whose base has advanced still refuses: the replay and tree-differs checks
 stay authoritative at merge time. A fully merged train's entries are deleted with the
-merge; a re-gate supersedes older entries, the newest wins. A branch that ADDs a check gets
-it at the gate only after it lands on main.
+merge; a re-gate supersedes older entries, the newest wins. An abandoned train's entry is
+reclaimed by `scripts/cleanup-worktrees.sh` once it is older than `cleanup.stale_days`
+(default 14) — DRYRUN without `--apply`, removal with, exactly as for worktrees. A branch
+that ADDs a check gets it at the gate only after it lands on main.
 
 **Post-merge verification** (default ON): `scripts/verify-brief.sh <pre>..<post> [exercise]`
 classifies a merged train against the shared contracts (extension incl. its `.pi` mirror,
