@@ -387,7 +387,8 @@ function ledgerModeErrors(plan: Plan, led: NonNullable<LintOptions["ledger"]>, h
  * linted to the cut, the cut an error of its own; identical lines carry `[hit i/m]`);
  * (9) the ledger modes of spec-ledger §4 (ticket #191) — with `ledger`: the `## Ledger`
  * section and the tickets' `Ledger:` lines (mode "first"), or the base ledger's rows and
- * the refused section (mode "later"); `docsError` replaces classes 4–6 and 9 alike.
+ * the refused section (mode "later"); `docsError` replaces classes 5, 6 and 9 and the
+ * Coverage half of class 4 — the `## Out of scope` requirement stands even with it.
  * Classes 5, 6 and the Coverage half of 4 apply only with `specHeadings`.
  */
 export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
