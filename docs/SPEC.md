@@ -956,7 +956,8 @@ own rc 2. The named scripts remain fully standalone.
   the long-tool WAKE, outranking the report wake). It counts K consecutive ticks
   (`MULTIPI_WATCH_STALL_TICKS`, canonical decimal, default 6; 0 = disabled; malformed ⇒
   silent default) where NO loop-state artifact changed. The newest mtime of `dispatch.json`,
-  the gate-train records, `logs/train-*.log` and `reports/` is unchanged.
+  the gate-train records, the `trains/` ledger entries, `logs/train-*.log` and `reports/`
+  is unchanged.
 
   And at least one artifact exists: a loop with no state artifacts has nothing to measure;
   the pre-dispatch phase is the stop gate's business.
