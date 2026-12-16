@@ -3,6 +3,16 @@
 Decisions the dev loop made where the spec was silent. Newest last.
 One line each: `YYYY-MM-DD — decision — why — alternatives considered`.
 
+## Standing decisions
+- 2026-10-27 — Extension contexts are built lazily per tool invocation from the tool context's cwd. pi exposes no cwd at registration time, and the orchestrator may serve several repos — a context frozen at load was wrong by construction.
+- 2026-10-27 — `addLabel` self-heals: a missing label is created (`gh label create --force`) and retried once. Managed repos never need label pre-creation, and the loop cannot stall on first use. Pre-creation in setup alone left the loop brittle against label renames or deletion.
+- 2026-10-27 — `issues.ts` parses `gh --json` output format-agnostically: gh has been observed emitting both a single compact array and NDJSON. The code accepts both, and the fake keeps NDJSON so the fallback path stays exercised.
+- 2026-10-27 — Dispatch persists the state entry BEFORE spawning the child and fetches after it finishes; refusal order runs local facts before remote ones. Cancel then always finds what it kills, and remote-tracking refs are fresh when the PR step runs.
+- 2026-10-29 — Every gh call pins `--repo` derived from the configured remote (owner/name). gh resolves to the current directory's default repo — a loop installed in a fork would post to the parent's tracker otherwise.
+- 2026-11-16 — #65 the two seam-validation postures diverge by design. Runtime thresholds fall back silently: a safety net must never die on a typo. Issuing clocks and the operator status surface refuse a malformed value: a wrong clock silently skews every comparison.
+- 2026-11-17 — A killed holder leaves its slot lock behind, and the lock is always read as FREE. The flock release is kernel-managed; the mkdir path sweeps a dead or ownerless holder at every acquisition. A waiter must never poll forever behind a SIGKILLed holder.
+- 2026-11-22 — The critical areas (extension, smoke, skills) serialize in-flight implementers: the second waits until the first merges or cancels. Disjoint areas stay parallel; enforcement is orchestrator discipline, and the area labels make violations board-auditable. Tool-level dispatch refusal was considered and rejected.
+
 - 2026-10-27 — Install layout: `install.sh <repo>` copies scripts/ (versioned in the target), the extension to `.pi/extensions/multipi-devloop/` (self-contained, with an `agents/` copy for the bundled-dir fallback), roles to `.pi/agents/` (project layer, shadows bundled), skills to `.pi/skills/`. Targets become self-contained and re-install is a sync; a pi-package distribution is deferred — copy semantics beat a publish channel for a tool this young.
 - 2026-10-27 — Extension contexts are built lazily per tool invocation from the tool context's cwd (guarded: a repo without `.devloop.json` gets a clear error result, not a crash). pi's ExtensionAPI exposes no cwd at registration time, and orchestrators may serve more than one repo — a context frozen at load was wrong by construction.
 - 2026-10-27 — Added `MULTIPI_AGENTS_DIR` env override for the bundled role-prompts directory (alongside `MULTIPI_PI_BIN`, `MULTIPI_HOME`, `MULTIPI_LOCK_DIR`). Unit tests must steer role discovery without touching the packaged dir; the same seam lets a user point at shared prompts.
