@@ -6761,6 +6761,49 @@ mkstate idle 1000 0 0
 lvwatch
 expect "watch: an acked (collected) report is a healthy no-op" "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
 [ "$(wk_n)" -gt 0 ] && fail "an acked report woke anyway" || pass "watch: the acked report woke nothing"
+# (c-r gen, ticket #252 AC2): the dedupe axis is per GENERATION, not per key. A genuinely
+# new generation — a later round's endedAt on the same key — wakes exactly once. The pin
+# guards the mirror regression: a key-only dedupe would swallow a new round's report.
+lvfresh
+mkstate idle 1000 0 0
+plant_report_entry 51 implementer "done"
+lvwatch
+expect "gen(#252): the first round's landing wakes once" "1" "$(wk_kind_n report)"
+expect "gen(#252): the marker carries the generation" "1" "$(grep -cF 'REPORT n=51 t=999999000000' "$wl" 2>/dev/null)"
+# The next round on the SAME key: the entry rewritten by the dispatch, a NEW endedAt.
+printf '{"51":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999900000,"status":"done","endedAt":999999940000,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+lvwatch
+expect "gen(#252): the NEW generation wakes exactly once (per-generation dedupe, not per-key)" "2" "$(wk_kind_n report)"
+expect "gen(#252): the new marker carries the NEW generation" "1" "$(grep -cF 'REPORT n=51 t=999999940000' "$wl" 2>/dev/null)"
+lvwatch
+expect "gen(#252): a third tick queues nothing more" "2" "$(wk_n)"
+# (c-r overwrite, ticket #252 AC3): the report FILE is replaced between rounds — the same
+# filename, new content — and the entry is rewritten by the next dispatch. The OLD
+# generation cannot wake after the NEW round is dispatched: a running entry is no report,
+# and the old generation is gone from the state. The NEW generation's landing wakes once.
+lvfresh
+mkdir -p "$lvstate/reports"
+printf 'round one content\n' >"$lvstate/reports/243.md"
+printf '{"243":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999900000000,"status":"done","endedAt":999999000000,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+rm -f "$lvstate/reconcile-seen.json"
+mkstate idle 1000 0 0
+# The next round is dispatched BEFORE any watch tick sees the old generation.
+printf 'round two content\n' >"$lvstate/reports/243.md"
+printf '{"243":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999950000,"status":"running"}}\n' >"$lvstate/dispatch.json"
+lvwatch
+expect "overwrite(#252): the OLD generation cannot wake after the NEW round is dispatched" "0" "$(wk_kind_n report)"
+expect "overwrite(#252): no REPORT marker for the old generation is ledgered" "0" "$(grep -c 'REPORT n=243 ' "$wl" 2>/dev/null)"
+# Round two lands: the NEW generation's own wake — once, on the NEW generation's marker.
+printf '{"243":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999950000,"status":"done","endedAt":999999990000,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+lvwatch
+expect "overwrite(#252): the NEW generation's landing wakes once" "1" "$(wk_kind_n report)"
+expect "overwrite(#252): the marker carries the NEW generation" "1" "$(grep -cF 'REPORT n=243 t=999999990000' "$wl" 2>/dev/null)"
+lvwatch
+expect "overwrite(#252): a repeat tick queues nothing more" "1" "$(wk_n)"
+# Leave the section as the next leg expects: no dispatch state, no ledger, no reports.
+rm -rf "$lvstate/reports"
+rm -f "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
+lvfresh
 # Non-numeric keys name plainly (the late-report surface's own rule, mirrored in the wake).
 lvfresh
 mkstate idle 1000 0 0
