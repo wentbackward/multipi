@@ -32,7 +32,8 @@ export FAKE_GH_DIR="$work/gh" GIT_CONFIG_GLOBAL="$work/gitconfig"
 # shims never adjudicate the loop's own verification. $work/bin (fake-gh) is prepended AFTERWARD,
 # so it is never on PATH when the scrub runs; the shims' P3 area opts back in per invocation.
 . "$plugin/scripts/lib/common.sh"
-export PATH="$(dl_scrub_policy_shims "$PATH")"
+PATH="$(dl_scrub_policy_shims "$PATH")"
+export PATH
 
 git config --global user.name tester
 git config --global user.email tester@example.invalid
@@ -420,7 +421,9 @@ grep -qF "GH_REPO" "$plugin/AGENTS.md" && grep -qFi "fork trap" "$plugin/AGENTS.
 if [ -n "$github_repo_save" ]; then export GH_REPO="$github_repo_val"; fi
 
 # --- paths.sh -----------------------------------------------------------------
+# shellcheck disable=SC2145 # "$@" in the quoted prefix is the intended script+arg split; ${*} would join it into one word
 paths_run() { (cd "$work/project" && bash "$plugin/scripts/$@"); }
+# shellcheck disable=SC2145 # "$@" in the quoted prefix is the intended script+arg split; ${*} would join it into one word
 paths_run_rc() { (cd "$work/project" && bash "$plugin/scripts/$@" >/dev/null 2>&1); echo $?; }
 expect "paths.sh root prints the main root" "$work/project" \
   "$(paths_run paths.sh root)"
@@ -1935,6 +1938,7 @@ else
     fail "the unwritable-directory run touched the journal"
   [ -z "$(ls -A docs/archive)" ] && pass "the unwritable-directory run writes no archive file" ||
     fail "the unwritable-directory run wrote an archive: $(ls -A docs/archive)"
+# shellcheck disable=SC2010 # suite-owned fixture dir — no hostile filenames; the glob rewrite risks an unexpanded-pattern false pass
   ls -A docs | grep -q '^\.DECISIONS' && fail "the refused run left a temp file in docs/" ||
     pass "the refused run leaves no temp file behind"
 
@@ -2704,7 +2708,7 @@ echo "$out" | grep -q "doctor: 1 problem(s)" &&
 # (this session included), so without clearing it doctor resolves the ambient
 # provider (e.g. local-llm) instead of "unknown" and the pin reds — an ambient-env
 # leak, not a product behaviour. MULTIPI_PROVIDER= forces the documented unknown.
-out=$(MULTIPI_PROVIDER= PI_PROVIDER= MULTIPI_PROBE_TOOL_NAMES="devloop.bad" bash "$plugin/scripts/doctor.sh" 2>&1)
+out=$(MULTIPI_PROVIDER='' PI_PROVIDER='' MULTIPI_PROBE_TOOL_NAMES="devloop.bad" bash "$plugin/scripts/doctor.sh" 2>&1)
 rc=$?
 echo "$out"
 expect "a bad name with an unknown provider is still a problem" "1" "$rc"
@@ -3306,6 +3310,7 @@ printf '#!/bin/bash\nsleep 30\n' >"$SLOW_NODE_DIR/node" && chmod +x "$SLOW_NODE_
 EVAL_SCRATCH="$work/evaltmp"
 mkdir -p "$EVAL_SCRATCH"
 scratch_before=$(ls -A "$EVAL_SCRATCH" | wc -l)
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 ( cd "$work/project"
   # Background a SINGLE simple command, not the `cd && ...` list — backgrounding
   # the AND-list forks a wrapper subshell and $! would not be the policy.sh pid.
@@ -4536,6 +4541,7 @@ expect "the token dir is 0700" "700" "$(stat -c %a "$TOKDIR")"
 expect "the token file is 0600" "600" "$(stat -c %a "$TOK_MERGE")"
 grep -qF "$ASK_SECRET" "$TOK_MERGE" &&
   fail "the signing secret leaked into the token file" || pass "the token file carries no secret bytes"
+# shellcheck disable=SC2088 # the policy rule matches the literal ~/... token path; expansion would break the deny pin
 READVERDICT=$(PROJDIR="$work/project" APPR_POLICY_MOD="$APPR_POLICY_MOD" READP="~/.multipi/project/dev-loop-tokens/Bash__gh_pr_merge__.tok" \
   node --input-type=module -e '
 const mod = await import(process.env.APPR_POLICY_MOD);
@@ -5170,9 +5176,11 @@ git cat-file -e HEAD && pass "P3 smoke: the self commit really landed" || fail "
 expect "P3 smoke: a clean self commit writes no audit line" "0" "$(p3count verdict)"
 
 # 2. foreign-repo commit ⇒ deny 126 + audit; the commit must NOT land
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/p3-foreign"
 echo more >>f.txt
 out=$(PATH="$PSH:$PATH" git commit -q -m "chore: foreign mutation" 2>&1); rc=$?
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 expect "P3 smoke: a foreign-repo commit is denied with exit 126" "126" "$rc"
 echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: the foreign deny carries the rule id" ||
@@ -5268,8 +5276,10 @@ out=$(p3git push -fu origin feat/p3 2>&1); rc=$?
 expect "P3 smoke: the -fu cluster force push is denied (same call as -f -u)" "126" "$rc"
 echo "$out" | grep -qF "DENIED policy:force-push:" && pass "P3 smoke: the -fu cluster carries the force rule id" ||
   fail "P3 smoke: the -fu cluster bypassed force detection: $out"
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/p3-foreign"
 out=$(PATH="$PSH:$PATH" git checkout -Bp3hole 2>&1); rc=$?
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 expect "P3 smoke: the attached-form checkout -Bname in a foreign repo is denied" "126" "$rc"
 echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: -Bname is classified as a ref write" ||
@@ -5277,8 +5287,10 @@ echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: -Bname 
 # --force-create is the documented LONG form of `switch -C` (P3 review round 11): the
 # same ref-write class as -B/-C — it must consult the evaluator, not ride the generic
 # long-flag arm (reproduced: it fell through unconsulted and rewrote the foreign ref).
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/p3-foreign"
 out=$(PATH="$PSH:$PATH" git switch --force-create victim 2>&1); rc=$?
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 expect "P3 smoke: switch --force-create in a foreign repo is denied (the long -C form is a ref write)" "126" "$rc"
 echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: --force-create is classified as a ref write" ||
@@ -5320,6 +5332,7 @@ expect "P3 smoke: a -u-only cluster push is still allowed (the pure-shell scan d
 # 4c. leading GLOBAL options cannot mask a mutation (P3 review round 6): the scan peels
 #     EVERY flag-shaped leading token (git's leading options are a closed, documented set;
 #     a whitelist of them is unmaintainable), so unknown options still reach the subcommand.
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/p3-foreign"
 out=$(PATH="$PSH:$PATH" git --exec-path=/usr/lib/git-core commit -q --allow-empty -m ep 2>&1); rc=$?
 expect "P3 smoke: an unlisted leading option (--exec-path) cannot mask a foreign commit" "126" "$rc"
@@ -5327,6 +5340,7 @@ echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: the --e
   fail "P3 smoke: the --exec-path-masked deny line is wrong: $out"
 out=$(PATH="$PSH:$PATH" git -P commit -q --allow-empty -m ep 2>&1); rc=$?
 expect "P3 smoke: a short unlisted leading option (-P) cannot mask a foreign commit" "126" "$rc"
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 git -C "$work/p3-foreign" log --oneline -1 | grep -qv '^ep$' && \
   pass "P3 smoke: neither masked foreign commit landed" || fail "P3 smoke: a masked foreign commit LANDED"
@@ -5356,9 +5370,11 @@ expect "P3 smoke: the follow-tags ask is audited" "$((n0_ft + 1))" \
 # 4e. review round 7: a help/version token CONSUMED as another flag's value must not
 #     trigger the doc pass-through (only the token IMMEDIATELY after the subcommand
 #     qualifies), and --force-if-includes joins the force set.
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/p3-foreign"
 n0_fh=$(p3count '\"ruleId\":\"oneshot:foreign-repo\",\"verdict\":\"deny\"')
 out=$(PATH="$PSH:$PATH" git commit -m '--help' -q --allow-empty 2>&1); rc=$?
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 expect "P3 smoke: 'git commit -m --help' in a foreign repo is DENIED (the help token is -m's value)" "126" "$rc"
 echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: the value-spelled commit carries the foreign rule id" ||
@@ -5688,6 +5704,7 @@ expect "P3 shim: a bare repository still resolves to the .git dir itself" \
 
 # 12. a whitelisted secondary ASKS (the consent path)
 cd "$work/sec" && echo s >s.txt && git add s.txt
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 out=$(cd "$work/sec" && PATH="$PSH:$PATH" git commit -q -m "chore: secondary" 2>&1); rc=$?
 expect "P3 smoke: a secondary-repo commit is blocked with 126" "126" "$rc"
@@ -5766,6 +5783,7 @@ mkcfg '"policy": {"repos": ["self"], "secondaries": ["'"$work"'/sec"]}, "scenari
 P3_STORE="$work/home/project/scenarios"
 rm -f "$P3_AUDIT"
 out=$(cd "$work/p3-foreign" && PATH="$PSH:$PATH" git commit -q --allow-empty -m "steps in $P3_STORE/t1.md" 2>&1); rc=$?
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 expect "P3 smoke: a foreign commit carrying the store path is denied" "126" "$rc"
 expect "P3 smoke: the shim audit line carries <store>" "1" "$(p3count '<store>')"
@@ -6715,7 +6733,7 @@ plant_report_entry() { # plant_report_entry KEY ROLE STATUS — one terminal, un
 }
 lvfresh
 mkstate idle 1000 0 0
-plant_report_entry 42 implementer done
+plant_report_entry 42 implementer "done"
 lvwatch
 expect "watch rc 0: an uncollected terminal report wakes the session" "0" "$LV_RC"
 expect "watch: the exact REPORT LANDED line (numeric key, role, status, the collect instruction)" \
@@ -6747,7 +6765,7 @@ expect "watch: a non-numeric key names plainly (no ticket-number prefix)" \
 # that is absent or matches no consumed intent) without trusting the text at all.
 lvfresh
 mkstate idle 1000 0 0
-plant_report_entry 45 implementer done
+plant_report_entry 45 implementer "done"
 lvwatch
 PROVF=$(wklist | sed -n 1p)
 PROVEMB=$(wk_first_msg | sed -nE 's/.*\[seq=([^]]*)\].*/\1/p')
@@ -6768,7 +6786,7 @@ expect "watch: the tool wake still fires on its own" "1" "$(wk_kind_n tool)"
 # the long tool resolves (advances to a young seq 10); the report lands — the wall window
 # (this WAKE) still suppresses the report wake, on its own axis, with its own reason
 mkstate active 1000 10 1000
-plant_report_entry 43 implementer done
+plant_report_entry 43 implementer "done"
 lvwatch
 expect "watch: a due report inside the 3600 s wall window is suppressed with its reason" "1" "$(grep -cF 'REPORT-SKIP n=43 recent' "$wl" 2>/dev/null)"
 expect "watch: the wall-suppressed report is not injected" "1" "$(wk_n)"
@@ -6860,7 +6878,7 @@ LV_REG="$lvstate/orchestrator-sessions.json"
 # registry says A too, so delivery establishes the TARGET ledger baseline.
 mkstate idle 1000 0 0 "$PA_PID"
 printf '{"schema":1,"sessions":{"sess-A":{"pid":%s,"startedAt":1700000000000}}}\n' "$PA_PID" >"$LV_REG"
-plant_report_entry 71 implementer done
+plant_report_entry 71 implementer "done"
 lvwatch
 expect "retarget rc 0: a due report under the registry target is queued" "0" "$LV_RC"
 expect "retarget log: the first resolution is ledgered as TARGET (the launcher's pid)" "1" "$(grep -cF " TARGET pid=$PA_PID" "$wl" 2>/dev/null)"
@@ -7205,8 +7223,8 @@ lvfresh
 mkstate idle 1000 0 0
 WUP_TERMRESIST=$(standin_daemon 'trap "" TERM; while :; do sleep 1; done')
 printf '%s\n' "$WUP_TERMRESIST" >"$lvstate/watch.pid"
-dl_up_timeout=$(env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=800 \
-  bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 2>&1); dl_up_timeout_rc=$?
+env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=800 \
+  bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1; dl_up_timeout_rc=$?
 expect "watch daemon upgrade timeout: the launch exits rc 4 (never two daemons)" "4" "$dl_up_timeout_rc"
 kill -0 "$WUP_TERMRESIST" 2>/dev/null \
   && pass "watch daemon upgrade timeout: the TERM-resistant resident is still alive" \
@@ -8332,7 +8350,7 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
     pass "hold gate: the settle carries ONE held info line naming the ticket and the reason" || \
     fail "hold info line: $(cat "$HOLDBASE/s1.out")"
   # 2) The blocker's child turns terminal: the hold auto-expires, the nudge returns same turn.
-  holdplant done 0
+  holdplant "done" 0
   holdsettle >"$HOLDBASE/s2.out"
   grep -qF "SETTLE=block" "$HOLDBASE/s2.out" && grep -qF "startable" "$HOLDBASE/s2.out" && \
     grep -qF "#$HOLD_N" "$HOLDBASE/s2.out" && \
@@ -8355,7 +8373,7 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
     pass "board: a hold older than MULTIPI_BOARD_HOLD_MS renders as a Q: HOLD line" || \
     fail "board stale hold: $(grep -F -e holds -e Q: <<<"$HOLD_BOARD_OUT")"
   # 5) The terminal blocker takes the hold OFF the board too (the same expiry rule).
-  holdplant done $(( 6 * 3600 * 1000 ))
+  holdplant "done" $(( 6 * 3600 * 1000 ))
   holdboard
   if ! echo "$HOLD_BOARD_OUT" | grep -qF "holds:"; then
     pass "board: an expired hold (terminal blocker) does not render"
@@ -8364,7 +8382,7 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
   fi
   # 5b) ticket #184: a hold `until: closed` stays on the board when the blocker's child
   # entry is terminal (jq and no-jq readers agree).
-  holdplant done $(( 6 * 3600 * 1000 ))
+  holdplant "done" $(( 6 * 3600 * 1000 ))
   sed -i 's/}]$/,"until":"closed"}]/' "$HOLD_STATE/loop-holds.json"
   for nj in "" nojq; do
     holdboard $nj
@@ -8410,7 +8428,7 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
   # once rendered `#-1, #2.5` the gate refuses) — so the board can never disagree with
   # the gate, or with itself, about what a hold is.
   printf '[{"tickets":[-1,2.5],"reason":"bad","heldAt":%s,"blocker":1},{"tickets":[%s],"reason":"ghost-serialised","heldAt":%s,"blocker":9999}]\n' \
-    $(date +%s%3N) "$HOLD_N" $(( $(date +%s%3N) - 6 * 3600 * 1000 )) >"$HOLD_STATE/loop-holds.json"
+    "$(date +%s%3N)" "$HOLD_N" $(( $(date +%s%3N) - 6 * 3600 * 1000 )) >"$HOLD_STATE/loop-holds.json"
   for bh_nj in "" 1; do
     holdboard "${bh_nj:+x}"
     bh_be=$([ -z "$bh_nj" ] && echo jq || echo python)
@@ -9334,8 +9352,8 @@ expect "ledger: the none ticket seeds without numbering and without error" "$NON
 # The lint accepts exactly the rows seeded here — Terrain (trimmed), Caves, Lakes, Items.
 # Ores is named by no ticket and stays a gap. The refused near-misses number nothing.
 # "Quiet helper" matches no open issue here either: `Ledger: none` never triggers rc 2.
-n4=$(FAKE_GH_DIR="$LG" gh issue create "Stock shelves" "the gap" | sed 's|.*/issues/||')
-n5=$(FAKE_GH_DIR="$LG" gh issue create "Polish gems" "the gap" | sed 's|.*/issues/||')
+FAKE_GH_DIR="$LG" gh issue create "Stock shelves" "the gap" >/dev/null
+FAKE_GH_DIR="$LG" gh issue create "Polish gems" "the gap" >/dev/null
 n6=$(FAKE_GH_DIR="$LG" gh issue create "Set the weather" "the gap" | sed 's|.*/issues/||')
 cat >"$work/ledger-plan-grammar.md" <<'EOF'
 # Plan — the shared Ledger: grammar excerpt
@@ -10204,14 +10222,14 @@ else
   )
   for shape in "${usage_shapes[@]}"; do
     # shellcheck disable=SC2086 # the shape is intentionally word-split into arguments
-    out=$(MULTIPI_DECISION_NOW= bash "$DSHAPE" $shape 2>&1); rc=$?
+    out=$(MULTIPI_DECISION_NOW='' bash "$DSHAPE" $shape 2>&1); rc=$?
     expect "decision.sh usage error: $shape" "2" "$rc"
     cmp -s "$DEC_JOURNAL" "$work/.smoke-dec-snap" || fail "the usage error touched the journal: $shape"
   done
   # Empty text and a multi-line text are usage errors too.
-  out=$(MULTIPI_DECISION_NOW= bash "$DSHAPE" add --ticket 99 "" 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW='' bash "$DSHAPE" add --ticket 99 "" 2>&1); rc=$?
   expect "decision.sh refuses empty text with rc 2" "2" "$rc"
-  out=$(MULTIPI_DECISION_NOW= bash "$DSHAPE" add --ticket 99 $'two\nlines' 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW='' bash "$DSHAPE" add --ticket 99 $'two\nlines' 2>&1); rc=$?
   expect "decision.sh refuses a multi-line text with rc 2" "2" "$rc"
   # A malformed seam date is a usage error, not a silent default: a bad date would
   # poison the journal's order.
