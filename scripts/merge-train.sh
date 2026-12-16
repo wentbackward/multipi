@@ -54,8 +54,10 @@ if [ -z "$train_file" ]; then
   # No green record for THIS train (rc 8, the pinned refusal family). Name the record the
   # request relates to when one exists — the newest entry sharing a branch with it, else
   # the legacy slot ("still to merge", the subset/order shape) — else the plain refusal.
+  # req is captured OUTSIDE the helper: $* inside a function is the FUNCTION's args.
+  req="$* "
   shares_branch() { # FILE — does any requested branch appear in the record's branch column?
-    awk -v args="$* " 'BEGIN { n = split(args, A, " ") } { for (i = 1; i <= n; i++) if ($1 == A[i]) found = 1 } END { exit !found }' "$1"
+    awk -v args="$req" 'BEGIN { n = split(args, A, " ") } { for (i = 1; i <= n; i++) if ($1 == A[i]) found = 1 } END { exit !found }' "$1"
   }
   named=""
   for f in "$trains_dir"/*.txt; do
