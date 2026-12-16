@@ -6,6 +6,7 @@
 
 - Work end to end without asking for approval: plan, ticket, build, test, commit, review,
   gate, merge, run, verify. The workflow is the `devloop` skill of the multipi extension.
+  Bootstrap another project with the `devloop-setup` skill.
 - Stop and ask only for the stop conditions below.
 - When the spec is silent, choose the simplest option that fits it, record it in
   `docs/DECISIONS.md` (date, decision, reason, alternatives), and continue.

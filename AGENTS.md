@@ -10,6 +10,8 @@ This repository is its own first installed instance: `.devloop.json` is
 committed, the extension lives at `.pi/extensions/multipi-devloop/`, the roles
 at `.pi/agents/` and the skills at `.pi/skills/`. `templates/` is the
 installer's source for other projects; installed copies stay installer-owned.
+Work open tickets through the `devloop` skill. Bootstrap another project with
+the `devloop-setup` skill.
 
 ## Source of truth
 
@@ -56,7 +58,7 @@ the journal by hand.
   `plan.ts`, `vars.ts`, `sessionpaths.ts`, `vars-cli.ts`, `deps-cli.ts`.
   The prose and decisions modules join them: `extension/src/prose.ts`,
   `prose-cli.ts`, `prose-gate.ts`, `decision.ts`, `decision-cli.ts`.
-  Only `tools.ts` and `index.ts` import pi types.
+  Only `tools.ts`, `roles.ts` and `index.ts` import pi types.
 
 ## The loop state
 
