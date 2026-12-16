@@ -945,20 +945,25 @@ own rc 2. The named scripts remain fully standalone.
   (once per session per 3600 s; informational — the rc table is untouched), and the board
   renders past-grace pendings as rc 2.
 - `multipi-watch.sh` — the watchdog. As a one-shot it checks: a tool in flight > 12 min
-  (`MULTIPI_WATCH_TOOL_MS`) → WAKE; a heartbeat silent > 10 min → WEDGE (outranks the WAKE);
-  a zero-progress stall (ticket #157) → `ZERO-PROGRESS STALL …` (outranked by the WEDGE and
-  the long-tool WAKE, outranking the report wake): K consecutive ticks
+  (`MULTIPI_WATCH_TOOL_MS`) → WAKE. A heartbeat silent > 10 min → WEDGE (outranks the WAKE).
+  A zero-progress stall (ticket #157) → `ZERO-PROGRESS STALL …` (outranked by the WEDGE and
+  the long-tool WAKE, outranking the report wake). It counts K consecutive ticks
   (`MULTIPI_WATCH_STALL_TICKS`, canonical decimal, default 6; 0 = disabled; malformed ⇒
-  silent default) where NO loop-state artifact changed (the newest mtime of `dispatch.json`,
-  the gate-train records and `reports/` is unchanged — and at least one artifact exists: a
-  loop with no state artifacts has nothing to measure, the pre-dispatch phase is the stop
-  gate's business), every in-flight child is within its expected bound (`MULTIPI_BOARD_
-  CHILD_BOUND_MIN`, the board's child-bound seam, default 480 min; 0 = disabled — a
-  legitimately slow child never starts a streak) and the heartbeat is fresh (dead/idle
-  sessions are the existing conditions' business, not this one's) — evaluated on ACTIVE
-  ticks only (the sidecar's state is the authoritative busy/idle signal — "active" = a
-  tool in flight: an idle no-op, e.g. an acked report, stays the plain HEALTHY no-op,
-  never a stall, and a non-active tick neither accrues nor resets the streak — it
+  silent default) where NO loop-state artifact changed. The newest mtime of `dispatch.json`,
+  the gate-train records, `logs/train-*.log` and `reports/` is unchanged.
+
+  And at least one artifact exists: a loop with no state artifacts has nothing to measure;
+  the pre-dispatch phase is the stop gate's business.
+
+  Every in-flight child is within its expected bound
+  (`MULTIPI_BOARD_CHILD_BOUND_MIN`, the board's child-bound seam, default 480 min.
+  0 = disabled means a legitimately slow child never starts a streak). And the heartbeat
+  is fresh (dead/idle sessions are the existing conditions' business, not this one's).
+  Evaluated on ACTIVE ticks only (the sidecar's state is the authoritative busy/idle
+  signal — "active" = a tool in flight. An idle no-op, e.g. an acked report, stays the
+  plain HEALTHY no-op, never a stall.
+
+  And a non-active tick neither accrues nor resets the streak — it
   freezes it). Any triad miss resets
   the streak (an artifact mtime move — a child report landing among them — an over-bound
   child, a non-fresh heartbeat); the wake dedupes on the shared 3600 s wall axis (a
@@ -980,6 +985,7 @@ own rc 2. The named scripts remain fully standalone.
   supplies the newest LIVE session, else the sidecar's pid WHEN IT IS STILL ALIVE — a target
   is a live orchestrator PROCESS, not a terminal (delivery runs through the wake inbox, so
   liveness is the only qualification); "" = no live session to target = the rc 6 row.
+
   A change of the resolved pid
   is ledgered in the watch log: `TARGET pid=<n>` on the first recorded resolution,
   `RETARGET pid=<n>` thereafter (the audit of which session is current). The daemon is
@@ -987,6 +993,7 @@ own rc 2. The named scripts remain fully standalone.
   wins (a second launch, from any TUI session, is a no-op), and a DEAD pidfile is swept at
   the next launch and taken over; a launcher's death never kills the daemon, and the daemon
   serves whatever session is current through the registry.
+
   The daemon's pidfile is VERSION-STAMPED (ticket #149 — the stale-resident incident: bash
   parses the script once at startup, so a liveness-only pidfile can never notice a resident
   running an older file): one line `<pid>\t<16-hex>` — the stamp is the first 16 of the
