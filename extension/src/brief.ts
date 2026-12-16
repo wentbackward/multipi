@@ -401,6 +401,15 @@ export interface AnalystBriefInput {
 	repoSlug?: string;
 	/** `plan.design_direction` (a repo path): the plan must decide the look (spec 2026-12-09 §4.4). */
 	designDirection?: string;
+	/** The ledger slice (spec-ledger §4, ticket #191): the resolved `docs.ledger` path, the
+	 * DETECTED slice mode ("first" — no ledger on the base: the plan carries a `## Ledger`
+	 * section; "next" — the ledger is on the base: the plan takes the next gap rows and
+	 * carries no section), and `heavy.slots` (the slice cap is 2 × slots). ABSENT — no
+	 * ledger sentence, no slice rule, no format block: a focus dispatch (unchanged, spec §4),
+	 * `docs.prd` unset, or docs paths that do not resolve — the call site omits the whole
+	 * ledger material then; the plan lint and the gate's ledger check own the fail-and-name
+	 * surfaces (spec §1), and the brief never leaks a placeholder. */
+	ledger?: { path: string; mode: "first" | "next"; slots: number };
 	/** A later round of the plan loop: what the previous plan owes (spec §4.3). */
 	round?: PlanRoundMission;
 	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
@@ -423,12 +432,30 @@ export function assembleAnalystBrief(i: AnalystBriefInput): string {
 	const assignment = i.spec
 		? `Turn the spec at \`${i.spec}\` (relative to ${i.repoRoot}) into a complete implementation ticket plan.`
 		: `Turn the following operator feedback into 1–3 implementation tickets (1 for a bug report, up to 3 if the feedback implies distinct work):\n\n"""\n${i.focus}\n"""`;
-	const coverage = i.spec
+	const coverage = i.spec && !i.ledger
 		? `
 ## Coverage
 - <EVERY \`##\` and \`###\` heading of the spec: the heading text without the \`#\` marks> → <ticket title>[, <ticket title>…]
 - <a heading no ticket covers> → out of scope: <reason>
 (one line per heading; every ticket must appear in at least one line)
+`
+		: "";
+	// The ledger material (spec-ledger §4, ticket #191): the slice rule of the DETECTED mode
+	// ONLY — the other rule's text never appears — plus the `Ledger:` grammar every non-focus
+	// brief carries. Rendered in place of the coverage block: the coverage rule moved to the
+	// ledger when docs.prd is set.
+	const ledgerBlock = i.ledger
+		? `
+## The ledger — this slice's rules
+The spec ledger lives at \`${i.ledger.path}\`. One line per requirement; the state is on the line.
+${i.ledger.mode === "first"
+				? `This is the FIRST slice — the base has no ledger yet. The plan carries a \`## Ledger\` section: the FULL gap. One entry per PRD heading, in PRD order, carrying the PRD's own heading text (the \`##\`/\`###\` marker as in the PRD; markers and backticks are tolerated). Each entry carries its requirement rows as \`- [ ] <requirement>\` lines. An excluded heading instead appears as \`<heading> → out of scope: <reason>\` and carries no rows. The tickets cover only the FIRST slice: at most ${2 * i.ledger.slots} tickets (the slice cap: 2 × heavy.slots), the ones with no unmet dependency first.`
+				: `This is a LATER slice — the ledger is already on the base. Take the NEXT gap rows (\`- [ ]\` without a ticket number). The plan carries NO \`## Ledger\` section — the seed already wrote it. At most ${2 * i.ledger.slots} tickets (the slice cap: 2 × heavy.slots).`}
+Every ticket names the rows it covers with \`Ledger:\` lines: one \`Ledger:\` line per named row;
+the value is the row's requirement text VERBATIM — the exact string after the \`- [ ] \` checkbox
+prefix, trimmed; no checkbox in the value and no \` — #<n>\` suffix; several rows are several
+repeated \`Ledger:\` lines; \`Ledger: none\` is the single exception form, for a ticket with no PRD
+requirement. Every named row must be a gap row ${i.ledger.mode === "first" ? "of the plan's own `## Ledger` section" : "of the base ledger"}.
 `
 		: "";
 	const design = i.designDirection
@@ -482,16 +509,20 @@ Acceptance criteria:
 Depends on: <earlier ticket title in this plan, an open ticket #<n>, or "none">
 Size: S|M   (S = one focused implementer pass)
 Visual: yes|no   (yes = the ticket changes what a user sees)
-${i.stamp ? `${i.stamp}\n` : ""}
+${i.ledger ? `Ledger: <the requirement text of one ledger row this ticket covers — one line per row; "none" when the ticket has no PRD requirement>\n` : ""}${i.stamp ? `${i.stamp}\n` : ""}
 After the tickets:
 
 ## Out of scope
 - <spec/feedback item deliberately not ticketed, and why>
-${coverage}${design}
+${coverage}${ledgerBlock}${design}
 A machine lints this plan before anyone reads it: a ticket with no criterion, no Size or no
 Visual line, a duplicate title, a title that holds \`,\` or \`;\` (they separate titles in
-\`Depends on\` and Coverage), a \`Depends on\` that names no EARLIER ticket title (verbatim)
-nor an open ticket \`#<n>\`, a missing section${i.spec ? ", a spec heading the coverage omits, a ticket no coverage line names" : ""} — each
+\`${i.ledger ? "Depends on" : "Depends on and Coverage"}\`), a \`Depends on\` that names no EARLIER ticket title (verbatim)
+nor an open ticket \`#<n>\`, a missing section${i.ledger
+	? i.ledger.mode === "first"
+		? ", a PRD heading the \`## Ledger\` section omits, a \`Ledger:\` line that names no gap row of the plan's \`## Ledger\` section"
+		: ", a \`Ledger:\` line that names no gap row of the base ledger"
+	: i.spec ? ", a spec heading the coverage omits, a ticket no coverage line names" : ""} — each
 sends the plan back to you. Then a reviewer scores every ticket alone, then the whole plan.
 ${i.stamp ? `\nEVERY ticket ends with this exact line, unchanged (the loop reads it; the lint fails a ticket without it):\n${i.stamp}\n` : ""}
 ${styleBlock}Rules:

@@ -10,7 +10,8 @@ import {
 	assembleScenarioWriterBrief, parseScenarioLines, scenarioLinesForTicket, buildScenarioComment,
 	resolveStyleBlock,
 } from "../../extension/src/brief.ts";
-import { defaultProseConfig } from "../../extension/src/config.ts";
+import { defaultProseConfig, loadConfig, resolveDocsPaths } from "../../extension/src/config.ts";
+import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
 
 const REPO = "/home/u/src/proj";
 const HEAVY = "/opt/multipi/scripts/heavy.sh";
@@ -192,6 +193,66 @@ test("analyst brief: focus mode embeds the operator feedback verbatim", () => {
 	const brief = assembleAnalystBrief({ focus: "the alert email arrived TWICE", repoRoot: "/repo", planPath: "/p.md" });
 	assert.ok(brief.includes("the alert email arrived TWICE"), "feedback verbatim");
 	assert.ok(!brief.includes("## Ticket: <imperative title") === false, "still has the plan format");
+});
+
+// ---- ticket #191: the ledger slice in the analyst brief (spec 2026-12-12 §4) ------------
+//
+// The call site hands the brief the resolved ledger path and the DETECTED slice mode; the
+// brief states exactly ONE slice rule and never the other's text. The regressions these
+// tests guard: the wrong slice rule leaking into a brief, the section format demanded of a
+// later slice (its plan must not carry the section), the grammar missing from a slice (the
+// lint refuses every ticket without it), ledger material surviving into a focus dispatch or
+// an unresolved config (the lint and the gate own the fail-and-name surfaces, spec §1).
+
+const LEDGER_BRIEF_INPUT = { repoRoot: "/repo", planPath: "/p.md", spec: "docs/PRD.md" } as const;
+
+test("analyst brief: the first-slice mode states ONLY the first-slice rule, with the ## Ledger section format and the Ledger: grammar", () => {
+	const brief = assembleAnalystBrief({ ...LEDGER_BRIEF_INPUT, ledger: { path: "/repo/docs/PROGRESS.md", mode: "first", slots: 4 } });
+	assert.ok(brief.includes("FIRST slice"), "the first-slice rule");
+	assert.ok(!brief.includes("LATER slice"), "the later-slice rule never appears");
+	assert.ok(brief.includes("/repo/docs/PROGRESS.md"), "the resolved ledger path");
+	assert.ok(brief.includes("One entry per PRD heading"), "the ## Ledger section format");
+	assert.ok(brief.includes("out of scope: <reason>"), "the excluded-heading form");
+	assert.ok(brief.includes("one `Ledger:` line per named row"), "the Ledger: grammar");
+	assert.ok(brief.includes("Ledger: none"), "the exception form");
+	assert.ok(brief.includes("at most 8 tickets"), "the slice cap is 2 × heavy.slots");
+	assert.ok(!/coverage/i.test(brief), "the coverage rule stepped aside for the ledger");
+});
+
+test("analyst brief: the later-slice mode states ONLY the later-slice rule, with the grammar but no section format", () => {
+	const brief = assembleAnalystBrief({ ...LEDGER_BRIEF_INPUT, ledger: { path: "/repo/docs/PROGRESS.md", mode: "next", slots: 2 } });
+	assert.ok(brief.includes("LATER slice"), "the later-slice rule");
+	assert.ok(!brief.includes("FIRST slice"), "the first-slice rule never appears");
+	assert.ok(brief.includes("/repo/docs/PROGRESS.md"), "the resolved ledger path");
+	assert.ok(!brief.includes("One entry per PRD heading"), "a later slice must not carry the section");
+	assert.ok(!brief.includes("out of scope: <reason>"), "no section format at all");
+	assert.ok(brief.includes("one `Ledger:` line per named row"), "the grammar is required on every slice");
+	assert.ok(/at most 4 tickets/i.test(brief), "the slice cap is 2 × heavy.slots");
+});
+
+test("analyst brief: a focus dispatch carries no ledger material — no sentence, no slice rule, no format block", () => {
+	// The exemption keys off the dispatch's focus input, never off docs.prd: the call site
+	// passes NO ledger input for a focus dispatch even with docs.prd set and a ledger on
+	// the base, so the renderer below sees nothing to state.
+	const brief = assembleAnalystBrief({ focus: "the caves never appear", repoRoot: "/repo", planPath: "/p.md" });
+	assert.ok(!/ledger/i.test(brief), "no ledger sentence, slice rule or format block");
+});
+
+test("analyst brief: unresolvable docs paths render the rest of the brief with the ledger material absent", () => {
+	const fx = makeFixture(JSON.stringify({ ...JSON.parse(BASE_CONFIG), docs: { prd: "{{nostamp}}/PRD.md" } }));
+	try {
+		const cfg = loadConfig(fx.repo);
+		assert.ok(cfg);
+		const docs = resolveDocsPaths(cfg, {});
+		assert.ok(docs.status === "error", "fixture: the placeholder has no value");
+		// What the call site computes for this config (tools.ts docsLedger): an error → no
+		// surface → the whole ledger material omitted. No placeholder text leaks, nothing
+		// thrown blocks the dispatch.
+		const brief = assembleAnalystBrief({ ...LEDGER_BRIEF_INPUT, ledger: undefined });
+		assert.ok(!/ledger/i.test(brief), "the ledger material is absent");
+		assert.ok(!brief.includes("nostamp"), "no placeholder text leaks");
+		assert.ok(brief.includes("`docs/PRD.md`"), "the rest of the brief renders");
+	} finally { fx.cleanup(); }
 });
 
 // --- scenario-writer (dark-factory spec §4) ---------------------------------

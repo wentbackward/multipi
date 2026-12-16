@@ -74,8 +74,11 @@ export type LedgerParse =
 
 /** The file-identity marker (the spec §2 shape): `<!-- multipi:ledger prd=<prd> -->`. */
 const MARKER = /^<!--\s*multipi:ledger(\s.*)?-->$/;
-/** The ticket suffix of a ticketed/merged row: ` — #<n>` at the end of the line. */
-const TICKET_SUFFIX = /\s+—\s+#[0-9]+$/;
+/** The ticket suffix of a ticketed/merged row: ` — #<n>` at the end of the line.
+ * EXPORTED: the plan lint's ledger-section reader (ticket #191) classifies a plan's
+ * `## Ledger` rows with the SAME grammar, so reader and parser never disagree on what
+ * a numbered row is. */
+export const TICKET_SUFFIX = /\s+—\s+#[0-9]+$/;
 /** A heading title: the hashes, then white space, then non-white-space. */
 const TITLE = /^\s+\S/;
 
@@ -140,4 +143,11 @@ export function parseLedger(text: string): LedgerParse {
 	}
 	for (const s of sections) s.done = s.rows.length > 0 && s.rows.every((r) => r.state === "merged");
 	return { ok: true, sections };
+}
+
+/** The number of gap rows (unticketed) of a SUCCESSFULLY parsed ledger — the next-slice
+ * drive's fuel (spec-ledger §4, ticket #191). A failed parse holds no countable rows;
+ * the caller checks `.ok` before counting (the only call site in tools.ts does). */
+export function countGapRows(p: Extract<LedgerParse, { ok: true }>): number {
+	return p.sections.reduce((n, s) => n + s.rows.filter((r) => r.state === "gap").length, 0);
 }

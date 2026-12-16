@@ -3072,6 +3072,136 @@ test("plan loop: a red lint is plan-invalid — no review runs, and the analyst 
 	} finally { fx.cleanup(); }
 });
 
+// --- the unreadable docs entries at the plan-loop call sites (review-191 rounds 2-3) ---
+// The silent-skip shape this ticket refuses for the unparseable ledger: a docs entry that
+// RESOLVES but cannot be read contributed its empty result silently — the PRD leg emptied
+// the heading list (round 2), the ledger leg read as "no ledger" and GUESSED mode "first"
+// over an existing one (round 3). The fix for both: one named docsError-class error
+// replaces the checks. The runs below pin the flip on the SAME plan: readable entries → the
+// mode checks run; unreadable → the named error, never a guessed mode.
+
+/** The mode-1 plan both PRD-leg runs share: the `## Ledger` section lists only "Storage",
+ * and the one ticket names its gap row — sound except for the heading the PRD adds. */
+const LEDGER_PRD_PLAN = [
+	"# Plan",
+	"",
+	"## Ledger",
+	"",
+	"## Storage",
+	"- [ ] Keep notes.",
+	"",
+	planTicket("Store notes", "none", "Ledger: Keep notes."),
+	"## Out of scope",
+	"- sync",
+	"",
+].join("\n");
+
+/** A minimal VALID ledger for the later-slice leg: parses with one gap row, so the call
+ * site detects mode "next" (the base has a ledger). */
+const LEDGER_ON_BASE = "# Ledger\n\n## Storage\n- [ ] Keep notes.\n";
+
+/** Run the analyst over the docs-ledger config; return the plan record's lint AND the BRIEF
+ * the child received (the FAKE_PI_ECHO_TASK capture). The PRD is a readable file or a
+ * DIRECTORY at the path; the ledger is absent (the legitimate first slice), a readable
+ * file, or a DIRECTORY at the path — the uid-independent unreadable legs (a chmod-only
+ * fixture would pass under root, the #211 lesson). */
+async function docsSurfaceRun(prd: "file" | "dir", ledger: "absent" | "file" | "dir"): Promise<{ lint: string[]; task: string; prdPath: string; ledgerPath: string }> {
+	const cfg = { base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true", docs: { prd: ["docs/prd.md"] } };
+	const fx = makeFixture(JSON.stringify(cfg));
+	setupEnv(fx);
+	mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
+	if (prd === "file") {
+		writeFileSync(path.join(fx.repo, "docs", "prd.md"), PLAN_SPEC);
+		sh(fx.repo, "add", "-A");
+		sh(fx.repo, "commit", "-qm", "spec");
+		sh(fx.repo, "push", "-q", "origin", "main");
+	} else {
+		// A directory git cannot track: the working tree is what the lint reads.
+		mkdirSync(path.join(fx.repo, "docs", "prd.md"));
+	}
+	// The ledger is read from the WORKING TREE (the DocsLedgerSurface contract): no commit.
+	if (ledger === "file") writeFileSync(path.join(fx.repo, "docs", "PROGRESS.md"), LEDGER_ON_BASE);
+	else if (ledger === "dir") mkdirSync(path.join(fx.repo, "docs", "PROGRESS.md"));
+	const taskFile = path.join(fx.dir, "task.txt");
+	process.env.FAKE_PI_ECHO_TASK = taskFile;
+	// The echo seam shifts the child's last message; the report seam re-establishes the
+	// DONE outcome the plan loop judges by (the renderer is what this captures, not the run).
+	fakeReport(fx, "Planned.\n\nSTATUS: DONE\n");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(path.dirname(planPath), { recursive: true });
+		writeFileSync(planPath, LEDGER_PRD_PLAN);
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, "analyst-prd-md");
+		// completeChild finishes the entry BEFORE the completer writes plan.json — poll.
+		const deadline = Date.now() + 20_000;
+		for (;;) {
+			const rec = readPlanRecord(ctx.stateDir);
+			if (rec) return { lint: rec.lint, task: readFileSync(taskFile, "utf8"), prdPath: path.join(fx.repo, "docs", "prd.md"), ledgerPath: path.join(fx.repo, "docs", "PROGRESS.md") };
+			if (Date.now() > deadline) throw new Error("no plan record appeared within 20 s");
+			await new Promise((r) => setTimeout(r, 100));
+		}
+	} finally {
+		delete process.env.FAKE_PI_ECHO_TASK;
+		delete process.env.FAKE_PI_REPORT;
+		fx.cleanup();
+	}
+}
+
+test("#191 plan loop: an unreadable docs.prd entry is a named lint error — a hollowed heading list never passes mode 1 silently (review-191 r2)", async () => {
+	// Control: the readable PRD's headings expose the plan's missing "Listing" entry, and
+	// nothing else fires — the plan is otherwise sound, so the flip below is the heading
+	// list and nothing else.
+	assert.deepEqual((await docsSurfaceRun("file", "absent")).lint, [
+		'spec heading "Listing": the ledger section does not list it',
+	]);
+	// Subject: the same plan, the PRD unreadable. Pre-fix this linted GREEN — the empty
+	// heading list passed ANY ledger section. Post-fix: one named error, the
+	// unparseable-ledger posture.
+	const { lint, prdPath } = await docsSurfaceRun("dir", "absent");
+	assert.deepEqual(lint, [
+		`docs.prd entry \`${prdPath}\` cannot be read — the lint suspends the ledger checks rather than guess the heading coverage (fix the path or the permissions)`,
+	]);
+});
+
+test("#191 plan loop: an unreadable docs.ledger is a named docsError — the slice mode is never guessed on the lint or the brief (review-191 r3)", async () => {
+	// Control: with the ledger truly ABSENT, mode "first" is the truth — the brief states
+	// the FIRST-slice rule and the lint runs the mode-1 checks (the heading the plan omits).
+	const absent = await docsSurfaceRun("file", "absent");
+	assert.match(absent.task, /FIRST slice/, "an absent ledger is the first slice");
+	assert.deepEqual(absent.lint, ['spec heading "Listing": the ledger section does not list it']);
+	// Subject: a DIRECTORY at the resolved docs.ledger path. Pre-fix this read as "no
+	// ledger" (base null) and GUESSED mode "first" on both surfaces: the lint ran the
+	// mode-1 checks and the brief said FIRST slice over an existing ledger. Post-fix: one
+	// named docsError-class error suspends the ledger checks — the lint carries it, the
+	// brief carries no ledger material at all (the resolver-error posture, spec-ledger §4).
+	const { lint, task, ledgerPath } = await docsSurfaceRun("file", "dir");
+	assert.deepEqual(lint, [
+		`docs.ledger entry \`${ledgerPath}\` cannot be read — the lint and the brief suspend the ledger checks rather than guess the mode (fix the path or the permissions)`,
+	]);
+	assert.ok(!task.includes("## The ledger"), "the brief carries no ledger block over an unreadable ledger");
+	assert.ok(!/FIRST slice|LATER slice/.test(task), "the brief never states a slice mode it cannot verify");
+});
+
+test("#191 plan loop: the dispatch wire hands the analyst brief the ledger block with the DETECTED mode — a dropped `ledger:` argument fails this leg (review-191 r3)", async () => {
+	// The renderer tests pin the block's TEXT; this pins the CALL SITE: the brief the
+	// dispatch actually delivers must carry the ledger block, and the mode must be the
+	// DETECTED one — no ledger on the base → FIRST, a parsed ledger on the base → LATER.
+	// Drop the `ledger:` argument at the call site and this leg goes red.
+	const first = await docsSurfaceRun("file", "absent");
+	assert.ok(first.task.includes("## The ledger — this slice's rules"), "the ledger block rides the brief");
+	assert.ok(first.task.includes(first.ledgerPath), "the resolved ledger path rides the brief");
+	assert.match(first.task, /FIRST slice/, "no ledger on the base detects the first slice");
+	assert.ok(!first.task.includes("LATER slice"), "the detected mode is the only one stated");
+	const later = await docsSurfaceRun("file", "file");
+	assert.ok(later.task.includes("## The ledger — this slice's rules"), "the ledger block rides the brief");
+	assert.ok(later.task.includes(later.ledgerPath), "the resolved ledger path rides the brief");
+	assert.match(later.task, /LATER slice/, "a parsed base ledger detects the later slice");
+	assert.ok(!later.task.includes("FIRST slice"), "the detected mode is the only one stated");
+});
+
 test("plan loop: an analyst that leaves no plan file is plan-invalid", async () => {
 	const fx = planFixture();
 	try {
