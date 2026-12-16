@@ -1163,6 +1163,9 @@ in order. Tail appends ride along as extras. Inserting the `## Standing decision
 section is tolerated — the entry grammar never counts its lines. A dropped or altered
 old entry stays red.
 
+The reconstruction proves order, not fidelity: an altered old entry hides behind an archive
+copying the whole base — deliberate gaming only, never the script.
+
 A journal absent or empty on the base passes — every line is an append; an unreadable base
 reddens the check, fail-closed. The check shares the `prose`
 selector's on/off: `prose: false` removes it entirely — no line, no log file. Writers append
