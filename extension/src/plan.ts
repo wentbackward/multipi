@@ -88,14 +88,26 @@ function sections(text: string): Array<{ head: string; body: string[] }> {
 	return out;
 }
 
-/** The `##` and `###` headings of a spec, in order (headings inside code fences excluded). */
+/** The heading text the way EVERY heading parser on this surface normalises it — the ONE
+ * backtick rule (ticket #240): trim, surrounding backticks off, a leading `#` marker off,
+ * backticks off again, trim. `specHeadings` (the PRD side) and the plan's line parsers share
+ * this function: the coverage parser and the ledger entry reader. The seed reader's awk
+ * `norm` in scripts/ledger.sh is the same rule. A heading therefore classifies alike on both
+ * sides whichever spelling the plan line uses. */
+const normHeading = (h: string): string =>
+	h.trim().replace(/^`+/, "").replace(/`+$/, "").replace(/^#{1,6}[ \t]*/, "").replace(/^`+/, "").replace(/`+$/, "").trim();
+
+/** The `##` and `###` headings of a spec, in order (headings inside code fences excluded).
+ * The text is normalised by the shared `normHeading` rule: surrounding backticks and a
+ * leading `#` marker are not part of a heading, so a backticked PRD heading matches the plan
+ * line that spells the stripped text (ticket #240). */
 export function specHeadings(specText: string): string[] {
 	const out: string[] = [];
 	let fenced = false;
 	for (const line of specText.split("\n")) {
 		if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
 		const m = fenced ? null : /^#{2,3} +(.+?)\s*#*\s*$/.exec(line);
-		if (m) out.push(m[1].trim());
+		if (m) out.push(normHeading(m[1]));
 	}
 	return out;
 }
@@ -106,11 +118,6 @@ export function specHeadings(specText: string): string[] {
 const KNOWN_SECTION_HEAD = /^(ticket:|out of scope([^a-z0-9]|$)|coverage([^a-z0-9]|$)|design direction([^a-z0-9]|$))/i;
 /** `<heading> → out of scope: <reason>` — the entry that excludes a heading. */
 const OOS_ENTRY = /(→|->)[ \t]*out of scope([^a-z0-9]|$)/;
-/** The heading text the way the coverage parser and the seed reader normalize it:
- * trim, surrounding backticks off, a leading `#` marker off, backticks off again, trim. */
-const normHeading = (h: string): string =>
-	h.trim().replace(/^`+/, "").replace(/`+$/, "").replace(/^#{1,6}[ \t]*/, "").replace(/^`+/, "").replace(/`+$/, "").trim();
-
 /** Read the plan's `## Ledger` section (spec-ledger §4, ticket #191). The SECTION rules
  * mirror scripts/ledger.sh's seed reader: the section opens at a heading whose
  * text is exactly "ledger" (case-insensitive) and ends at the next KNOWN plan-section
@@ -195,9 +202,9 @@ export function parsePlan(text: string): Plan {
 				if (!m) continue;
 				const target = m[2].trim();
 				const oos = /^out of scope\b/i.test(target);
-				// The heading text only: backticks and a leading `#` marker are not part of it
-				// (the analyst may copy `## Heading` verbatim from the spec — ticket #181).
-				const heading = m[1].trim().replace(/^`|`$/g, "").replace(/^#{1,6}\s*/, "").replace(/^`|`$/g, "").trim();
+				// The heading text only: the shared `normHeading` rule (ticket #240) — the
+				// analyst may copy `## Heading` verbatim from the spec, backticks included.
+				const heading = normHeading(m[1]);
 				plan.coverage.push({ heading, tickets: oos ? [] : target.split(/\s*[;,]\s*/).map((t) => t.trim()).filter(Boolean), outOfScope: oos });
 			}
 		} else if (/^design direction\b/i.test(s.head)) {
@@ -209,7 +216,8 @@ export function parsePlan(text: string): Plan {
 }
 
 export interface LintOptions {
-	/** The spec's `##`/`###` headings; undefined for a `focus` plan (no coverage classes). */
+	/** The spec's `##`/`###` headings (normalised by the shared `normHeading` rule: no
+	 * surrounding backticks, no leading `#` marker); undefined for a `focus` plan (no coverage classes). */
 	specHeadings?: string[];
 	/** `plan.design_direction` is set: the design rules of spec §4.4 apply. */
 	design?: boolean;
