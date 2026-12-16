@@ -20,7 +20,10 @@
 # 2026-12-13-plain-language §4.2): scripts/prose-lint.sh --diff <base> on the files of `prose.paths` the
 # train changes (the selector is prose-gate.ts — off | on + files | err); a finding reddens the train
 # (`prose` in the failing list, the finding lines in $logs/train-prose.log), the check runs DIRECTLY
-# (never through heavy.sh), and `prose: false` removes it entirely — no line, no log file. Whenever the
+# (never through heavy.sh), and `prose: false` removes it entirely — no line, no log file.
+# Files under `docs/archive/` are skipped from the lint set (ticket #213): the compaction
+# archive holds verbatim old journal text, and the skip is that directory and nothing
+# else. Whenever the
 # config's `prose` block is not `false` a BUILT-IN check named `decisions` runs on the stacked train too
 # (ticket #211, spec 2026-12-13-plain-language §7.1): the journal docs/DECISIONS.md is append-only —
 # green exactly when the train's change to it only adds lines at the end, red naming the first changed
@@ -858,6 +861,24 @@ else
   [ "$prose_sel_stderr" != /dev/null ] && rm -f "$prose_sel_stderr"
 fi
 
+# The compaction-archive skip (ticket #213): docs-archive.sh moves the OLDEST journal
+# entries VERBATIM to docs/archive/DECISIONS-*.md, and the old text carries banned
+# words and over-limit sentences — they are the archive's content, never new prose.
+# Every file under docs/archive/ is dropped from the lint set BEFORE the lint runs.
+# The skip is pinned to that directory (the smoke's legs 5/6 of the #206 section):
+# the same text at any other path still reddens the check.
+prose_skipped=0
+if [ "$prose_mode" = on ] && [ ${#prose_files[@]} -gt 0 ]; then
+  prose_kept=()
+  for prose_pf in "${prose_files[@]}"; do
+    case $prose_pf in
+      docs/archive/*) prose_skipped=$((prose_skipped + 1)) ;;
+      *) prose_kept+=("$prose_pf") ;;
+    esac
+  done
+  prose_files=(${prose_kept[@]+"${prose_kept[@]}"})
+fi
+
 # run_prose_step — the step body; its lines go to stdout (the caller tees them to the
 # log AND the gate output). rc 0 = pass, rc 1 = red.
 run_prose_step() {
@@ -867,13 +888,23 @@ run_prose_step() {
   fi
   local n=${#prose_files[@]} out rc=0
   if [ "$n" -eq 0 ]; then
-    echo "prose ok (no prose.paths file changed in the train)"
+    if [ "$prose_skipped" -gt 0 ]; then
+      echo "prose ok ($prose_skipped docs/archive/ file(s) skipped — the compaction archive holds verbatim old text)"
+    else
+      echo "prose ok (no prose.paths file changed in the train)"
+    fi
     return 0
   fi
   out=$("$scripts_dir/prose-lint.sh" --diff "$DL_REMOTE/$DL_BASE" ${prose_files[@]+"${prose_files[@]}"} 2>&1) || rc=$?
   [ -n "$out" ] && printf '%s\n' "$out"
   case "$rc" in
-    0) echo "prose ok ($n file(s) checked, no findings)" ;;
+    0)
+      if [ "$prose_skipped" -gt 0 ]; then
+        echo "prose ok ($n file(s) checked, no findings; $prose_skipped docs/archive/ file(s) skipped)"
+      else
+        echo "prose ok ($n file(s) checked, no findings)"
+      fi
+      ;;
     1) echo "prose: $n file(s) checked — the findings above redden the train"; return 1 ;;
     2) echo "prose: the lint could not run (usage or config)"; return 1 ;;
     *) echo "prose: the lint died unexpectedly (rc $rc)"; return 1 ;;
