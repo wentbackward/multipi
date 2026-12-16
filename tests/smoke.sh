@@ -6905,6 +6905,55 @@ lvack 48
 expect "ack(#252): a missing dispatch state refuses (rc 2)" "2" "$LV_RC"
 rm -f "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
 lvfresh
+# (c-r parity, ticket #252 fold): the reader-parity matrix. report_scan has TWO
+# implementations — jq, and the python3 fallback that MULTIPI_NO_JQ=1 forces (the documented
+# seam) — and they must agree cell for cell:
+#   (1) healthy integer state — the ledger books the entry's generation: a healthy no-op;
+#   (2) the r1 float fixture — endedAt 999999000000.7 booked by the ack as 999999000000.
+#       Pre-fix the python reader compared the RAW value: the booked generation stayed
+#       invisible and the echo survived under MULTIPI_NO_JQ=1 (r1 SHOULD FIX 1);
+#   (3) the r1 corrupt-ledger fixture — pre-fix the python path woke EVERY terminal while
+#       the jq path read silent, inverting the ticket's goal on jq-less boxes (SHOULD FIX 2);
+#   (4) a genuinely unbooked NEW generation — the ledger holds an OLDER generation; the
+#       newer round must still wake once, on the integer marker, on BOTH readers: the
+#       parity fix must never swallow a real echo.
+# Structure: one fixture block per reader (jq, then MULTIPI_NO_JQ=1), five expects each.
+lvwatch_rd() { # lvwatch_rd READER — one watch tick on the named reader (jq|py)
+  if [ "$1" = py ]; then lvwatch MULTIPI_NO_JQ=1; else lvwatch; fi
+}
+for rd in jq py; do
+  # (1) healthy integer state: the booked generation matches the scan — no wake.
+  lvfresh
+  mkstate idle 1000 0 0
+  plant_report_entry 61 implementer "done"
+  printf '{"61":999999000000}\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): a booked integer generation is a healthy no-op" "0" "$(wk_kind_n report)"
+  # (2) the float generation booked by the ack: floor first, then compare — no echo.
+  lvfresh
+  mkstate idle 1000 0 0
+  printf '{"52":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999900000000,"status":"done","endedAt":999999000000.7,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+  printf '{"52":999999000000}\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): the acked FLOAT generation stays invisible (no echo)" "0" "$(wk_kind_n report)"
+  # (3) the corrupt ledger: BOTH readers read NO REPORTS — never every terminal at once.
+  lvfresh
+  mkstate idle 1000 0 0
+  plant_report_entry 63 implementer "done"
+  printf 'not json\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): a corrupt ledger reads NO REPORTS (healthy, not an inversion)" "0" "$(wk_kind_n report)"
+  # (4) the unbooked NEW generation: still wakes, once, on the integer marker.
+  lvfresh
+  mkstate idle 1000 0 0
+  printf '{"64":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999000000,"status":"done","endedAt":999999940000,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+  printf '{"64":999999000000}\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): the unbooked NEW generation still wakes once" "1" "$(wk_kind_n report)"
+  expect "parity($rd): the wake carries the integer generation marker" "1" "$(awk '$2 == "REPORT" && $3 == "n=64" && $4 == "t=999999940000"' "$wl" 2>/dev/null | wc -l)"
+done
+rm -f "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
+lvfresh
 # Wall axis: a WAKE within the last 3600 s suppresses a due report wake (one wake per hour, the
 # safety wakes' own axis — a report is surfaced at the next stop-gate turn if the wall holds).
 lvfresh

@@ -593,7 +593,10 @@ core_check() {
 # UNCOLLECTED when its generation is absent from the ack ledger (reconcile-seen.json) —
 # the same rule as the status surface's unseenTerminals. Missing or corrupt state reads
 # as NO REPORTS (soft read, the state surface's "history is lossy" stance — never a
-# spurious wake, never a crash). jq first, python3 second (the common.sh rule).
+# spurious wake, never a crash). The ledger stance is the same on BOTH readers. A missing
+# ledger books nothing — every terminal is due. A ledger present but unreadable or
+# unparseable reads as NO REPORTS, never every terminal at once (the #252 parity fold).
+# jq first, python3 second (the common.sh rule).
 report_scan() {
   local st="$DL_STATE/dispatch.json" sn="$DL_STATE/reconcile-seen.json"
   [ -f "$st" ] || return 0
@@ -612,15 +615,32 @@ report_scan() {
       | .[]' 2>/dev/null || true
   else
     python3 -I - "$st" "$sn" <<'PY' 2>/dev/null || true
-import json, sys
-def load(p):
+import json, math, sys
+def load_state(p):
+    # Missing or corrupt state reads as {} — no entries, no reports (soft read).
     try:
         with open(p) as f:
             d = json.load(f)
         return d if isinstance(d, dict) else {}
     except Exception:
         return {}
-st, sn = load(sys.argv[1]), load(sys.argv[2])
+def load_ledger(p):
+    # The ledger stance mirrors the jq reader. A MISSING ledger reads as {}: every
+    # terminal is due. A ledger present but unreadable or unparseable yields None:
+    # the scan reports NOTHING (the jq path fails silent on the same input) — never
+    # every terminal at once.
+    try:
+        with open(p) as f:
+            d = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return None
+    return d if isinstance(d, dict) else {}
+st = load_state(sys.argv[1])
+sn = load_ledger(sys.argv[2])
+if sn is None:
+    sys.exit(0)
 for k, v in st.items():
     if not isinstance(v, dict):
         continue
@@ -630,9 +650,11 @@ for k, v in st.items():
     t = v.get("endedAt", v.get("startedAt", 0))
     if isinstance(t, bool) or not isinstance(t, (int, float)):
         t = 0
+    else:
+        t = math.floor(t)  # the integer-ms generation contract — the jq reader floors
     if sn.get(k, -1) == t:
         continue
-    print("\t".join([str(k), str(v.get("role", "?")), status, str(int(t))]))
+    print("\t".join([str(k), str(v.get("role", "?")), status, str(t)]))
 PY
   fi
   return 0
