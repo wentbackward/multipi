@@ -800,6 +800,12 @@ they are removed before the match. A coverage error for a spec heading shows the
 Coverage line that matched no heading, when one exists (`found "…" — write the heading text
 only, exactly as in the spec`).
 
+**The heading backtick rule** (ticket #240). Spec headings follow the SAME rule as the
+Coverage lines: surrounding backticks and a leading `#` marker are not part of a heading.
+`specHeadings` normalises every heading by it, and the seed reader's awk `norm` is the
+same rule. A backticked PRD heading therefore matches a plan line spelling the stripped
+text, under either arrow.
+
 The record is `<state>/plan.json`: the analyst key, the spec path and its sha256 (or the
 sha256 of the focus text), the plan path and sha256, `drafted|approved`, the round, the lint
 errors, and per stage the result marks (each bound to the sha of what was reviewed).
