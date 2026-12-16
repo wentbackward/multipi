@@ -32,7 +32,8 @@ export FAKE_GH_DIR="$work/gh" GIT_CONFIG_GLOBAL="$work/gitconfig"
 # shims never adjudicate the loop's own verification. $work/bin (fake-gh) is prepended AFTERWARD,
 # so it is never on PATH when the scrub runs; the shims' P3 area opts back in per invocation.
 . "$plugin/scripts/lib/common.sh"
-export PATH="$(dl_scrub_policy_shims "$PATH")"
+PATH="$(dl_scrub_policy_shims "$PATH")"
+export PATH
 
 git config --global user.name tester
 git config --global user.email tester@example.invalid
@@ -7205,8 +7206,8 @@ lvfresh
 mkstate idle 1000 0 0
 WUP_TERMRESIST=$(standin_daemon 'trap "" TERM; while :; do sleep 1; done')
 printf '%s\n' "$WUP_TERMRESIST" >"$lvstate/watch.pid"
-dl_up_timeout=$(env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=800 \
-  bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 2>&1); dl_up_timeout_rc=$?
+env MULTIPI_HOME="$lvhome" MULTIPI_WATCH_UPGRADE_STEP_MS=100 MULTIPI_WATCH_UPGRADE_CAP_MS=800 \
+  bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1; dl_up_timeout_rc=$?
 expect "watch daemon upgrade timeout: the launch exits rc 4 (never two daemons)" "4" "$dl_up_timeout_rc"
 kill -0 "$WUP_TERMRESIST" 2>/dev/null \
   && pass "watch daemon upgrade timeout: the TERM-resistant resident is still alive" \
@@ -8410,7 +8411,7 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
   # once rendered `#-1, #2.5` the gate refuses) — so the board can never disagree with
   # the gate, or with itself, about what a hold is.
   printf '[{"tickets":[-1,2.5],"reason":"bad","heldAt":%s,"blocker":1},{"tickets":[%s],"reason":"ghost-serialised","heldAt":%s,"blocker":9999}]\n' \
-    $(date +%s%3N) "$HOLD_N" $(( $(date +%s%3N) - 6 * 3600 * 1000 )) >"$HOLD_STATE/loop-holds.json"
+    "$(date +%s%3N)" "$HOLD_N" $(( $(date +%s%3N) - 6 * 3600 * 1000 )) >"$HOLD_STATE/loop-holds.json"
   for bh_nj in "" 1; do
     holdboard "${bh_nj:+x}"
     bh_be=$([ -z "$bh_nj" ] && echo jq || echo python)
@@ -9334,8 +9335,8 @@ expect "ledger: the none ticket seeds without numbering and without error" "$NON
 # The lint accepts exactly the rows seeded here — Terrain (trimmed), Caves, Lakes, Items.
 # Ores is named by no ticket and stays a gap. The refused near-misses number nothing.
 # "Quiet helper" matches no open issue here either: `Ledger: none` never triggers rc 2.
-n4=$(FAKE_GH_DIR="$LG" gh issue create "Stock shelves" "the gap" | sed 's|.*/issues/||')
-n5=$(FAKE_GH_DIR="$LG" gh issue create "Polish gems" "the gap" | sed 's|.*/issues/||')
+FAKE_GH_DIR="$LG" gh issue create "Stock shelves" "the gap" >/dev/null
+FAKE_GH_DIR="$LG" gh issue create "Polish gems" "the gap" >/dev/null
 n6=$(FAKE_GH_DIR="$LG" gh issue create "Set the weather" "the gap" | sed 's|.*/issues/||')
 cat >"$work/ledger-plan-grammar.md" <<'EOF'
 # Plan — the shared Ledger: grammar excerpt
