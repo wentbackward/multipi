@@ -8811,7 +8811,11 @@ expect "ticket-deps: a tracker without the dependency data is rc 7" "7" "$?"
 # The legs drive EVERY pinned exit code, including rc 3 on a corrupt base ledger with the
 # line number named and rc 2 on bad usage. The seed grammar is the plan's `## Ledger`
 # section: entry heads carry the PRD's own ##/### markers (tolerated as the coverage
-# parser tolerates them); `<heading> → out of scope: <reason>` entries are IGNORED.
+# parser tolerates them); `<heading> → out of scope: <reason>` entries map to plain
+# bullets under the ledger's `## Out of scope` (ticket #192). The plan tickets' `Ledger:`
+# lines number the seeded rows (` — #<n>`, title→issue resolution shared with `tickets`,
+# ticket #192): the planned titles exist in the tracker BEFORE the first run, because the
+# skill flow raises the tickets first and a title matching no open issue is rc 2.
 LG="$work/ledgergh"
 LP="$work/ledger-proj"
 mkdir -p "$LG"
@@ -8822,6 +8826,10 @@ mkdir -p docs
 printf '# MINEWORLD PRD\n\n## World generation\n\n## Inventory\n\n### Water\n\n## Multiplayer\n' >docs/PRD.md
 printf '{"base_branch":"main","docs":{"prd":"docs/PRD.md"}}\n' >.devloop.json
 git add . && git commit -q -m "chore: ledger fixture" && git push -q origin main
+# The two planned tickets exist BEFORE the first seed/tickets run (#192): both subcommands
+# refuse a planned ticket title that matches no open issue (rc 2, before any branch write).
+n1=$(FAKE_GH_DIR="$LG" gh issue create "Build caves" "the gap" | sed 's|.*/issues/||')
+n2=$(FAKE_GH_DIR="$LG" gh issue create "Carve lakes" "the gap" | sed 's|.*/issues/||')
 DORMANT="$work/ledger-dormant-cfg.json"
 printf '{"base_branch":"main"}\n' >"$DORMANT"
 led() { # led [CFG] ARGS... — ledger.sh in the fixture (cfg "" = none; stderr merged)
@@ -8911,26 +8919,35 @@ out=$(led "" seed "$work/ledger-plan-noled.md"); rc=$?
 expect "ledger: a seed plan with no ## Ledger section is rc 2" "2" "$rc"
 
 # --- seed #1: the branch on origin with exactly the seeded ledger + the notes file ---
+# #192: the rows the plan's tickets name are seeded NUMBERED (` — #<n>`), and the plan's
+# out-of-scope entry maps to a plain bullet under the ledger's `## Out of scope`.
 out=$(led "" seed "$work/ledger-plan.md"); rc=$?
 expect "ledger: seed writes the branch (rc 0)" "0" "$rc"
 echo "$(lheads)" | grep -qxF "dl/ledger-prd-md-1" &&
   pass "ledger: the seeded branch exists on origin as dl/ledger-prd-md-1" || fail "no -1 branch on origin: $(lheads)"
-SEED1=$(cat <<'EOF'
+SEED1=$(cat <<EOF
 # Progress — docs/PRD.md
 <!-- multipi:ledger prd=docs/PRD.md -->
 
 ## World generation
 - [ ] Terrain is generated from a seed
-- [ ] Caves appear below layer 10
+- [ ] Caves appear below layer 10 — #$n1
 
 ### Water
-- [ ] Lakes form in low terrain
+- [ ] Lakes form in low terrain — #$n2
 
 ## Inventory
-- [ ] Items stack to 64
+- [ ] Items stack to 64 — #$n2
+
+## Out of scope
+- Multiplayer — PRD §9 Future
 EOF
 )
-expect "ledger: the branch carries exactly the seeded ledger (plan order, ### kept, oos entry ignored)" "$SEED1" "$(ledge dl/ledger-prd-md-1)"
+expect "ledger: the branch carries exactly the seeded ledger (numbered rows, oos bullet, plan order)" "$SEED1" "$(ledge dl/ledger-prd-md-1)"
+SEEDGED="$(ledge dl/ledger-prd-md-1)"
+[ "$(printf '%s\n' "$SEEDGED" | grep -c 'Multiplayer')" = 1 ] &&
+  pass "ledger: the out-of-scope heading appears in no other section" ||
+  fail "the out-of-scope heading appears elsewhere: $SEEDGED"
 NOTE="$work/home/ledger-proj/notes/pr-dl_ledger-prd-md-1.md"
 [ -f "$NOTE" ] && [ -n "$(head -n1 "$NOTE")" ] &&
   pass "ledger: the seed writes the branch's PR notes file" || fail "no notes file at $NOTE"
@@ -8968,26 +8985,29 @@ expect "ledger: add refuses --under \"Out of scope\" with rc 2" "2" "$rc"
 expect "ledger: the refused add left the pending file untouched" "$PENDING_BEFORE" "$(cat "$PENDING")"
 out=$(led "" seed "$work/ledger-plan.md"); rc=$?
 expect "ledger: seed with pending rows rides them (rc 0)" "0" "$rc"
-SEED2=$(cat <<'EOF'
+SEED2=$(cat <<EOF
 # Progress — docs/PRD.md
 <!-- multipi:ledger prd=docs/PRD.md -->
 
 ## World generation
 - [ ] Terrain is generated from a seed
-- [ ] Caves appear below layer 10
+- [ ] Caves appear below layer 10 — #$n1
 
 ### Water
-- [ ] Lakes form in low terrain
+- [ ] Lakes form in low terrain — #$n2
 
 ## Inventory
-- [ ] Items stack to 64
+- [ ] Items stack to 64 — #$n2
 - [ ] (new) Sort the inventory by type
 
 ## Fresh Caveats
 - [ ] (new) Deep cave ambience
+
+## Out of scope
+- Multiplayer — PRD §9 Future
 EOF
 )
-expect "ledger: the named section carries the (new) row and the absent section is appended" "$SEED2" "$(ledge dl/ledger-prd-md-4)"
+expect "ledger: the named section carries the (new) row, the absent section is appended, the oos bullet stays last" "$SEED2" "$(ledge dl/ledger-prd-md-4)"
 expect "ledger: the seed cleared the pending file" "0" "$(jlen "$PENDING")"
 
 # --- the ledger lands on main; seed on an identical base is rc 1 --------------------
@@ -8996,9 +9016,12 @@ SNAP=$(lheads)
 out=$(led "" seed "$work/ledger-plan.md"); rc=$?
 expect "ledger: seed yielding a ledger byte-identical to the base is rc 1" "1" "$rc"
 expect "ledger: the rc-1 seed wrote no branch" "$SNAP" "$(lheads)"
-# Hand-edit main's ledger: one already-numbered gap row, one already-ticked row —
+# Rebuild the base for the tickets phase (#192 numbering moved earlier): the two rows the
+# plan numbers go back to gaps, one already-ticked decoy and one numbered gap decoy stay —
 # tickets must leave both untouched.
-sed -i -e 's|^- \[ \] Items stack to 64$|- [x] Items stack to 64 — #7|' docs/PROGRESS.md
+sed -i -e "s|^- \[ \] Caves appear below layer 10 — #$n1\$|- [ ] Caves appear below layer 10|" docs/PROGRESS.md
+sed -i -e "s|^- \[ \] Lakes form in low terrain — #$n2\$|- [ ] Lakes form in low terrain|" docs/PROGRESS.md
+sed -i -e "s|^- \[ \] Items stack to 64 — #$n2\$|- [x] Items stack to 64 — #7|" docs/PROGRESS.md
 sed -i -e '/^- \[ \] Caves appear below layer 10$/a - [ ] Ores are placed by depth — #9' docs/PROGRESS.md
 git add -A && git commit -q -m "chore: ledger fixture — numbered and ticked rows" && git push -q origin main
 
@@ -9011,8 +9034,7 @@ echo "$out" | grep -qF "No such row anywhere" &&
 expect "ledger: the rc-2 tickets run wrote no branch" "$BEFORE" "$(lheads)"
 
 # --- tickets: the happy shape --------------------------------------------------------
-n1=$(FAKE_GH_DIR="$LG" gh issue create "Build caves" "the gap" | sed 's|.*/issues/||')
-n2=$(FAKE_GH_DIR="$LG" gh issue create "Carve lakes" "the gap" | sed 's|.*/issues/||')
+# (the planned issues n1/n2 were created in the fixture setup — #192 resolves titles first)
 out=$(led "" tickets "$work/ledger-plan.md"); rc=$?
 expect "ledger: tickets numbers the rows (rc 0)" "0" "$rc"
 TICKETED=$(cat <<EOF
@@ -9029,6 +9051,9 @@ TICKETED=$(cat <<EOF
 
 ## Inventory
 - [x] Items stack to 64 — #7
+
+## Out of scope
+- Multiplayer — PRD §9 Future
 EOF
 )
 expect "ledger: only the named gap rows gained — #<n>; numbered/ticked rows untouched" "$TICKETED" "$(ledge dl/ledger-prd-md-5)"
@@ -9067,6 +9092,174 @@ echo "$out" | grep -qF "ceiling" &&
   pass "ledger: the malformed limit fell back to the silent default (no ceiling warning)"
 expect "ledger: the ceiling legs wrote no branch" "$BEFORE" "$(lheads)"
 
+# --- #192: the unmatched planned title is rc 2 on seed AND tickets, before any write ----
+# The skill flow raises the tickets before the seed branch is written, so a planned ticket
+# title matching no open issue means its rows would stay unnumbered forever. Both
+# subcommands refuse with rc 2 naming the title; no branch rides a refusal (validation
+# precedes any branch write — the ls-remote shape shows no new ledger branch).
+UNRAISED="$work/ledger-plan-unraised.md"
+sed 's/^## Ticket: Carve lakes$/## Ticket: Dig shafts/' "$work/ledger-plan.md" >"$UNRAISED"
+BEFORE=$(lheads)
+out=$(led "" seed "$UNRAISED"); rc=$?
+expect "ledger: a seed plan whose ticket title matches no open issue is rc 2" "2" "$rc"
+echo "$out" | grep -qF "Dig shafts" &&
+  pass "ledger: the rc-2 seed names the planned ticket title" || fail "the title is not named: $out"
+expect "ledger: the rc-2 seed wrote no branch (ls-remote: no new ledger branch)" "$BEFORE" "$(lheads)"
+BEFORE=$(lheads)
+out=$(led "" tickets "$UNRAISED"); rc=$?
+expect "ledger: a tickets plan whose ticket title matches no open issue is rc 2" "2" "$rc"
+echo "$out" | grep -qF "Dig shafts" &&
+  pass "ledger: the rc-2 tickets names the planned ticket title" || fail "the title is not named: $out"
+expect "ledger: the rc-2 tickets wrote no branch" "$BEFORE" "$(lheads)"
+
+# --- #192: `Ledger: none` never triggers the match failure -----------------------------
+# "Quiet helper" carries `Ledger: none` and matches no open issue: the seed writes the
+# plan's one row numbered by the OTHER ticket, and the none ticket raises no error.
+n3=$(FAKE_GH_DIR="$LG" gh issue create "Shiny builder" "the gap" | sed 's|.*/issues/||')
+cat >"$work/ledger-plan-none.md" <<'EOF'
+# Plan — the Ledger: none ticket
+
+## Ledger
+
+## Core
+- [ ] Shiny new row
+
+## Ticket: Shiny builder
+Why: the gap.
+Ledger: Shiny new row
+
+## Ticket: Quiet helper
+Why: no PRD requirement.
+Ledger: none
+
+## Out of scope
+- sync
+EOF
+out=$(led "" seed "$work/ledger-plan-none.md"); rc=$?
+expect "ledger: a Ledger: none ticket in a seedable plan seeds without error (rc 0)" "0" "$rc"
+echo "$out" | grep -qF "Quiet helper" &&
+  fail "ledger: the none ticket raised an error: $out" ||
+  pass "ledger: the none ticket (title matching no issue) raised no error"
+NONESED=$(cat <<EOF
+# Progress — docs/PRD.md
+<!-- multipi:ledger prd=docs/PRD.md -->
+
+## Core
+- [ ] Shiny new row — #$n3
+EOF
+)
+expect "ledger: the none ticket seeds without numbering and without error" "$NONESED" "$(ledge dl/ledger-prd-md-6)"
+
+# --- #192: ONE grammar on both parser sides — the plan.test.ts fixture strings ----------
+# The excerpt below is quoted identically in tests/unit/plan.test.ts (the #192 shared-
+# grammar test): one row, several rows via repeated lines, `Ledger: none`, a row absent
+# from the ledger, and the two near-miss shapes (a checkbox prefix, trailing whitespace).
+# The lint accepts exactly the rows seeded here — Terrain (trimmed), Caves, Lakes, Items.
+# Ores is named by no ticket and stays a gap. The refused near-misses number nothing.
+# "Quiet helper" matches no open issue here either: `Ledger: none` never triggers rc 2.
+n4=$(FAKE_GH_DIR="$LG" gh issue create "Stock shelves" "the gap" | sed 's|.*/issues/||')
+n5=$(FAKE_GH_DIR="$LG" gh issue create "Polish gems" "the gap" | sed 's|.*/issues/||')
+n6=$(FAKE_GH_DIR="$LG" gh issue create "Set the weather" "the gap" | sed 's|.*/issues/||')
+cat >"$work/ledger-plan-grammar.md" <<'EOF'
+# Plan — the shared Ledger: grammar excerpt
+
+## Ledger
+
+## World generation
+- [ ] Terrain is generated from a seed
+- [ ] Caves appear below layer 10
+- [ ] Ores are placed by depth
+
+### Water
+- [ ] Lakes form in low terrain
+
+## Inventory
+- [ ] Items stack to 64
+
+## Ticket: Build caves
+
+Why: it is needed.
+
+- [ ] it works
+Ledger: Caves appear below layer 10
+Depends on: none
+Size: S
+Visual: no
+
+## Ticket: Carve lakes
+
+Why: it is needed.
+
+- [ ] it works
+Ledger: Lakes form in low terrain
+Ledger: Items stack to 64
+Depends on: none
+Size: S
+Visual: no
+
+## Ticket: Quiet helper
+
+Why: it is needed.
+
+- [ ] it works
+Ledger: none
+Depends on: none
+Size: S
+Visual: no
+
+## Ticket: Stock shelves
+
+Why: it is needed.
+
+- [ ] it works
+Ledger: No such row anywhere
+Depends on: none
+Size: S
+Visual: no
+
+## Ticket: Polish gems
+
+Why: it is needed.
+
+- [ ] it works
+Ledger: - [ ] Caves appear below layer 10
+Depends on: none
+Size: S
+Visual: no
+
+## Ticket: Set the weather
+
+Why: it is needed.
+
+- [ ] it works
+Ledger: Terrain is generated from a seed   
+Depends on: none
+Size: S
+Visual: no
+
+## Out of scope
+- sync
+EOF
+out=$(led "" seed "$work/ledger-plan-grammar.md"); rc=$?
+expect "ledger: the shared-grammar plan seeds (rc 0)" "0" "$rc"
+GRAMMARSED=$(cat <<EOF
+# Progress — docs/PRD.md
+<!-- multipi:ledger prd=docs/PRD.md -->
+
+## World generation
+- [ ] Terrain is generated from a seed — #$n6
+- [ ] Caves appear below layer 10 — #$n1
+- [ ] Ores are placed by depth
+
+### Water
+- [ ] Lakes form in low terrain — #$n2
+
+## Inventory
+- [ ] Items stack to 64 — #$n2
+EOF
+)
+expect "ledger: the lint-accepted rows are exactly the rows seed numbered (grammar parity)" "$GRAMMARSED" "$(ledge dl/ledger-prd-md-7)"
+
 # --- add against an existing base ledger: the section check fires --------------------
 out=$(led "" add "Late enhancement" --under "Nonexistent Section"); rc=$?
 expect "ledger: --under naming a section absent from an existing base ledger is rc 2" "2" "$rc"
@@ -9104,6 +9297,25 @@ expect "ledger: tick on a corrupt working-tree ledger is rc 3" "3" "$rc"
 echo "$out" | grep -qE "ledger: line [0-9]+" &&
   pass "ledger: the rc-3 tick names the offending line" || fail "no line named: $out"
 git -C "$LP" checkout -- docs/PROGRESS.md
+
+# --- #192: the merged first slice ends numbered AND ticked on origin/main --------------
+# The seed branch (-7, the shared-grammar plan) carries the covered rows as
+# `- [ ] <requirement> — #<n>`. A follow-up branch ticks one covered row (the working-tree
+# tick) and merges: origin/main ends with `- [x] <requirement> — #<n>`. Without the
+# numbering path the row would stay `- [ ]` forever, the section would never complete, and
+# the next-slice analyst would re-plan merged work.
+git -C "$LP" merge -q --ff-only dl/ledger-prd-md-7 && git -C "$LP" push -q origin main
+git -C "$LP" checkout -q -b feat/192-tick-first-slice
+out=$(led "" tick "$n1"); rc=$?
+expect "ledger: the follow-up branch ticks the seeded row (rc 0)" "0" "$rc"
+git -C "$LP" commit -qam "chore(ledger): tick the first-slice row (Refs #192)" &&
+  git -C "$LP" push -q origin feat/192-tick-first-slice
+git -C "$LP" checkout -q main && git -C "$LP" merge -q --ff-only feat/192-tick-first-slice &&
+  git -C "$LP" push -q origin main
+git -C "$LP" fetch -q origin
+git -C "$LP" show origin/main:docs/PROGRESS.md | grep -q "^- \[x\] Caves appear below layer 10 — #$n1\$" &&
+  pass "ledger: the merged first slice leaves the row numbered AND ticked on origin/main" ||
+  fail "origin/main lacks the numbered+ticked row: $(git -C "$LP" show origin/main:docs/PROGRESS.md)"
 
 # --- seed rc 3: the corrupt ledger on the BASE, the line named -----------------------
 printf 'just prose\n' >>"$LP/docs/PROGRESS.md"

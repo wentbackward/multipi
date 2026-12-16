@@ -425,6 +425,7 @@ in `$logs/train-ledger.log` (the same per-check log pattern, located through the
 field of `gate-last.txt`) and on the gate output; `docs.prd` unset skips it with one line in
 BOTH places. An unresolvable `docs.ledger` placeholder is a RED CHECK (the gate's rc 1), not
 the gate's config exit 2 — the exit table is pinned and the docs surface is a check surface.
+
 The rebase rule `ledger-row-union` (next to `decisions-chronological-union` and
 `smoke-additive-both`) covers the resolved ledger path when both sides change it: the result
 carries every row of both sides, a row one side ticked is ticked, a row one side numbered
@@ -437,8 +438,8 @@ exit 3 naming the branch, and each auto-resolution logs `auto-resolved: ledger-r
 with the resolved file kept beside the gate logs. The union itself lives in
 `extension/src/ledger-union.ts` (pure node, unit-tested; CLI `ledger-union.ts BASE OURS
 THEIRS` — the composed file on stdout rc 0, the conflict reason on stderr rc 1). The plan
-loop's `## Ledger` section and the `devloop_status` ledger section arrive with their own
-tickets (spec §3–§7).
+loop's `## Ledger` section (§8 "The plan loop") and the `devloop_status` ledger section
+ride with their own tickets (#191, #192).
 
 The train-shape leg (ticket #215) closes the git-layer hole the row-level checks cannot see.
 Git's line merge can absorb a ledger edit without any conflict: the hunks never touch, so the
@@ -689,6 +690,8 @@ accept it (spec 2026-12-09 §4). The order is fixed and the dispatch tool enforc
    `#<n>`, or `none`), `Size:`, `Visual: yes|no`; then `## Out of scope`,
    `## Coverage` (spec mode: one line `<spec heading> → <ticket titles>` or `→ out of scope`
    per `##`/`###` heading of the spec) and, with `plan.design_direction`, `## Design direction`.
+   With `docs.prd` set, every ticket also carries `Ledger:` lines, and the first-slice plan
+   carries a `## Ledger` section (below, ticket #192).
 2. **Plan lint** (the machine, `plan.ts`, no model time) — on the analyst's `STATUS: DONE`.
    Errors, each naming the ticket or the heading: a ticket with no criterion / `Size:` /
    `Visual:`; a duplicate title; a `Depends on` that names no EARLIER ticket of the plan —
@@ -724,6 +727,41 @@ unless it is the next step. A failed required stage or a red lint sends the anal
 the next analyst brief carries the lint errors and the paths of the reports with findings
 (`## Plan round n/max`). A ticket whose text did not change keeps its result; a changed plan
 file always gets a new plan review.
+
+**The ledger slice of the plan** (spec-ledger §4, tickets #191/#192). With `docs.prd` set,
+the plan is sliced against the spec ledger. The FIRST slice (no ledger on the base) carries
+a `## Ledger` section. One entry per PRD heading, in PRD order, carrying the PRD's own
+heading text. Markers and backticks are tolerated exactly as the coverage parser tolerates
+them.
+
+Each entry carries its requirement rows as `- [ ] <requirement>` lines. An excluded
+heading appears as `<heading> → out of scope: <reason>` and carries no rows. Every LATER
+slice carries NO `## Ledger` section: its tickets name the base ledger's gap rows.
+
+Every planned ticket carries `Ledger:` lines — one line per named row. The value is the
+row's requirement text verbatim: the exact string after the `- [ ] ` checkbox prefix,
+trimmed; no checkbox, no ` — #<n>` suffix. Several rows are several repeated `Ledger:`
+lines. `Ledger: none` is the single exception form, for a ticket with no PRD requirement;
+it names no row and never triggers the title match below. The `Ledger:` grammar is ONE
+grammar on both parser sides. `plan.ts` (the lint) and `scripts/ledger.sh` (the writers)
+read the same lines by the same rule, pinned on the same fixture strings in
+`tests/unit/plan.test.ts` and `tests/smoke.sh`.
+
+The plan lint enforces both shapes (ticket #191). Mode "first" demands the `## Ledger`
+section covering every spec heading, an out-of-scope entry counting. Mode "later"
+validates the tickets' `Ledger:` lines against the base ledger and refuses a `## Ledger`
+section. A focus dispatch is exempt from both modes.
+
+**The slice flow after APPROVED** (ticket #192). Raise the tickets first — their titles
+are what the ledger writers resolve. Then `scripts/ledger.sh seed <plan-file>` on the
+first slice (the seed branch rides FIRST in the next gate train), or
+`scripts/ledger.sh tickets <plan-file>` on later slices. Seed writes the covered rows as
+`- [ ] <requirement> — #<n>`. Each out-of-scope entry maps to a `- <heading> — <reason>`
+bullet under the ledger's `## Out of scope`, and the heading appears in no other section.
+
+A planned ticket title matching no open issue is rc 2 on BOTH subcommands, naming the
+title, before any branch is written. `Ledger: none` never triggers it. A tracker that is
+unreachable warns instead and leaves the rows unnumbered.
 
 **When the loop stops** (the tool says STOP: the orchestrator raises nothing and asks the
 user). (1) The **no-progress stop**, at any round: three rounds in a row owe exactly
@@ -1007,7 +1045,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/merge-train.sh` | 0 all merged · 2 usage/config · 3 replay conflict · 4 tree differs from the gated one (re-gate) · 5 notes file missing · 6 branch changed since the gate · 7 PR not merged / gh failed · 8 not gated green |
 | `scripts/scenario-stage.sh` | 0 green (store off: `scenarios skipped`, still 0) · 1 red (invalid/empty store, failing scenarios) · 2 usage/config |
 | `scripts/cleanup-worktrees.sh` | 0 done (dry-run or `--apply`; idempotent) · 2 usage/config. Default DRYRUN; open issues always win; tracker failures keep the worktree (`cannot classify`) |
-| `scripts/ledger.sh` | 0 written (seed/tickets: branch written · tick: row ticked · add: row queued) · 1 nothing to write (seed: byte-identical to the base; tickets: every named row already numbered or ticked; tick: no row for #n — the normal outcome for a ticket with no row — or the rows for #n already ticked) · 2 usage or config (bad arguments; `docs.prd` unset on seed/tickets/tick, never on add; a seed plan with no `## Ledger` section; a `Ledger:` value matching no base-ledger row, the value named, before any branch is written; tickets with no ledger on the base — seed it first; `--under` naming a section absent from an existing base ledger; `add --under "Out of scope"`; a corrupt `ledger-pending.json`; a branch that could not be committed or pushed) · 3 the ledger on the base (or the working tree, for tick) does not parse, the line named — seed/tickets/tick; add touches no ledger, never exits 3 |
+| `scripts/ledger.sh` | 0 written · 1 nothing to write · 2 usage or config · 3 the ledger on the base does not parse |
 | `scripts/multipi-status.sh` | 0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage / unreadable sidecar |
 | `scripts/multipi-interrupt.sh` | 0 intent queued · 4 bad usage · 5 no live session · 6 no live session to target (kill-and-resume fallback printed) |
 | `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red, over-bound child, or wake-inbox intent past grace · 4 bad usage / unreadable state |
@@ -1017,6 +1055,12 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure. rc 1 is exclusively a content refusal; an IO error never impersonates it. |
 | `scripts/docs-archive.sh` | 0 done (dry run or `--apply`; idempotent — a within-budget journal moves nothing). 2 usage or config (bad arguments; not inside a repository; no .devloop.json; `prose: false`; a missing journal; a malformed `prose.decision_entries`; a newest-first journal). 3 verification failed (the byte-identity check reddened; nothing written) |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
+
+**The `scripts/ledger.sh` exit codes in detail.** 0 written (seed/tickets: branch written · tick: row ticked · add: row queued). 1 nothing to write (seed: byte-identical to the base; tickets: every named row already numbered or ticked). Tick: no row for #n — the normal outcome for a ticket with no row — or the rows for #n already ticked. 2 usage or config: bad arguments. `docs.prd` unset on seed/tickets/tick, never on add.
+
+A seed plan with no `## Ledger` section. A `Ledger:` value matching no base-ledger row, the value named, before any branch is written. On seed or tickets a planned ticket title matching no open issue, the title named, before any branch is written. `Ledger: none` never triggers it; an unreachable tracker warns instead, ticket #192. Tickets with no ledger on the base — seed it first; `--under` naming a section absent from an existing base ledger. `add --under "Out of scope"`; a corrupt `ledger-pending.json`; a branch that could not be committed or pushed.
+
+3 the ledger on the base (or the working tree, for tick) does not parse, the line named — seed/tickets/tick. Add touches no ledger, never exits 3.
 
 ## 13. Environment seams
 

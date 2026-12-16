@@ -8,6 +8,12 @@
 #                                            `## Ledger` section on a new branch
 #                                            dl/ledger-<slug>-<round> cut from the base,
 #                                            push it, and write the branch's PR notes.
+#                                            The rows the plan tickets' `Ledger:` lines
+#                                            name are written NUMBERED (` — #<n>`, the
+#                                            title→issue resolution `tickets` uses), and
+#                                            a `<heading> → out of scope: <reason>` entry
+#                                            seeds as a plain bullet under the ledger's
+#                                            `## Out of scope` (ticket #192).
 #   ledger.sh tickets <plan-file>            add ` — #<n>` to the ledger rows the plan
 #                                            tickets' `Ledger:` lines name (the number
 #                                            resolved from the open issue whose title
@@ -32,7 +38,10 @@
 #     are all ticked already.
 #   2 usage or config — bad arguments; docs.prd unset (seed/tickets/tick only, NEVER
 #     add); a seed plan with no `## Ledger` section; a tickets `Ledger:` value matching
-#     no row of the base ledger (the value named, before any branch is written);
+#     no row of the base ledger (the value named, before any branch is written); on
+#     SEED or TICKETS a planned ticket title matching no open issue (the title named,
+#     before any branch is written — `Ledger: none` never triggers it; an unreachable
+#     tracker warns instead and leaves the rows unnumbered, ticket #192);
 #     tickets with no ledger on the base (seed it first); `--under` naming a section
 #     absent from an EXISTING base ledger (checked only when one exists);
 #     `add --under "Out of scope"`; a corrupt ledger-pending.json; and a branch that
@@ -48,16 +57,28 @@
 #   the PRD's own heading text — the `##`/`###` marker as in the PRD, markers and
 #   backticks tolerated exactly as the coverage parser tolerates them; each entry
 #   carries its requirement rows as `- [ ] <requirement>` lines. A
-#   `<heading> → out of scope: <reason>` entry is IGNORED by seed — no rows written,
-#   the heading simply absent from the seeded ledger. The section ends at the next
+#   `<heading> → out of scope: <reason>` entry seeds as a plain `- <heading> — <reason>`
+#   bullet under the ledger's `## Out of scope` (an empty reason leaves the heading
+#   alone) — the heading appears in no other section. The section ends at the next
 #   KNOWN plan-section head (`## Ticket:`, `## Out of scope`, `## Coverage`,
 #   `## Design direction`) — entry heads may carry `##` markers, so a plain "next `##`"
 #   rule would cut the section at its first entry.
 #
-#   The `Ledger:` lines (tickets): one line per named row, inside a `## Ticket:`
-#   section; the value is the row's requirement text VERBATIM (the exact string after
-#   the `- [ ] ` checkbox prefix, trimmed; no checkbox, no ` — #<n>` suffix); several
-#   rows are several repeated `Ledger:` lines; `Ledger: none` is the exception form.
+#   The `Ledger:` lines (the plan reader, shared by seed and tickets): one line per named
+#   row, inside a `## Ticket:` section; the value is the row's requirement text VERBATIM
+#   (the exact string after the `- [ ] ` checkbox prefix, trimmed; no checkbox, no
+#   ` — #<n>` suffix); several rows are several repeated `Ledger:` lines;
+#   `Ledger: none` is the exception form — it names no row, and its ticket never
+#   triggers the title match below.
+#
+#   Seed numbers the rows the plan tickets name (ticket #192): every `Ledger:` value
+#   that matches a seeded row gains ` — #<n>`. The number comes from the open issue
+#   whose title equals the planned ticket title — the SAME title→number resolution
+#   `tickets` uses, valid because the skill flow raises the tickets before the seed
+#   branch is written. A planned ticket title matching NO open issue is rc 2 on BOTH
+#   subcommands, naming the title, BEFORE any branch is written: a deliberate
+#   divergence would leave a named gap row silently unnumbered forever. A down tracker
+#   is not an unmatched title — it warns and leaves the rows unnumbered.
 #
 # Naming rules: `<prd>` (the ledger title and the file-identity marker) is the resolved
 # repo-relative first `docs.prd` entry — the raw configured value when the resolved path
@@ -70,17 +91,18 @@
 # uncreatable). The branch is written in a TEMPORARY WORKTREE and pushed from there —
 # never by `checkout -b` at the repo root: the operator's root stays on the base.
 #
-# A planned ticket title matching NO open issue leaves its rows unnumbered with a
-# warning: the rc-2 trigger for that shape is owned by the "Number ledger rows from the
-# seed plan" ticket, not by this one.
+# A planned ticket title matching NO open issue is rc 2 on both seed and tickets (#192):
+# the skill flow raises the tickets before the branch is written, so an unmatched title
+# means the named rows would stay unnumbered forever. `Ledger: none` never triggers it.
 #
-# The open-issue query behind `tickets` is ONE `gh issue list` call capped at
+# The open-issue query behind `seed` and `tickets` is ONE `gh issue list` call capped at
 # MULTIPI_LEDGER_ISSUE_LIMIT (canonical decimal positive integer, default 2000;
 # malformed or non-positive ⇒ the silent default — a threshold seam never refuses, the
 # MULTIPI_BOARD_HOLD_MS posture; a leading zero is non-canonical, never read as octal).
 # The cap is never silent (review round 1 of #188): a list that REACHES the cap warns,
-# naming the seam — an issue past the cap can never be matched, and without the warning
-# its rows would stay unnumbered behind the ordinary per-ticket mismatch warning.
+# naming the seam — an issue past the cap can never be matched, and a planned ticket
+# whose issue sits past it is refused by the rc-2 title trigger; the warning names the
+# real cause (raise the cap or close finished issues).
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -90,10 +112,15 @@ LEDGER_TMP_ROOT=""
 LEDGER_BRANCH=""
 LEDGER_PUSHED=0
 CAND_LINES=()
+OOS_BULLETS=()
 declare -A FLIPS=()
 declare -A ISSUE_BY_TITLE=()
+# The plan tickets read by ledger_plan_ticket_values: TT = the titles in plan order,
+# TV = each ticket's `Ledger:` values joined by 0x1f ("" when the ticket names none).
+TT=()
+TV=()
 
-# The open-issue-list ceiling of `tickets` (the seam: MULTIPI_LEDGER_ISSUE_LIMIT —
+# The open-issue-list ceiling of `seed` and `tickets` (the seam: MULTIPI_LEDGER_ISSUE_LIMIT —
 # canonical decimal positive integer; '' / non-digit / leading-zero / "0" all read as
 # the silent default). See the header's cap paragraph.
 DL_LEDGER_ISSUE_LIMIT=${MULTIPI_LEDGER_ISSUE_LIMIT:-}
@@ -256,10 +283,14 @@ ledger_pending_clear() {
 # --- the plan readers -------------------------------------------------------------------
 
 # ledger_plan_entries PLAN -> the `## Ledger` section of the plan as a flat stream:
-#   entry<TAB><level><TAB><title>   (an out-of-scope entry emits NOTHING, nor its rows)
+#   entry<TAB><level><TAB><title>
 #   row<TAB><requirement>
+#   oos<TAB><heading><TAB><reason>   (a `<heading> → out of scope: <reason>` entry;
+#                                     an empty reason leaves the field empty)
 # plus a final `found` line when the section exists. Heading normalization is the
-# coverage parser's chain (backticks and a leading `#` marker are not part of the text).
+# coverage parser's chain (backticks and a leading `#` marker are not part of the text);
+# an oos entry splits on the FIRST arrow and normalizes the heading part AFTER the split
+# (the review-191 backtick rule the lint follows).
 ledger_plan_entries() {
   awk '
     function norm(h) {
@@ -275,10 +306,6 @@ ledger_plan_entries() {
       return h2 ~ /^ticket:/ || h2 ~ /^out of scope([^a-z0-9]|$)/ ||
         h2 ~ /^coverage([^a-z0-9]|$)/ || h2 ~ /^design direction([^a-z0-9]|$)/
     }
-    function oos_entry(h,   t) { # `<heading> → out of scope: <reason>` is ignored
-      t = tolower(h)
-      return (match(t, /(→|->)[ \t]*out of scope([^a-z0-9]|$)/)) ? 1 : 0
-    }
     /^#+[ \t]/ {
       match($0, /^#+/)
       hl = RLENGTH
@@ -292,7 +319,17 @@ ledger_plan_entries() {
       }
       if (known(head)) exit
       h = norm(head)
-      if (oos_entry(h)) { skipping = 1; next }
+      tl = tolower(h)
+      if (match(tl, /(→|->)[ \t]*out of scope([^a-z0-9]|$)/)) {
+        # #192 — the entry maps to a plain bullet under the final ## Out of scope section.
+        skipping = 1
+        oh = norm(substr(h, 1, RSTART - 1))
+        rz = substr(h, RSTART + RLENGTH)
+        sub(/^[ \t]*:[ \t]*/, "", rz)
+        gsub(/^[ \t]+|[ \t]+$/, "", rz)
+        printf "oos\t%s\t%s\n", oh, rz
+        next
+      }
       skipping = 0
       lvl = hl
       if (lvl > 3) lvl = 3
@@ -338,6 +375,92 @@ ledger_plan_tickets() {
       }
     }
   ' "$1"
+}
+
+# ledger_plan_ticket_values PLAN_STREAM_IN PLAN -> fills TT (the ticket titles, in plan
+# order) and TV (each ticket's `Ledger:` values joined by 0x1f; "" when the ticket names
+# none — `Ledger: none` and empty values emit nothing). ONE reading of the grammar, shared
+# by seed and tickets (#192): the two subcommands cannot diverge on the same lines.
+ledger_plan_ticket_values() {
+  local plan=$1 stream=$2 kind val idx
+  TT=()
+  TV=()
+  ledger_plan_tickets "$plan" >"$stream"
+  while IFS=$'\t' read -r kind val; do
+    case "$kind" in
+      ticket)
+        TT+=("$val")
+        TV+=("")
+        ;;
+      value)
+        idx=$(( ${#TT[@]} - 1 ))
+        [ "$idx" -ge 0 ] || continue
+        # shellcheck disable=SC2004 # the subscript is computed, not a literal index
+        TV[$idx]+="${TV[$idx]:+$'\x1f'}$val"
+        ;;
+    esac
+  done <"$stream"
+}
+
+# ledger_issue_map -> ISSUE_BY_TITLE: the open-issue title→number map, titles matched
+# exactly (the lowest number wins a duplicate title). ONE `gh issue list` call under the
+# MULTIPI_LEDGER_ISSUE_LIMIT ceiling; the cap is never silent (the #188 review round 1
+# posture). rc 0 mapped (an empty list maps to nothing) · rc 1 the tracker is unreachable
+# (warned) — the caller then skips the rc-2 title trigger: a down tracker is not an
+# unmatched planned title.
+ledger_issue_map() {
+  local nums ncnt ncount jnum jtitle cur
+  nums=$(gh issue list --state open --json number,title --limit "$DL_LEDGER_ISSUE_LIMIT" 2>/dev/null)
+  if [ -z "$nums" ]; then
+    dl_warn "the tracker is unreachable — the rows stay unnumbered"
+    return 1
+  fi
+  ncnt=$(printf '%s\n' "$nums" | grep -oE '"number"[[:space:]]*:' | wc -l)
+  for ((jnum = 0; jnum < ncnt; jnum++)); do
+    ncount=$(json_get "$jnum.number" <<<"$nums")
+    [ -n "$ncount" ] || break
+    jtitle=$(json_get "$jnum.title" <<<"$nums")
+    jtitle=${jtitle#"${jtitle%%[![:space:]]*}"}
+    jtitle=${jtitle%"${jtitle##*[![:space:]]}"}
+    cur=${ISSUE_BY_TITLE[$jtitle]-}
+    if [ -z "$cur" ] || [ "$ncount" -lt "$cur" ]; then ISSUE_BY_TITLE[$jtitle]=$ncount; fi
+  done
+  [ "$ncnt" -lt "$DL_LEDGER_ISSUE_LIMIT" ] ||
+    dl_warn "the open-issue list reached its ceiling of $DL_LEDGER_ISSUE_LIMIT — issues past it can never be matched (raise MULTIPI_LEDGER_ISSUE_LIMIT or close finished issues)"
+  return 0
+}
+
+# ledger_resolve_titles -> the row flips of the planned tickets (FLIPS: value → ` — #<n>`).
+# Every ticket with `Ledger:` values resolves its title against the open issues;
+# a title matching none is rc 2 naming the title, BEFORE any branch is written (#192 —
+# the skill flow raises the tickets first, so an unmatched title means the named gap rows
+# would stay unnumbered forever). `Ledger: none` carries no values and never triggers the
+# check. The first numbering of a row wins; a second ticket naming it warns. rc 1 when the
+# tracker is unreachable (ledger_issue_map warned — the rows stay unnumbered).
+ledger_resolve_titles() {
+  local i v vvals num any=0
+  for i in "${!TT[@]}"; do
+    [ -n "${TV[$i]}" ] || continue
+    any=1
+    break
+  done
+  [ "$any" = 1 ] || return 0
+  ledger_issue_map || return 1
+  for i in "${!TT[@]}"; do
+    [ -n "${TV[$i]}" ] || continue
+    num=${ISSUE_BY_TITLE[${TT[$i]}]-}
+    [ -n "$num" ] ||
+      dl_die "the planned ticket \"${TT[$i]}\" matches no open issue — raise the ticket before the ledger rows can be numbered"
+    IFS=$'\x1f' read -r -a vvals <<<"${TV[$i]}"
+    for v in ${vvals[@]+"${vvals[@]}"}; do
+      if [ -n "${FLIPS[$v]+x}" ] && [ "${FLIPS[$v]}" != " — #$num" ]; then
+        dl_warn "the row \"$v\" is named by more than one ticket — the first numbering wins"
+        continue
+      fi
+      FLIPS[$v]=" — #$num"
+    done
+  done
+  return 0
 }
 
 # --- the candidate builder ---------------------------------------------------------------
@@ -389,11 +512,14 @@ ledger_insert_pending() {
 }
 
 # ledger_seed_candidate PLAN -> CAND_LINES: the whole ledger from the plan's Ledger
-# section (entries and rows in plan order) plus the pending rows. Sets SECTIONS and
-# ROWS (the counts for the summary). rc 1 when the plan has no `## Ledger` section.
+# section (entries and rows in plan order), the FLIPS numbering of the ticket-named rows
+# (#192), the out-of-scope bullets under a final `## Out of scope` section, plus the
+# pending rows. Sets SECTIONS and ROWS (the counts for the summary). rc 1 when the plan
+# has no `## Ledger` section.
 ledger_seed_candidate() {
-  local plan=$1 kind a b found=0 nsec=0 nrows=0
+  local plan=$1 kind a b suffix found=0 nsec=0 nrows=0
   CAND_LINES=()
+  OOS_BULLETS=()
   CAND_LINES+=("# Progress — $PRD_LABEL")
   CAND_LINES+=("<!-- multipi:ledger prd=$PRD_LABEL -->")
   CAND_LINES+=("")
@@ -401,6 +527,11 @@ ledger_seed_candidate() {
   while IFS=$'\t' read -r kind a b; do
     case "$kind" in
       found) found=1 ;;
+      oos)
+        # #192 — the entry maps to a plain bullet under `## Out of scope` (an empty
+        # reason leaves the heading alone); the bullet rides the final section below.
+        if [ -n "$b" ]; then OOS_BULLETS+=("$a — $b"); else OOS_BULLETS+=("$a"); fi
+        ;;
       entry)
         [ "$first" = 1 ] || CAND_LINES+=("")
         first=0
@@ -410,13 +541,22 @@ ledger_seed_candidate() {
         nsec=$((nsec + 1))
         ;;
       row)
-        CAND_LINES+=("- [ ] $a")
+        suffix=""
+        [ -n "${FLIPS[$a]+x}" ] && suffix=${FLIPS[$a]}
+        CAND_LINES+=("- [ ] $a$suffix")
         nrows=$((nrows + 1))
         ;;
     esac
   done < <(ledger_plan_entries "$plan")
   [ "$found" = 1 ] || return 1
   ledger_insert_pending
+  # The out-of-scope section rides LAST: after the requirement entries and after any
+  # section a pending row appends (the ledger's own shape — spec §2).
+  if [ "${#OOS_BULLETS[@]}" -gt 0 ]; then
+    CAND_LINES+=("")
+    CAND_LINES+=("## Out of scope")
+    for b in "${OOS_BULLETS[@]}"; do CAND_LINES+=("- $b"); done
+  fi
   SECTIONS=$nsec
   ROWS=$((nrows + PENDING_ADDED))
   return 0
@@ -534,14 +674,21 @@ cmd_seed() {
   ledger_rel "$LEDGER_ABS" >/dev/null ||
     dl_die "docs.ledger must resolve inside the repository (it rides a branch): $LEDGER_ABS"
   LEDGER_REL=$(ledger_rel "$LEDGER_ABS")
-  local base_file cand_file brc
+  local base_file cand_file plan_stream brc
   base_file=$(mktemp)
   cand_file=$(mktemp)
+  plan_stream=$(mktemp)
   ledger_base_extract "$base_file"
   brc=$?
-  if [ "$brc" = 3 ]; then rm -f "$base_file" "$cand_file"; exit 3; fi
-  if [ "$brc" != 0 ] && [ "$brc" != 1 ]; then rm -f "$base_file" "$cand_file"; dl_die "unexpected ledger_base_extract rc $brc"; fi
-  ledger_seed_candidate "$plan" || { rm -f "$base_file" "$cand_file"; dl_die "the plan $plan has no ## Ledger section"; }
+  if [ "$brc" = 3 ]; then rm -f "$base_file" "$cand_file" "$plan_stream"; exit 3; fi
+  if [ "$brc" != 0 ] && [ "$brc" != 1 ]; then rm -f "$base_file" "$cand_file" "$plan_stream"; dl_die "unexpected ledger_base_extract rc $brc"; fi
+  # #192 — the numbering pass, BEFORE the candidate and any branch write: the planned
+  # ticket titles resolve against the open issues (the skill flow raises them first); a
+  # title matching none is rc 2 naming it. An unreachable tracker warns (ledger_resolve_
+  # titles rc 1) and leaves the rows unnumbered — the tickets posture, unchanged.
+  ledger_plan_ticket_values "$plan" "$plan_stream"
+  ledger_resolve_titles || true
+  ledger_seed_candidate "$plan" || { rm -f "$base_file" "$cand_file" "$plan_stream"; dl_die "the plan $plan has no ## Ledger section"; }
   printf '%s\n' "${CAND_LINES[@]}" >"$cand_file"
   if [ "$brc" = 0 ] && cmp -s "$cand_file" "$base_file"; then
     # Byte-identical to the base: nothing to write. A non-empty queue at this point is
@@ -549,18 +696,18 @@ cmd_seed() {
     # queue that can never ride a write.
     if [ -e "$(ledger_pending_file)" ]; then
       ledger_pending_clear
-      rm -f "$base_file" "$cand_file"
+      rm -f "$base_file" "$cand_file" "$plan_stream"
       echo "nothing to write: the ledger on $DL_REMOTE/$DL_BASE is byte-identical (the pending rows are already in it — the queue is cleared)"
       exit 1
     fi
-    rm -f "$base_file" "$cand_file"
+    rm -f "$base_file" "$cand_file" "$plan_stream"
     echo "nothing to write: the ledger on $DL_REMOTE/$DL_BASE is byte-identical"
     exit 1
   fi
   ledger_write_branch "chore(ledger): seed the spec ledger from $(basename "$plan")" \
     "$(printf 'chore(ledger): seed the spec ledger from %s\n\n%s sections, %s requirement rows (+%s queued) — written by scripts/ledger.sh seed %s on %s.\n' \
       "$PRD_LABEL" "$SECTIONS" "$ROWS" "$PENDING_ADDED" "$(basename "$plan")" "$DL_REMOTE/$DL_BASE")"
-  rm -f "$base_file" "$cand_file"
+  rm -f "$base_file" "$cand_file" "$plan_stream"
   echo "seeded: $LEDGER_BRANCH ($SECTIONS sections, $ROWS rows)"
   return 0
 }
@@ -577,7 +724,7 @@ cmd_tickets() {
   ledger_rel "$LEDGER_ABS" >/dev/null ||
     dl_die "docs.ledger must resolve inside the repository (it rides a branch): $LEDGER_ABS"
   LEDGER_REL=$(ledger_rel "$LEDGER_ABS")
-  local base_file cand_file plan_stream kind val idx _unused rowticket rowtext
+  local base_file cand_file plan_stream _unused rowticket rowtext
   base_file=$(mktemp)
   cand_file=$(mktemp)
   plan_stream=$(mktemp)
@@ -594,22 +741,7 @@ cmd_tickets() {
   while IFS=$'\t' read -r kind _unused rowticket rowtext; do
     [ "$kind" = row ] && BASE_ROWS["$rowtext"]=1
   done < <(dl_ledger_parse "$base_file")
-  ledger_plan_tickets "$plan" >"$plan_stream"
-  local -a TT=() TV=()
-  while IFS=$'\t' read -r kind val; do
-    case "$kind" in
-      ticket)
-        TT+=("$val")
-        TV+=("")
-        ;;
-      value)
-        idx=$(( ${#TT[@]} - 1 ))
-        [ "$idx" -ge 0 ] || continue
-        # shellcheck disable=SC2004 # associative-array subscript is a string
-        TV[$idx]+="${TV[$idx]:+$'\x1f'}$val"
-        ;;
-    esac
-  done <"$plan_stream"
+  ledger_plan_ticket_values "$plan" "$plan_stream"
   # PHASE 1 — validation BEFORE any branch is written: every named value must match a
   # base-ledger row, or the run is rc 2 naming the value (a typo would otherwise exit
   # 0 numbering nothing and leave the row a gap forever).
@@ -622,48 +754,12 @@ cmd_tickets() {
         dl_die "the Ledger value \"$v\" (ticket \"${TT[$i]}\") matches no row of the ledger on $DL_REMOTE/$DL_BASE"
     done
   done
-  # PHASE 2 — the issue numbers: one open-issue query, titles matched exactly (the
-  # lowest number wins a duplicate title). A planned ticket title matching no open
-  # issue leaves its rows unnumbered with a warning — the rc-2 trigger for that shape
-  # is owned by the "Number ledger rows from the seed plan" ticket.
-  local nums
-  nums=$(gh issue list --state open --json number,title --limit "$DL_LEDGER_ISSUE_LIMIT" 2>/dev/null)
-  if [ -n "$nums" ]; then
-    local ncnt ncount jnum jtitle cur
-    ncnt=$(printf '%s\n' "$nums" | grep -oE '"number"[[:space:]]*:' | wc -l)
-    for ((jnum = 0; jnum < ncnt; jnum++)); do
-      ncount=$(json_get "$jnum.number" <<<"$nums")
-      [ -n "$ncount" ] || break
-      jtitle=$(json_get "$jnum.title" <<<"$nums")
-      jtitle=${jtitle#"${jtitle%%[![:space:]]*}"}
-      jtitle=${jtitle%"${jtitle##*[![:space:]]}"}
-      cur=${ISSUE_BY_TITLE[$jtitle]-}
-      if [ -z "$cur" ] || [ "$ncount" -lt "$cur" ]; then ISSUE_BY_TITLE[$jtitle]=$ncount; fi
-    done
-    # The ceiling is never silent: a list that REACHED the cap may hide open issues,
-    # and a planned ticket whose issue sits past it would otherwise stay unnumbered
-    # behind the ordinary per-ticket mismatch warning (review round 1 of #188).
-    [ "$ncnt" -lt "$DL_LEDGER_ISSUE_LIMIT" ] ||
-      dl_warn "the open-issue list reached its ceiling of $DL_LEDGER_ISSUE_LIMIT — issues past it can never be matched (raise MULTIPI_LEDGER_ISSUE_LIMIT or close finished issues)"
-  else
-    dl_warn "the tracker is unreachable — the rows stay unnumbered"
-  fi
-  for i in "${!TT[@]}"; do
-    [ -n "${TV[$i]}" ] || continue
-    local num=${ISSUE_BY_TITLE[${TT[$i]}]-}
-    if [ -z "$num" ]; then
-      dl_warn "ticket \"${TT[$i]}\" matches no open issue — its rows stay unnumbered"
-      continue
-    fi
-    IFS=$'\x1f' read -r -a vvals <<<"${TV[$i]}"
-    for v in ${vvals[@]+"${vvals[@]}"}; do
-      if [ -n "${FLIPS[$v]+x}" ] && [ "${FLIPS[$v]}" != " — #$num" ]; then
-        dl_warn "the row \"$v\" is named by more than one ticket — the first numbering wins"
-        continue
-      fi
-      FLIPS[$v]=" — #$num"
-    done
-  done
+  # PHASE 2 — the title→number resolution and the rc-2 trigger, SHARED with seed (#192):
+  # one open-issue query, exact title matches, and a planned ticket title matching no
+  # open issue refuses the run naming the title — before any branch is written. A
+  # deliberate divergence would leave a named gap row silently unnumbered forever.
+  # An unreachable tracker warns instead (rc 1) and leaves the rows unnumbered.
+  ledger_resolve_titles || true
   # PHASE 3 — the candidate: the base lines with the flips, plus the pending rows.
   ledger_tickets_candidate "$base_file"
   printf '%s\n' "${CAND_LINES[@]}" >"$cand_file"
