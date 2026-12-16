@@ -151,3 +151,33 @@ export function parseLedger(text: string): LedgerParse {
 export function countGapRows(p: Extract<LedgerParse, { ok: true }>): number {
 	return p.sections.reduce((n, s) => n + s.rows.filter((r) => r.state === "gap").length, 0);
 }
+
+/** The file-read outcome of a display surface (ticket #193): text, or the reason there is
+ * no text. `absent` splits the normal phase-0 state (no ledger file yet) from an
+ * unreadable one (a directory, EACCES) — both degrade, they only WORD differently. */
+export type LedgerFileRead = { ok: true; text: string } | { ok: false; absent: boolean };
+
+/**
+ * The `## Ledger` display lines shared by `devloop_status` and the board's posture
+ * (ticket #193): the path and the gap count, then one line per section with a row —
+ * `done` when EVERY row is `[x]`, `n/m merged` otherwise. A rowless section (an
+ * `## Out of scope` carrying notes) renders nothing: it carries no state. A missing,
+ * unreadable or unparseable ledger degrades to ONE warning line — the renderers never
+ * fail on the ledger, and the warning never names more than the parser's own message.
+ */
+export function renderLedgerLines(ledgerPath: string, read: LedgerFileRead): string[] {
+	if (!read.ok) {
+		return read.absent
+			? [`ledger: ${ledgerPath} — not seeded yet (no ledger file on disk)`]
+			: [`ledger: ${ledgerPath} — unreadable`];
+	}
+	const p = parseLedger(read.text);
+	if (!p.ok) return [`ledger: ${ledgerPath} — unparseable at line ${p.line}: ${p.reason}`];
+	const lines = [`ledger: ${ledgerPath} — gaps: ${countGapRows(p)}`];
+	for (const s of p.sections) {
+		if (s.rows.length === 0) continue;
+		const merged = s.rows.filter((r) => r.state === "merged").length;
+		lines.push(`- ${s.title}: ${s.done ? "done" : `${merged}/${s.rows.length} merged`}`);
+	}
+	return lines;
+}
