@@ -9494,6 +9494,29 @@ git -C "$LP" show origin/main:docs/PROGRESS.md | grep -q "^- \[x\] Caves appear 
   pass "ledger: the merged first slice leaves the row numbered AND ticked on origin/main" ||
   fail "origin/main lacks the numbered+ticked row: $(git -C "$LP" show origin/main:docs/PROGRESS.md)"
 
+# --- #245: the empty-reason oos bullet shape — the regression pin -----------------------
+# `## <heading> → out of scope:` with an empty reason seeds as the bare `- <heading>`
+# bullet under the final `## Out of scope` — no trailing marker (the #192 shape). No
+# leg guarded the rendering, so review-192 parked the shape unpinned. This leg drives
+# the public seed path and pins the bullet: a refactor that changes the shape (a stray
+# em-dash, a trailing space, a dropped bullet) reddens it.
+cat >"$work/ledger-plan-oosempty.md" <<'EOF'
+# Plan — the empty-reason out-of-scope entry
+
+## Ledger
+
+## Core
+- [ ] Ship a sound cue
+
+## Sound design → out of scope:
+EOF
+out=$(led "" seed "$work/ledger-plan-oosempty.md"); rc=$?
+expect "ledger: a seed plan with an empty-reason oos entry seeds (rc 0)" "0" "$rc"
+OOSLED="$(ledge dl/ledger-prd-md-8)"
+printf '%s\n' "$OOSLED" | sed -n '/^## Out of scope$/,$p' | grep -qxF -e "- Sound design" &&
+  pass "ledger: the empty-reason oos bullet is the bare heading (- <heading>, no trailing marker)" ||
+  fail "the empty-reason oos bullet is not the bare heading: $(printf '%s\n' "$OOSLED" | grep -n 'Sound design' || echo '<none>')"
+
 # --- seed rc 3: the corrupt ledger on the BASE, the line named -----------------------
 printf 'just prose\n' >>"$LP/docs/PROGRESS.md"
 git -C "$LP" add -A && git -C "$LP" commit -q -m "chore: corrupt the ledger (fixture)" && git -C "$LP" push -q origin main
