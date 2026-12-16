@@ -421,7 +421,9 @@ grep -qF "GH_REPO" "$plugin/AGENTS.md" && grep -qFi "fork trap" "$plugin/AGENTS.
 if [ -n "$github_repo_save" ]; then export GH_REPO="$github_repo_val"; fi
 
 # --- paths.sh -----------------------------------------------------------------
+# shellcheck disable=SC2145 # "$@" in the quoted prefix is the intended script+arg split; ${*} would join it into one word
 paths_run() { (cd "$work/project" && bash "$plugin/scripts/$@"); }
+# shellcheck disable=SC2145 # "$@" in the quoted prefix is the intended script+arg split; ${*} would join it into one word
 paths_run_rc() { (cd "$work/project" && bash "$plugin/scripts/$@" >/dev/null 2>&1); echo $?; }
 expect "paths.sh root prints the main root" "$work/project" \
   "$(paths_run paths.sh root)"
@@ -1936,6 +1938,7 @@ else
     fail "the unwritable-directory run touched the journal"
   [ -z "$(ls -A docs/archive)" ] && pass "the unwritable-directory run writes no archive file" ||
     fail "the unwritable-directory run wrote an archive: $(ls -A docs/archive)"
+# shellcheck disable=SC2010 # suite-owned fixture dir — no hostile filenames; the glob rewrite risks an unexpanded-pattern false pass
   ls -A docs | grep -q '^\.DECISIONS' && fail "the refused run left a temp file in docs/" ||
     pass "the refused run leaves no temp file behind"
 
@@ -3307,6 +3310,7 @@ printf '#!/bin/bash\nsleep 30\n' >"$SLOW_NODE_DIR/node" && chmod +x "$SLOW_NODE_
 EVAL_SCRATCH="$work/evaltmp"
 mkdir -p "$EVAL_SCRATCH"
 scratch_before=$(ls -A "$EVAL_SCRATCH" | wc -l)
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 ( cd "$work/project"
   # Background a SINGLE simple command, not the `cd && ...` list — backgrounding
   # the AND-list forks a wrapper subshell and $! would not be the policy.sh pid.
@@ -4537,6 +4541,7 @@ expect "the token dir is 0700" "700" "$(stat -c %a "$TOKDIR")"
 expect "the token file is 0600" "600" "$(stat -c %a "$TOK_MERGE")"
 grep -qF "$ASK_SECRET" "$TOK_MERGE" &&
   fail "the signing secret leaked into the token file" || pass "the token file carries no secret bytes"
+# shellcheck disable=SC2088 # the policy rule matches the literal ~/... token path; expansion would break the deny pin
 READVERDICT=$(PROJDIR="$work/project" APPR_POLICY_MOD="$APPR_POLICY_MOD" READP="~/.multipi/project/dev-loop-tokens/Bash__gh_pr_merge__.tok" \
   node --input-type=module -e '
 const mod = await import(process.env.APPR_POLICY_MOD);
@@ -5171,9 +5176,11 @@ git cat-file -e HEAD && pass "P3 smoke: the self commit really landed" || fail "
 expect "P3 smoke: a clean self commit writes no audit line" "0" "$(p3count verdict)"
 
 # 2. foreign-repo commit ⇒ deny 126 + audit; the commit must NOT land
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/p3-foreign"
 echo more >>f.txt
 out=$(PATH="$PSH:$PATH" git commit -q -m "chore: foreign mutation" 2>&1); rc=$?
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 expect "P3 smoke: a foreign-repo commit is denied with exit 126" "126" "$rc"
 echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: the foreign deny carries the rule id" ||
@@ -5269,8 +5276,10 @@ out=$(p3git push -fu origin feat/p3 2>&1); rc=$?
 expect "P3 smoke: the -fu cluster force push is denied (same call as -f -u)" "126" "$rc"
 echo "$out" | grep -qF "DENIED policy:force-push:" && pass "P3 smoke: the -fu cluster carries the force rule id" ||
   fail "P3 smoke: the -fu cluster bypassed force detection: $out"
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/p3-foreign"
 out=$(PATH="$PSH:$PATH" git checkout -Bp3hole 2>&1); rc=$?
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 expect "P3 smoke: the attached-form checkout -Bname in a foreign repo is denied" "126" "$rc"
 echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: -Bname is classified as a ref write" ||
@@ -5278,8 +5287,10 @@ echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: -Bname 
 # --force-create is the documented LONG form of `switch -C` (P3 review round 11): the
 # same ref-write class as -B/-C — it must consult the evaluator, not ride the generic
 # long-flag arm (reproduced: it fell through unconsulted and rewrote the foreign ref).
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/p3-foreign"
 out=$(PATH="$PSH:$PATH" git switch --force-create victim 2>&1); rc=$?
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 expect "P3 smoke: switch --force-create in a foreign repo is denied (the long -C form is a ref write)" "126" "$rc"
 echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: --force-create is classified as a ref write" ||
@@ -5321,6 +5332,7 @@ expect "P3 smoke: a -u-only cluster push is still allowed (the pure-shell scan d
 # 4c. leading GLOBAL options cannot mask a mutation (P3 review round 6): the scan peels
 #     EVERY flag-shaped leading token (git's leading options are a closed, documented set;
 #     a whitelist of them is unmaintainable), so unknown options still reach the subcommand.
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/p3-foreign"
 out=$(PATH="$PSH:$PATH" git --exec-path=/usr/lib/git-core commit -q --allow-empty -m ep 2>&1); rc=$?
 expect "P3 smoke: an unlisted leading option (--exec-path) cannot mask a foreign commit" "126" "$rc"
@@ -5328,6 +5340,7 @@ echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: the --e
   fail "P3 smoke: the --exec-path-masked deny line is wrong: $out"
 out=$(PATH="$PSH:$PATH" git -P commit -q --allow-empty -m ep 2>&1); rc=$?
 expect "P3 smoke: a short unlisted leading option (-P) cannot mask a foreign commit" "126" "$rc"
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 git -C "$work/p3-foreign" log --oneline -1 | grep -qv '^ep$' && \
   pass "P3 smoke: neither masked foreign commit landed" || fail "P3 smoke: a masked foreign commit LANDED"
@@ -5357,9 +5370,11 @@ expect "P3 smoke: the follow-tags ask is audited" "$((n0_ft + 1))" \
 # 4e. review round 7: a help/version token CONSUMED as another flag's value must not
 #     trigger the doc pass-through (only the token IMMEDIATELY after the subcommand
 #     qualifies), and --force-if-includes joins the force set.
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/p3-foreign"
 n0_fh=$(p3count '\"ruleId\":\"oneshot:foreign-repo\",\"verdict\":\"deny\"')
 out=$(PATH="$PSH:$PATH" git commit -m '--help' -q --allow-empty 2>&1); rc=$?
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 expect "P3 smoke: 'git commit -m --help' in a foreign repo is DENIED (the help token is -m's value)" "126" "$rc"
 echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: the value-spelled commit carries the foreign rule id" ||
@@ -5689,6 +5704,7 @@ expect "P3 shim: a bare repository still resolves to the .git dir itself" \
 
 # 12. a whitelisted secondary ASKS (the consent path)
 cd "$work/sec" && echo s >s.txt && git add s.txt
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 out=$(cd "$work/sec" && PATH="$PSH:$PATH" git commit -q -m "chore: secondary" 2>&1); rc=$?
 expect "P3 smoke: a secondary-repo commit is blocked with 126" "126" "$rc"
@@ -5767,6 +5783,7 @@ mkcfg '"policy": {"repos": ["self"], "secondaries": ["'"$work"'/sec"]}, "scenari
 P3_STORE="$work/home/project/scenarios"
 rm -f "$P3_AUDIT"
 out=$(cd "$work/p3-foreign" && PATH="$PSH:$PATH" git commit -q --allow-empty -m "steps in $P3_STORE/t1.md" 2>&1); rc=$?
+# shellcheck disable=SC2164 # suite-created fixture dirs; || exit would abort the run mid-suite and lose the summary
 cd "$work/project"
 expect "P3 smoke: a foreign commit carrying the store path is denied" "126" "$rc"
 expect "P3 smoke: the shim audit line carries <store>" "1" "$(p3count '<store>')"
