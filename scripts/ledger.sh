@@ -109,6 +109,7 @@ scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$scripts_dir/lib/common.sh"
 
 LEDGER_TMP_ROOT=""
+LEDGER_TMP_FILES=()
 LEDGER_BRANCH=""
 LEDGER_PUSHED=0
 CAND_LINES=()
@@ -592,8 +593,28 @@ ledger_tickets_candidate() {
 
 # --- the branch writer (seed and tickets share it) ---------------------------------------
 
+# ledger_tmp_register FILES... — remember the subcommand's mktemp scratch for the EXIT-
+# trap sweep. The guard is the footgun shield: only non-empty paths under the temp root
+# carrying the multipi-ledger. prefix (the template every registered file was made with)
+# are swept — an unset or foreign variable never reaches rm.
+ledger_tmp_register() {
+  local f root=${TMPDIR:-/tmp}
+  for f in "$@"; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      "$root"/multipi-ledger.*) LEDGER_TMP_FILES+=("$f") ;;
+    esac
+  done
+}
+
 ledger_on_exit() {
   local rc=$?
+  # The mktemp scratch of the running subcommand goes on ANY exit path (die, error,
+  # success): the rc-2 refusals run with the temps alive, and the suite drives those
+  # legs on every run (review-192 — the leak scaled with test frequency).
+  if [ "${#LEDGER_TMP_FILES[@]}" -gt 0 ]; then
+    rm -f "${LEDGER_TMP_FILES[@]}"
+  fi
   [ -n "$LEDGER_TMP_ROOT" ] || return 0
   git -C "$DL_ROOT" worktree remove --force "$LEDGER_TMP_ROOT/wt" >/dev/null 2>&1
   # A FAILED run leaves no half-written branch behind (the rounds only count what
@@ -675,20 +696,23 @@ cmd_seed() {
     dl_die "docs.ledger must resolve inside the repository (it rides a branch): $LEDGER_ABS"
   LEDGER_REL=$(ledger_rel "$LEDGER_ABS")
   local base_file cand_file plan_stream brc
-  base_file=$(mktemp)
-  cand_file=$(mktemp)
-  plan_stream=$(mktemp)
+  # The three scratch files ride the EXIT-trap sweep (ledger_tmp_register) — no exit
+  # path, die included, leaves them behind.
+  base_file=$(mktemp "${TMPDIR:-/tmp}/multipi-ledger.XXXXXX")
+  cand_file=$(mktemp "${TMPDIR:-/tmp}/multipi-ledger.XXXXXX")
+  plan_stream=$(mktemp "${TMPDIR:-/tmp}/multipi-ledger.XXXXXX")
+  ledger_tmp_register "$base_file" "$cand_file" "$plan_stream"
   ledger_base_extract "$base_file"
   brc=$?
-  if [ "$brc" = 3 ]; then rm -f "$base_file" "$cand_file" "$plan_stream"; exit 3; fi
-  if [ "$brc" != 0 ] && [ "$brc" != 1 ]; then rm -f "$base_file" "$cand_file" "$plan_stream"; dl_die "unexpected ledger_base_extract rc $brc"; fi
+  if [ "$brc" = 3 ]; then exit 3; fi
+  if [ "$brc" != 0 ] && [ "$brc" != 1 ]; then dl_die "unexpected ledger_base_extract rc $brc"; fi
   # #192 — the numbering pass, BEFORE the candidate and any branch write: the planned
   # ticket titles resolve against the open issues (the skill flow raises them first); a
   # title matching none is rc 2 naming it. An unreachable tracker warns (ledger_resolve_
   # titles rc 1) and leaves the rows unnumbered — the tickets posture, unchanged.
   ledger_plan_ticket_values "$plan" "$plan_stream"
   ledger_resolve_titles || true
-  ledger_seed_candidate "$plan" || { rm -f "$base_file" "$cand_file" "$plan_stream"; dl_die "the plan $plan has no ## Ledger section"; }
+  ledger_seed_candidate "$plan" || dl_die "the plan $plan has no ## Ledger section"
   printf '%s\n' "${CAND_LINES[@]}" >"$cand_file"
   if [ "$brc" = 0 ] && cmp -s "$cand_file" "$base_file"; then
     # Byte-identical to the base: nothing to write. A non-empty queue at this point is
@@ -696,18 +720,15 @@ cmd_seed() {
     # queue that can never ride a write.
     if [ -e "$(ledger_pending_file)" ]; then
       ledger_pending_clear
-      rm -f "$base_file" "$cand_file" "$plan_stream"
       echo "nothing to write: the ledger on $DL_REMOTE/$DL_BASE is byte-identical (the pending rows are already in it — the queue is cleared)"
       exit 1
     fi
-    rm -f "$base_file" "$cand_file" "$plan_stream"
     echo "nothing to write: the ledger on $DL_REMOTE/$DL_BASE is byte-identical"
     exit 1
   fi
   ledger_write_branch "chore(ledger): seed the spec ledger from $(basename "$plan")" \
     "$(printf 'chore(ledger): seed the spec ledger from %s\n\n%s sections, %s requirement rows (+%s queued) — written by scripts/ledger.sh seed %s on %s.\n' \
       "$PRD_LABEL" "$SECTIONS" "$ROWS" "$PENDING_ADDED" "$(basename "$plan")" "$DL_REMOTE/$DL_BASE")"
-  rm -f "$base_file" "$cand_file" "$plan_stream"
   echo "seeded: $LEDGER_BRANCH ($SECTIONS sections, $ROWS rows)"
   return 0
 }
@@ -725,17 +746,19 @@ cmd_tickets() {
     dl_die "docs.ledger must resolve inside the repository (it rides a branch): $LEDGER_ABS"
   LEDGER_REL=$(ledger_rel "$LEDGER_ABS")
   local base_file cand_file plan_stream _unused rowticket rowtext
-  base_file=$(mktemp)
-  cand_file=$(mktemp)
-  plan_stream=$(mktemp)
+  # The three scratch files ride the EXIT-trap sweep (ledger_tmp_register) — no exit
+  # path, die included, leaves them behind.
+  base_file=$(mktemp "${TMPDIR:-/tmp}/multipi-ledger.XXXXXX")
+  cand_file=$(mktemp "${TMPDIR:-/tmp}/multipi-ledger.XXXXXX")
+  plan_stream=$(mktemp "${TMPDIR:-/tmp}/multipi-ledger.XXXXXX")
+  ledger_tmp_register "$base_file" "$cand_file" "$plan_stream"
   ledger_base_extract "$base_file"
   local brc=$?
-  if [ "$brc" = 3 ]; then rm -f "$base_file" "$cand_file" "$plan_stream"; exit 3; fi
+  if [ "$brc" = 3 ]; then exit 3; fi
   if [ "$brc" = 1 ]; then
-    rm -f "$base_file" "$cand_file" "$plan_stream"
     dl_die "no ledger on $DL_REMOTE/$DL_BASE — run seed first"
   fi
-  if [ "$brc" != 0 ]; then rm -f "$base_file" "$cand_file" "$plan_stream"; dl_die "unexpected ledger_base_extract rc $brc"; fi
+  if [ "$brc" != 0 ]; then dl_die "unexpected ledger_base_extract rc $brc"; fi
   # The base rows: the text -> presence map the `Ledger:` values validate against.
   local -A BASE_ROWS=()
   while IFS=$'\t' read -r kind _unused rowticket rowtext; do
@@ -766,11 +789,9 @@ cmd_tickets() {
   if cmp -s "$cand_file" "$base_file"; then
     if [ -e "$(ledger_pending_file)" ]; then
       ledger_pending_clear
-      rm -f "$base_file" "$cand_file" "$plan_stream"
       echo "nothing to write: every named row is already numbered or ticked (the pending rows are already in the ledger — the queue is cleared)"
       exit 1
     fi
-    rm -f "$base_file" "$cand_file" "$plan_stream"
     echo "nothing to write: every named row is already numbered or ticked"
     exit 1
   fi
@@ -778,7 +799,6 @@ cmd_tickets() {
   ledger_write_branch "chore(ledger): number ledger rows from $(basename "$plan")" \
     "$(printf 'chore(ledger): number %s ledger row(s)\n\nWritten by scripts/ledger.sh tickets %s on %s (+%s queued row(s)).\n' \
       "$k" "$(basename "$plan")" "$DL_REMOTE/$DL_BASE" "$PENDING_ADDED")"
-  rm -f "$base_file" "$cand_file" "$plan_stream"
   echo "numbered: $LEDGER_BRANCH ($k row(s))"
   return 0
 }
