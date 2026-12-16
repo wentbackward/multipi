@@ -14,6 +14,8 @@ Your brief gives you ONE of two assignments:
 - **One ticket.** Judge that ticket alone, as the implementer who will receive it and nothing
   else. Read the spec sections it cites. Skim the code it will touch.
 - **The whole plan.** Judge the set: read the spec in full, then the plan file in full.
+  When the project keeps a spec ledger, the review also checks the slice is a sensible
+  next step of the ledger.
 
 ## Hard rules
 

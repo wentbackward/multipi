@@ -85,6 +85,24 @@ every ticket body, unchanged — the loop reads the ticket's variables from it):
    (rc 0 = done; rc 7 = the tracker refused — the body lines still hold the tickets, continue).
 3. Comment the plan's **Out of scope** list on the FIRST ticket (scope transparency for humans).
 
+With `docs.prd` set, the plan is sliced against the spec ledger. Raise the tickets first —
+the ledger writers resolve the planned ticket titles against them. Then write the slice:
+
+- FIRST slice (no ledger on the base): `scripts/ledger.sh seed <plan-file>`. It writes the
+  whole ledger, numbers the rows the plan's tickets name (` — #<n>`), and maps each
+  out-of-scope entry to a bullet under `## Out of scope`. The seed branch rides FIRST in
+  the next gate train.
+- Later slices: `scripts/ledger.sh tickets <plan-file>`. It numbers the base-ledger rows
+  the plan's tickets name.
+
+Both refuse with rc 2 when a planned ticket title matches no open issue — raise the tickets
+first; a `Ledger: none` ticket never triggers it.
+
+Focus dispatches are unchanged. A focus plan may queue `(new)` rows via
+`scripts/ledger.sh add "<text>" --under "<section>"`. So does every other origin beyond the
+focus path: a user steer, a verifier anomaly, a reviewer out-of-scope finding — the
+orchestrator queues the row with `add`, and it enters as a `(new)` enhancement row.
+
 Then dispatch implementers per the normal rules. If the analyst came back `STATUS: BLOCKED`
 (spec unreadable/contradictory), label the situation, tell the user, and stop for a decision.
 
