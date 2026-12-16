@@ -118,6 +118,12 @@ bootstrap another project, the **`devloop-setup` skill**.
   `dispatch.json`, the gate-train records and `reports/`, every in-flight child within
   its expected bound (`MULTIPI_BOARD_CHILD_BOUND_MIN`, the board's child-bound seam)
   and a fresh heartbeat (dead/idle sessions are the existing conditions' business).
+
+  The artifact set gained the gate leg logs `logs/train-*.log` (ticket #249): a
+  synchronous gate run writes them leg by leg. Pre-fix the triad could not see them,
+  so every 7-10 min gate window false-fired the wake. The dir resolves through the
+  gate's own `logs_dir` config; only the `train-*.log` pattern counts.
+
   Any triad miss resets the streak (an artifact mtime move — a child report landing
   among them — an over-bound child, a non-fresh heartbeat) and a non-active tick
   neither accrues nor resets it (frozen — an idle no-op stays the plain HEALTHY

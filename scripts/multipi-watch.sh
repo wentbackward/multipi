@@ -39,7 +39,9 @@
 #     default 6; 0 = disabled; malformed ⇒ the silent default, the runtime-threshold
 #     posture) where the session is spinning yet NOTHING LOOP-SIDE moved: (a) no loop-state
 #     artifact changed — the newest mtime of dispatch.json, the gate-train records
-#     (gate-last.txt, train-green.txt) and reports/ (the dir and its files) is unchanged,
+#     (gate-last.txt, train-green.txt), reports/ (the dir and its files) and the gate leg
+#     logs (logs/train-*.log — a synchronous gate run writes them leg by leg, ticket #249)
+#     is unchanged,
 #     and at least one artifact EXISTS (a loop with no state artifacts has nothing to
 #     measure — the pre-dispatch phase is the stop gate's business, not a stall), (b) every
 #     in-flight child is within its expected bound (MULTIPI_BOARD_CHILD_BOUND_MIN, the
@@ -633,12 +635,17 @@ PY
 }
 
 # watch_artifact_ms: the newest mtime (ms) of the zero-progress artifact set (0 when none
-# exist): dispatch.json, the gate-train records (gate-last.txt, train-green.txt) and
-# reports/ (the directory AND every file it holds — in-place edits move the file mtime,
-# additions/removals move the dir's). The deliberately loop-side proxy (ticket #157):
-# daemon-observable without session internals.
+# exist): dispatch.json, the gate-train records (gate-last.txt, train-green.txt), reports/
+# (the directory AND every file it holds — in-place edits move the file mtime,
+# additions/removals move the dir's) and the gate leg logs logs/train-*.log (ticket #249:
+# a synchronous gate run writes them leg by leg, so any in-progress gate keeps resetting
+# the streak — pre-fix the triad could not see them and false-fired against every train).
+# The deliberately loop-side proxy (ticket #157): daemon-observable without session
+# internals. The logs dir resolves through dl_logs_dir — the SAME resolution gate-train.sh
+# writes through (it honours a configured logs_dir); a dir that does not resolve or exist
+# contributes nothing (the daemon never dies on it).
 watch_artifact_ms() {
-  local d best=0 f m
+  local d logs best=0 f m
   # The SESSION's reports folder (spec 2026-12-10-state-dir-variables §4.1); a folder that
   # does not resolve reads as the default (the daemon never dies on it).
   d=$(dl_reports_dir 2>/dev/null) || d="$DL_STATE/reports"
@@ -653,6 +660,16 @@ watch_artifact_ms() {
       m=$(stat -c %Y "$f" 2>/dev/null || true)
       case "$m" in '' | *[!0-9]*) : ;; *) [ $((m * 1000)) -gt "$best" ] && best=$((m * 1000)) ;; esac
     done < <(find "$d" -maxdepth 1 -type f 2>/dev/null)
+  fi
+  # The gate leg logs (ticket #249): ONLY the train-*.log pattern — an unrelated write
+  # under logs/ (a judge log, a stray) must never mask a real zero-progress spin.
+  logs=$(dl_logs_dir 2>/dev/null) || logs=""
+  if [ -n "$logs" ] && [ -d "$logs" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      m=$(stat -c %Y "$f" 2>/dev/null || true)
+      case "$m" in '' | *[!0-9]*) : ;; *) [ $((m * 1000)) -gt "$best" ] && best=$((m * 1000)) ;; esac
+    done < <(find "$logs" -maxdepth 1 -type f -name 'train-*.log' 2>/dev/null)
   fi
   printf '%s' "$best"
 }
