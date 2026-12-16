@@ -1312,10 +1312,13 @@ git ls-remote --exit-code origin feat/11-probe >/dev/null 2>&1 &&
 # prose.paths files the train changes — one finding line per output in
 # $logs/train-prose.log, `prose` joining the failing list exactly like a configured
 # check, run DIRECTLY (never through heavy.sh). `prose: false` is the only off-switch
-# and it removes the check ENTIRELY: no line, no log file. Four legs on a fake train:
+# and it removes the check ENTIRELY: no line, no log file. Six legs on a fake train:
 # red on a banned word added to a tracked markdown file, green on a clean change
-# outside prose.paths, absent when the config sets `prose: false`, and a crashing
-# selector that still reddens fail-closed while naming its captured stderr. The first two
+# outside prose.paths, absent when the config sets `prose: false`, a crashing
+# selector that still reddens fail-closed while naming its captured stderr, and the
+# two ticket #213 legs pinning the docs/archive/ skip: green on a train whose only
+# prose.paths file is the compaction archive, red on the SAME text at a non-archive
+# docs/ path. The first two
 # legs run on the DEFAULT config (no `prose` key — spec §2's default is ON), the state the
 # gate finds in the wild; the off leg commits its own config on its branch (the fixture
 # checks the gated branch out in the main worktree — the config readers resolve the
@@ -1433,6 +1436,65 @@ EOF
     fail "the generic malformed wording replaced the captured crash reason" ||
     pass "the captured crash reason replaced the generic malformed wording"
   rm -rf "$work/project/.pi"
+
+  # Leg 5 — GREEN: the compaction archive (ticket #213). docs-archive.sh moves the
+  # OLDEST journal entries verbatim to docs/archive/DECISIONS-*.md, and the old text
+  # carries banned words and over-limit sentences — the prose check skips every file
+  # under docs/archive/, so a train whose only prose.paths file IS the archive stays
+  # green. Leg 6 pins the skip to docs/archive/ specifically: the same text anywhere
+  # else is linted prose.
+  git checkout -q -B feat/213-archive-skip origin/main
+  mkdir -p docs/archive
+  cat >docs/archive/DECISIONS-2020-01-01--2020-06-30.md <<'EOF'
+# Archived decisions (verbatim old text)
+
+- 2020-01-01 — An archived entry that utilizes the robust banned vocabulary of its era, and it runs on and on past the twenty-five word ceiling because nobody enforced the limit back then.
+- 2020-06-30 — Another verbatim entry from the archive era, which leverages comprehensive banned wording across its long unbroken sentence that refuses to stop before the ceiling forces a split.
+EOF
+  git add docs/archive && git commit -q -m "docs: the compaction archive rides in (Refs #213)" &&
+    git push -q -u origin feat/213-archive-skip
+  rm -f "$prose_log"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/213-archive-skip 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a train whose only prose.paths file is the compaction archive gates green" "0" "$rc"
+  echo "$out" | grep -q "prose rc=0" &&
+    pass "the prose check is present and green on the archive-only train" ||
+    fail "no prose rc=0 line on the archive train: $out"
+  echo "$out" | grep -q "TRAIN GREEN" &&
+    pass "the archive-only train stays green" ||
+    fail "the archive-only train went red: $out"
+  [ -f "$prose_log" ] && grep -q "docs/archive/" "$prose_log" &&
+    pass "the green prose log names the skipped archive files" ||
+    fail "the green prose log lacks the skip wording: $(cat "$prose_log" 2>/dev/null)"
+
+  # Leg 6 — RED pin: the SAME verbatim old text OUTSIDE docs/archive/ is linted
+  # prose. A skip widened to all of docs/ (or a selector change that drops the file)
+  # reddens here — the skip is docs/archive/ and nothing else.
+  git checkout -q -B feat/213-archive-red origin/main
+  cat >docs/OLD-DECISIONS-TEXT.md <<'EOF'
+# Old decision text (not an archive)
+
+- 2020-01-01 — An archived entry that utilizes the robust banned vocabulary of its era, and it runs on and on past the twenty-five word ceiling because nobody enforced the limit back then.
+- 2020-06-30 — Another verbatim entry from the archive era, which leverages comprehensive banned wording across its long unbroken sentence that refuses to stop before the ceiling forces a split.
+EOF
+  git add docs/OLD-DECISIONS-TEXT.md &&
+    git commit -q -m "docs: the same old text outside the archive (Refs #213)" &&
+    git push -q -u origin feat/213-archive-red
+  rm -f "$prose_log"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/213-archive-red 2>&1)
+  rc=$?
+  echo "$out"
+  expect "the same old text outside docs/archive still reddens the prose check" "1" "$rc"
+  echo "$out" | grep -q "prose rc=1" &&
+    pass "the non-archive path reports its rc like a configured check" ||
+    fail "no prose rc=1 line on the non-archive train: $out"
+  grep -qE '^docs/OLD-DECISIONS-TEXT.md:[0-9]+: banned-word: ' "$prose_log" &&
+    pass "the finding names the non-archive file" ||
+    fail "no banned-word finding for the non-archive path: $(cat "$prose_log" 2>/dev/null)"
+  echo "$out" | grep -q "TRAIN RED" &&
+    pass "the non-archive train goes red" ||
+    fail "the non-archive train stayed green: $out"
 
   # Leave the fixture as the sections below expect it: the main checkout back on main
   # (the config readers resolve the main-root working tree) and no gated train record
