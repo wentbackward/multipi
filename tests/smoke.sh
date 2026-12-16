@@ -6863,6 +6863,48 @@ lvwatch
 expect "float(#252): the repeat is suppressed (the integer marker matches the scan)" \
   "1" "$(grep -cF 'REPORT-SKIP n=52 seen' "$wl" 2>/dev/null)"
 lvfresh
+# (c-r ack, ticket #252): the bookable direct-read ack. A report collected OUTSIDE
+# devloop_status (read directly) leaves its generation unbooked — the wake condition keeps
+# seeing it uncollected. multipi-ack.sh <key> books the entry's CURRENT terminal generation
+# into the seen ledger: the next watch tick sees it collected, and no echo wake fires.
+lvack() { # lvack KEY... — the ack script in the fixture repo; sets LV_RC/LV_LINE
+  local line rc
+  line=$(cd "$work/project" && env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-ack.sh" "$@" 2>&1); rc=$?
+  LV_RC=$rc; LV_LINE=$line
+}
+lvfresh
+mkstate idle 1000 0 0
+plant_report_entry 48 implementer "done"
+lvack 48
+expect "ack(#252): rc 0 books the entry's current terminal generation" "0" "$LV_RC"
+expect "ack(#252): the seen ledger carries the booked generation" "999999000000" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$lvstate/reconcile-seen.json" 48)"
+lvwatch
+expect "ack(#252): a booked generation never wakes (collected outside the status path)" "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+[ "$(wk_n)" -gt 0 ] && fail "ack(#252): the booked report woke anyway" || pass "ack(#252): the booked report woke nothing"
+# Idempotent: a second ack rewrites nothing (the write-only-on-change discipline).
+lvack 48
+expect "ack(#252): a second ack is rc 0 (idempotent)" "0" "$LV_RC"
+expect "ack(#252): the ledger is unchanged" "999999000000" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$lvstate/reconcile-seen.json" 48)"
+# Refusals: an unknown key, a running entry, a corrupt seen ledger (never rewrite it —
+# other bookings would be lost), a missing dispatch state. All rc 2, nothing half-written.
+lvack 99
+expect "ack(#252): an unknown key refuses (rc 2)" "2" "$LV_RC"
+echo "$LV_LINE" | grep -qF "99" && pass "ack(#252): the refusal names the key" || fail "ack(#252) refusal line: $LV_LINE"
+expect "ack(#252): the unknown key books nothing" "0" "$(grep -c '\"99\"' "$lvstate/reconcile-seen.json" 2>/dev/null)"
+printf '{"50":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999000000,"status":"running"}}\n' >"$lvstate/dispatch.json"
+lvack 50
+expect "ack(#252): a running entry refuses (rc 2)" "2" "$LV_RC"
+echo "$LV_LINE" | grep -qFi "running" && pass "ack(#252): the refusal says still running" || fail "ack(#252) running line: $LV_LINE"
+plant_report_entry 48 implementer "done"
+printf 'not json\n' >"$lvstate/reconcile-seen.json"
+lvack 48
+expect "ack(#252): a corrupt seen ledger refuses (rc 2 — other bookings must not be lost)" "2" "$LV_RC"
+expect "ack(#252): the corrupt ledger is left untouched" "not json" "$(cat "$lvstate/reconcile-seen.json")"
+rm -f "$lvstate/dispatch.json"
+lvack 48
+expect "ack(#252): a missing dispatch state refuses (rc 2)" "2" "$LV_RC"
+rm -f "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
+lvfresh
 # Wall axis: a WAKE within the last 3600 s suppresses a due report wake (one wake per hour, the
 # safety wakes' own axis — a report is surfaced at the next stop-gate turn if the wall holds).
 lvfresh
