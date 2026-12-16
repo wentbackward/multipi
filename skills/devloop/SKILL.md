@@ -204,6 +204,15 @@ When a dependency's branch is pushed but unmerged and the ticket
 stacks on it, tell the child in a follow-up comment on the ticket before dispatching; the re-dispatch
 brief carries the stack-on context through the branch base.
 
+**Mirror-sync standing rule (ticket #260):** installsync pins four surfaces byte-for-byte —
+`.pi/extensions/multipi-devloop/` ↔ `extension/`, `.pi/agents/` ↔ `agents/`, `.pi/skills/` ↔
+`skills/*/SKILL.md`, the installed template ↔ `templates/devloop.json`. Any branch touching
+those four sources syncs the installed mirror IN-BRANCH: the pin rides the unit battery; an
+unsynced mirror turns the GATE red. The dogfood orchestrator loads the installed copy, so an
+unsynced fix never reaches sessions. Never write "installer-owned, do NOT hand-sync" into a
+brief for these surfaces: that rule covers only the manifest's document shape (the fifth
+test). Single source: `tests/unit/installsync.test.ts`.
+
 On the child's report (the report tail under "Late reports", once per child):
 - `STATUS: DONE` + label `dl/in-review`: dispatch the reviewer.
 - `STATUS: BLOCKED`: read the reason. Human-decision items: label `dl/blocked`, comment the question
