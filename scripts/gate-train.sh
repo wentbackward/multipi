@@ -1176,7 +1176,10 @@ if [ -n "$all_green" ]; then
   # when a re-gate supersedes one. Another train's run never touches this directory.
   trains_dir=$(dl_trains_dir)
   mkdir -p "$trains_dir"
-  base_oid=$(git rev-parse "$base_ref")
+  # The BASE, not a train branch: the stacking loop leaves base_ref pointing at the LAST
+  # train branch (stack_branch's rebase target) — reading it here would key the entry on
+  # the stacked train's tip. The worktree is detached at the base right above.
+  base_oid=$(git rev-parse "$DL_REMOTE/$DL_BASE")
   entry="$trains_dir/$(date +%s%3N)-$(dl_train_sig "$base_oid" "$(stacked_csv)").txt"
   awk -v b="$base_oid" 'NF {print $0, b}' <<<"$records" >"$entry.tmp.$$" && mv "$entry.tmp.$$" "$entry"
   gate_record green - "$(stacked_csv)"

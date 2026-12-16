@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runGateTrain } from "../../extension/src/gate.ts";
 import { runMergeTrain } from "../../extension/src/merge.ts";
@@ -261,5 +262,33 @@ test("gate: the display slot keeps the last run — gate-last format and the boa
 		assert.equal(gg.status, "green");
 		assert.match(readFileSync(lastPath, "utf8"), /^result=green ts=\d+ detail=- logdir=\S+ branches=feat\/1-a\n$/);
 		assert.ok(boardOut(fx, e).includes("gate: GREEN"), "board renders the green run again");
+	} finally { fx.cleanup(); }
+});
+
+test("gate: the ledger entry carries the BASE oid in field 5 and the base-derived key (#251)", async () => {
+	// Regression pinned: the stacking loop reassigns base_ref to each train branch, so
+	// reading it after the loop yielded the LAST TRAIN'S TIP — field 5 and the key held
+	// wrong data on every green entry. The contract: field 5 is the base oid, and the
+	// name's key is sha256("<base oid>\n<ordered csv>") truncated to 16 hex.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }] }));
+	try {
+		const e = env(fx);
+		branch(fx, "feat/1-a", "a.txt", "a\n");
+		branch(fx, "feat/2-b", "b.txt", "b\n");
+		const baseOid = sh(fx.repo, "rev-parse", "origin/main").toString().trim();
+		const tip = sh(fx.repo, "rev-parse", "origin/feat/2-b").toString().trim();
+		const gate = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a", "feat/2-b"], env: e });
+		assert.equal(gate.status, "green");
+		const trainsDir = path.join(fx.dir, "home", "proj", "trains");
+		const entries = readdirSync(trainsDir);
+		assert.equal(entries.length, 1, `expected one ledger entry, got: ${entries.join(", ")}`);
+		const rows = readFileSync(path.join(trainsDir, entries[0]), "utf8").trim().split("\n");
+		assert.equal(rows.length, 2);
+		for (const row of rows) {
+			const field5 = row.split(" ")[4];
+			assert.equal(field5, baseOid, `field 5 must be the base oid ${baseOid}, not the train tip ${tip} — got ${field5}`);
+		}
+		const key = createHash("sha256").update(`${baseOid}\nfeat/1-a,feat/2-b`).digest("hex").slice(0, 16);
+		assert.match(entries[0], new RegExp(`^\\d+-${key}\\.txt$`), `entry name must carry the base-derived key ${key}`);
 	} finally { fx.cleanup(); }
 });
