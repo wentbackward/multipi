@@ -1150,6 +1150,13 @@ lines land in `$logs/train-prose.log`. The check is not heavy and runs directly,
 `heavy.sh`; `prose: false` removes it entirely — no line, no log file. An undeterminable check
 goes red naming the cause — the ledger's fail-closed posture.
 
+Compaction-archive skip (ticket #213). The check skips every file under `docs/archive/`.
+`scripts/docs-archive.sh` moves the oldest journal entries there verbatim. The oldest
+entries hold banned words and over-limit sentences — measured at the first compaction.
+The archive is old text, never new prose. The skip is pinned to `docs/archive/` — the
+same text at any other path still reddens the check — and it is recorded through
+`scripts/decision.sh`.
+
 Whenever the `prose` block is not `false`, a built-in `decisions` check runs on the train top too
 (ticket #211, plain-language spec §7.1). The journal `docs/DECISIONS.md` is append-only: the check
 is green exactly when the train's change to it only adds lines at the end. A mid-file edit, a
