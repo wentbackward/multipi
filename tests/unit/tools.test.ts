@@ -856,6 +856,33 @@ test("dispatch(implementer) proceeds local-first: the follow-ups ledger answers 
 	} finally { fx.cleanup(); }
 });
 
+test("dispatch(implementer) proceeds local-first: a per-train ledger entry answers a dependency the tracker cannot (#251)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The interrupted-merge window: progress lands on the train's LEDGER entry (ticket
+		// #251), while the global slot keeps its gate-time PENDING row. Reading only the
+		// slot would answer a stale "pending" and refuse the dispatch; the entry answers.
+		const t = createIssue(fx, "Dependent work", "Depends on #99");
+		// The dispatch state knows the dependency's branch (entry terminal, branch kept);
+		// the tracker cannot answer #99 at all (the issue does not exist).
+		writeState(ctx.stateDir, {
+			"99": { pid: 0, role: "implementer", branch: "feat/99-local", worktree: "/wt", startedAt: Date.now() - 120_000, status: "running" },
+		});
+		mkdirSync(path.join(ctx.stateDir, "trains"), { recursive: true });
+		writeFileSync(path.join(ctx.stateDir, "trains", "1700000000000-deadbeef.txt"), "feat/99-local abc123 def456 merged\n");
+		writeFileSync(path.join(ctx.stateDir, "train-green.txt"), "feat/99-local abc123 def456 pending\n");
+		const callsPath = path.join(fx.dir, "gh", "calls.log");
+		writeFileSync(callsPath, "");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: t });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, String(t));
+		const calls = readFileSync(callsPath, "utf8");
+		assert.ok(!calls.includes("issue view 99"), "local-first: the tracker was never asked about #99");
+	} finally { fx.cleanup(); }
+});
+
 test("merge labels and closes each merged branch's ticket — the tool books the merge itself (#186)", async () => {
 	const fx = makeFixture(dispatchCfg());
 	setupEnv(fx);
