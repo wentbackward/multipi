@@ -604,3 +604,76 @@ test("#192 the shared grammar excerpt: the lint names exactly the rows the seed 
 		'ticket "Polish gems": `Ledger:` value "- [ ] Caves appear below layer 10" carries a checkbox — the value is the requirement text verbatim (the exact string after the `- [ ] ` prefix)',
 	]);
 });
+
+// ---- ticket #240: ONE backtick rule across the heading surface ----------------------------
+//
+// The regression these tests guard: `specHeadings` kept the backticks of a PRD heading while
+// the line parsers (the coverage parser, the ledger entry reader) stripped them. A backticked
+// heading therefore failed the coverage lint and ledger mode "first" under EVERY spelling of
+// the plan line. The agreement is the contract: both parser sides normalise a heading by the
+// same rule — surrounding backticks and a leading `#` marker are not part of the heading.
+
+const BT_PRD = "# PRD\n\n## `Auth`\n\n- [ ] Sessions expire\n";
+
+test("#240 coverage: a backticked PRD heading passes the coverage lint whichever spelling the coverage line uses", () => {
+	const heads = specHeadings(BT_PRD);
+	const plan = (cov: string) => [
+		"# Plan",
+		"",
+		ticket("Build auth"),
+		"## Out of scope",
+		"- none",
+		"",
+		"## Coverage",
+		cov,
+		"",
+	].join("\n");
+	// The stripped spelling and the verbatim copy of the PRD heading classify alike — both
+	// arrows too. At HEAD the heading side keeps its backticks and neither line matches.
+	for (const line of ["- Auth → Build auth", "- `Auth` → Build auth", "- Auth -> Build auth"]) {
+		assert.deepEqual(lintPlan(parsePlan(plan(line)), { specHeadings: heads }), [], `coverage line ${line}`);
+	}
+});
+
+test("#240 ledger mode first: a backticked PRD heading is covered whichever spelling the entry uses, and by an out-of-scope entry under either arrow", () => {
+	const heads = specHeadings(BT_PRD);
+	const plan = (entry: string) => [
+		"# Plan",
+		"",
+		ticket("Build auth", "Ledger: Sessions expire"),
+		"## Out of scope",
+		"- none",
+		"",
+		"## Ledger",
+		"",
+		entry,
+		"- [ ] Sessions expire",
+		"",
+	].join("\n");
+	// Verbatim copy, stripped copy, and the ### level all cover the heading. At HEAD the
+	// heading side keeps its backticks and no entry spelling matches.
+	for (const entry of ["## `Auth`", "## Auth", "### `Auth`"]) {
+		assert.deepEqual(lintPlan(parsePlan(plan(entry)), { specHeadings: heads, ledger: { mode: "first" } }), [], `entry ${entry}`);
+	}
+	// The out-of-scope escape (#191's post-split rule) covers the heading under either arrow.
+	for (const arrow of ["→", "->"]) {
+		const oos = ["# Plan", "", ticket("Quiet helper", "Ledger: none"), "## Out of scope", "- none", "", "## Ledger", "", `## \`Auth\` ${arrow} out of scope: deferred`, ""].join("\n");
+		assert.deepEqual(lintPlan(parsePlan(oos), { specHeadings: heads, ledger: { mode: "first" } }), [], `oos ${arrow}`);
+	}
+});
+
+test("#240 parser agreement: specHeadings and the coverage parser return the same heading text for every near-miss shape", () => {
+	// Inner backticks and a doubled surrounding run are the shapes where two different
+	// stripping rules would part ways; the two exported parsers must never disagree.
+	for (const raw of ["`Auth`", "`a` b`", "``Double``", "`a` b"]) {
+		const spec = specHeadings(`# PRD\n\n## ${raw}\n`)[0];
+		const cov = parsePlan(`## Coverage\n- ${raw} → Some ticket\n`).coverage![0].heading;
+		assert.equal(spec, cov, `shape ${JSON.stringify(raw)}: specHeadings vs the coverage parser`);
+	}
+});
+
+test("#240 ledger mode later: a backticked base section is no heading surface — the rows decide and the mode stays green", () => {
+	const base = parseLedger(["# Progress — PRD.md", "<!-- multipi:ledger prd=PRD.md -->", "", "## `Auth`", "- [ ] Sessions expire", ""].join("\n"));
+	const plan = ["# Plan", "", ticket("Build auth", "Ledger: Sessions expire"), "## Out of scope", "- none"].join("\n");
+	assert.deepEqual(lintPlan(parsePlan(plan), { specHeadings: specHeadings(BT_PRD), ledger: { mode: "later", base } }), []);
+});
