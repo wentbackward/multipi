@@ -1017,6 +1017,35 @@ const readText = (p: string): string | null => {
 	}
 };
 
+/** Read a docs file and CLASSIFY the failure (review-191 r3): absence (ENOENT — no file at
+ * the path, the first slice's normal state) is a state; anything else (a directory at the
+ * path, EACCES, …) is an error. Conflating the two guesses the slice mode over an existing
+ * ledger; the named docsError never guesses. */
+function readDocFile(p: string): { ok: true; text: string } | { ok: false; absent: boolean } {
+	try {
+		return { ok: true, text: readFileSync(p, "utf8") };
+	} catch (err) {
+		return { ok: false, absent: (err as NodeJS.ErrnoException).code === "ENOENT" };
+	}
+}
+
+/**
+ * The docsError-class message for docs entries that RESOLVE but cannot be read (review-191
+ * rounds 2-3): one named error replaces the checks rather than guess — the `prd` leg
+ * suspends the heading-coverage checks (round 2), the `ledger` leg suspends the mode checks
+ * on the lint and the brief (round 3). The shared posture: name the paths, suspend the
+ * checks, point at the path or the permissions.
+ */
+function unreadableDocsError(key: "prd" | "ledger", entries: readonly string[]): string | null {
+	if (entries.length === 0) return null;
+	const list = entries.map((p) => `\`${p}\``).join(", ");
+	const what = entries.length === 1 ? "entry" : "entries";
+	const suspends = key === "prd"
+		? "the lint suspends the ledger checks rather than guess the heading coverage"
+		: "the lint and the brief suspend the ledger checks rather than guess the mode";
+	return `docs.${key} ${what} ${list} cannot be read — ${suspends} (fix the path or the permissions)`;
+}
+
 /** The resolved docs-ledger surface (spec-ledger §1/§4, ticket #191). */
 interface DocsLedgerSurface {
 	/** The resolved `docs.prd` entries (absolute). */
@@ -1034,17 +1063,20 @@ interface DocsLedgerSurface {
  * The ONE read of `docs.prd`/`docs.ledger` the analyst brief, the plan lint and the stop
  * gate share (spec-ledger §4, ticket #191). `surface` null — no ledger material: a focus
  * dispatch (unchanged, spec §4: the exemption keys off the focus parameter, never off
- * docs.prd), `docs.prd` unset (the feature is dormant), or the docs paths unresolvable —
- * `error` then carries the resolver's message, which names the key and the variable: the
- * plan lint emits it IN PLACE OF the ledger-mode and coverage checks, the brief omits the
- * whole ledger material, and the next-slice drive stays quiet.
+ * docs.prd), `docs.prd` unset (the feature is dormant), the docs paths unresolvable —
+ * `error` then carries the resolver's message, which names the key and the variable — or
+ * the resolved `docs.ledger` path cannot be read (a directory, EACCES; review-191 r3) —
+ * `error` then carries the named docsError. On every error the plan lint emits it IN PLACE
+ * OF the ledger-mode and coverage checks, the brief omits the whole ledger material, and
+ * the next-slice drive stays quiet: the mode is never guessed.
  */
 function docsLedger(ctx: ToolContext, values: VarValues | undefined, focus: string | undefined): { surface: DocsLedgerSurface | null; error: string | null } {
 	if (focus) return { surface: null, error: null };
 	const docs = resolveDocsPaths(ctx.cfg, values ?? null);
 	if (docs.status !== "ok") return { surface: null, error: docs.status === "error" ? docs.error : null };
-	const text = readText(docs.ledger);
-	return { surface: { prd: docs.prd, ledger: docs.ledger, base: text === null ? null : parseLedger(text) }, error: null };
+	const read = readDocFile(docs.ledger);
+	if (!read.ok && !read.absent) return { surface: null, error: unreadableDocsError("ledger", [docs.ledger]) };
+	return { surface: { prd: docs.prd, ledger: docs.ledger, base: read.ok ? parseLedger(read.text) : null }, error: null };
 }
 
 /**
@@ -1194,16 +1226,6 @@ function openIssueNumbers(repoSlug: string): Set<number> | null {
 }
 
 /**
- * The docsError-class message for docs.prd entries that RESOLVE but cannot be read
- * (review-191 round 2): one named error replaces the mode checks — a hollowed heading
- * list never lints green silently, the posture the unparseable base ledger takes.
- */
-function unreadablePrdError(entries: readonly string[]): string | null {
-	if (entries.length === 0) return null;
-	return `docs.prd ${entries.length === 1 ? "entry" : "entries"} ${entries.map((p) => `\`${p}\``).join(", ")} cannot be read — the lint suspends the ledger checks rather than guess the heading coverage (fix the path or the permissions)`;
-}
-
-/**
  * The analyst finished (spec §4.2): lint the plan — the machine, no model time — and store
  * the plan record. A red lint is the result `plan-invalid`; the next step rides the report.
  * A BLOCKED, interrupted or crashed analyst changes no record. An analyst that ended normally
@@ -1241,7 +1263,7 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 			: lintPlan(plan, {
 				specHeadings: docs.error ? undefined : headings,
 				ledger: docs.error || !docs.surface ? undefined : docs.surface.base ? { mode: "later", base: docs.surface.base } : { mode: "first" },
-				docsError: (docs.error ?? unreadablePrdError(unreadablePrd)) ?? undefined,
+				docsError: (docs.error ?? unreadableDocsError("prd", unreadablePrd)) ?? undefined,
 				design: !!ctx.cfg.plan.designDirection,
 				stamp: formatStamp(values) ?? undefined,
 				unresolved: ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values).missing : [],
