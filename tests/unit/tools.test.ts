@@ -992,6 +992,46 @@ test("status renders children, tickets and the gate record", async () => {
 	} finally { fx.cleanup(); }
 });
 
+// --- the mid-merge display window (ticket #266): since #251 the merge writes per-branch
+// progress on the train's LEDGER entry (<state>/trains/) and consumes the global slot only
+// at full-merge complete — mid-window the slot still carries the gate-time pending rows.
+// The last-green-gate line must stage from the newest matching entry, never the stale slot.
+
+test("status stages the last green gate from the newest matching ledger entry, not the stale gate-time slot (#266)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		mkdirSync(ctx.stateDir, { recursive: true });
+		// The gate-time slot: both branches PENDING, exactly what train-green.txt holds
+		// during a multi-branch train's merge window.
+		writeFileSync(
+			path.join(ctx.stateDir, "train-green.txt"),
+			"feat/266-a abc123 def456 pending\nfeat/266-b ghi789 jkl012 pending\n",
+		);
+		const slotOnly = await call(ctx, "devloop_status", {});
+		assert.equal(slotOnly.isError ?? false, false, textOf(slotOnly));
+		assert.match(textOf(slotOnly), /## Last green gate\nfeat\/266-a abc123 def456 pending \| feat\/266-b ghi789 jkl012 pending/);
+		// The partial-merge window: branch a's merge progress landed on the train's ledger
+		// entry (field 5: the base oid); an OLDER entry of the same branch set claims both
+		// merged (the re-gate supersede shape) — the NEWEST entry must win, so b stays
+		// pending. Regression prevented: a merged branch rendered "awaiting merge" until
+		// the full merge consumed the slot — and a stale entry shadowing the newest.
+		mkdirSync(path.join(ctx.stateDir, "trains"), { recursive: true });
+		writeFileSync(
+			path.join(ctx.stateDir, "trains", "1700000000000-old.txt"),
+			"feat/266-a abc123 def456 merged deadbeef\nfeat/266-b ghi789 jkl012 merged deadbeef\n",
+		);
+		writeFileSync(
+			path.join(ctx.stateDir, "trains", "1700000000001-new.txt"),
+			"feat/266-a abc123 def456 merged deadbeef\nfeat/266-b ghi789 jkl012 pending deadbeef\n",
+		);
+		const window = await call(ctx, "devloop_status", {});
+		assert.equal(window.isError ?? false, false, textOf(window));
+		assert.match(textOf(window), /## Last green gate\nfeat\/266-a abc123 def456 merged \| feat\/266-b ghi789 jkl012 pending/);
+	} finally { fx.cleanup(); }
+});
+
 // --- the ## Ledger render (ticket #193): docs.prd set ⇒ per-section done/merged
 // state, the gap count and the path; unset ⇒ absent; unreadable/unparseable ⇒ one
 // warning line — status never fails on the ledger.

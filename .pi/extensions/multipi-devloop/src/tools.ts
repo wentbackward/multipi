@@ -2560,6 +2560,39 @@ function mergedTrainBranches(stateDir: string): Set<string> {
 	return out;
 }
 
+/**
+ * The newest <state>/trains/ ledger entry (ticket #251) whose branch SET equals `branches`,
+ * or null. Display staging reads it instead of the global slot during a partial-merge window
+ * (ticket #266): the merge writes per-branch progress on the entry and consumes the slot only
+ * at full-merge complete, so mid-window the slot still carries the gate-time pending rows.
+ * The branch SET — not #251's order-sensitive pending-row match — keeps another train's entry
+ * from bleeding in. Entry names carry a fixed-width epoch-ms ts prefix: the lexicographic
+ * last match is the newest. Fail-soft: an absent directory, an unreadable entry or an empty
+ * branch list all read as "no entry" — the slot answers, the status never fails on it.
+ */
+function newestMatchingTrainEntry(stateDir: string, branches: string[]): string | null {
+	const want = [...new Set(branches.filter((b) => b !== ""))].sort();
+	if (want.length === 0) return null;
+	let names: string[];
+	try {
+		names = readdirSync(path.join(stateDir, "trains")).filter((e) => e.endsWith(".txt")).sort();
+	} catch {
+		return null;
+	}
+	let newest: string | null = null;
+	for (const name of names) {
+		let text: string;
+		try {
+			text = readFileSync(path.join(stateDir, "trains", name), "utf8");
+		} catch {
+			continue; // unreadable entry: never a match, never an error
+		}
+		const got = [...new Set(text.split("\n").map((l) => l.trim().split(/\s+/)[0]).filter((b) => b !== ""))].sort();
+		if (got.length === want.length && got.every((b, i) => b === want[i])) newest = path.join(stateDir, "trains", name);
+	}
+	return newest;
+}
+
 /** The first line of a gh failure (the result text names the reason in one line). */
 function ghErrMsg(e: unknown): string {
 	const stderr = (e as { stderr?: NodeJS.ArrayBufferView } | null)?.stderr?.toString();
@@ -2924,7 +2957,26 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				const trainFile = path.join(ctx.stateDir, "train-green.txt");
 				let train = "(no gated train)";
 				try {
-					train = readFileSync(trainFile, "utf8").trim().replaceAll("\n", " | ");
+					const slot = readFileSync(trainFile, "utf8");
+					// Partial-merge window (#266): stage from the newest matching ledger entry
+					// when one exists — the slot still carries the gate-time pending rows
+					// mid-window. Fields 1-4 only: the entry's field 5 (the base oid) is the
+					// operators' and guards' fact, not display content.
+					const entry = newestMatchingTrainEntry(
+						ctx.stateDir,
+						slot.split("\n").map((l) => l.trim().split(/\s+/)[0]),
+					);
+					let rows: string;
+					try {
+						rows = entry !== null ? readFileSync(entry, "utf8") : slot;
+					} catch {
+						rows = slot; // an unreadable entry never shadows the slot
+					}
+					train = rows
+						.split("\n")
+						.filter((l) => l.trim() !== "")
+						.map((l) => l.trim().split(/\s+/).slice(0, 4).join(" "))
+						.join(" | ");
 				} catch {
 					/* no record */
 				}

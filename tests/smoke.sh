@@ -8572,6 +8572,32 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
     pass "board: a killed mid-run gate (train record deleted, remote ref alive) stages =green, not false =merged" ||
     fail "board killed-gate train line: $(grep -F 'gate:' <<<"$TR_BOARD_OUT")"
   git -C "$TR_REPO" update-ref -d "refs/remotes/origin/$TR_BRANCH"
+  # 8) Partial-merge window (#266): the merge wrote branch 1's progress on the train's
+  #    LEDGER entry (<state>/trains/, ticket #251) while the global slot still carries the
+  #    gate-time pending rows — the stage must read the entry, not the slot. Regression
+  #    prevented: a merged branch staged "awaiting merge" during the multi-branch window.
+  tr_plant
+  printf 'result=green ts=%s detail=- logdir=%s branches=%s,%s\n' \
+    "$(date +%s%3N)" "$TR_STATE/logs" "$TR_BRANCH" "${TR_BRANCH}-2" >"$TR_STATE/gate-last.txt"
+  printf '%s abc123 def456 pending\n%s ghi789 jkl012 pending\n' "$TR_BRANCH" "${TR_BRANCH}-2" >"$TR_STATE/train-green.txt"
+  mkdir -p "$TR_STATE/trains"
+  printf '%s abc123 def456 merged deadbeef\n%s ghi789 jkl012 pending deadbeef\n' "$TR_BRANCH" "${TR_BRANCH}-2" >"$TR_STATE/trains/1700000000000-key.txt"
+  tr_board
+  echo "$TR_BOARD_OUT" | grep -qF "train: $TR_BRANCH=merged, ${TR_BRANCH}-2=green" &&
+    pass "board: a partial-merge window stages the merged branch from the ledger entry, not the pending slot" ||
+    fail "board partial-merge train line: $(grep -F 'gate:' <<<"$TR_BOARD_OUT")"
+  # 8b) Non-matching entry ignored (#266 fold, review SHOULD FIX): a foreign train's
+  #     ledger entry shares a branch name with the displayed train, but its branch SET
+  #     differs — the set equality must reject it and the slot stages. Regression
+  #     prevented: a weakened match (shared-branch or substring) bleeding a foreign
+  #     train's entry into the train line, staging a branch that never merged.
+  printf '%s abc123 def456 merged deadbeef\nforeign-train xyz789 uvw012 pending deadbeef\n' \
+    "$TR_BRANCH" >"$TR_STATE/trains/1700000000000-key.txt"
+  tr_board
+  echo "$TR_BOARD_OUT" | grep -qF "train: $TR_BRANCH=green, ${TR_BRANCH}-2=green" &&
+    pass "board: a non-matching ledger entry is ignored — the slot stages the pending shape" ||
+    fail "board foreign-entry train line: $(grep -F 'gate:' <<<"$TR_BOARD_OUT")"
+  rm -rf "$TR_STATE/trains"
   rm -rf "$TRBASE"
 fi
 

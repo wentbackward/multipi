@@ -136,6 +136,27 @@ train_branches=$gbr
 if [ -z "$train_branches" ] && [ "$gres" = green ] && [ -f "$(dl_train_file)" ]; then
   train_branches=$(awk '{printf "%s%s", sep, $1; sep=","}' "$(dl_train_file)")
 fi
+# Partial-merge window (#266): since ticket #251 the merge writes per-branch progress on the
+# train's LEDGER entry (<state>/trains/<ts>-<key>.txt) and consumes the global slot only when
+# the FULL merge completes — during a multi-branch window the slot still carries the gate-time
+# pending rows, and staging from it announces a merged branch as "awaiting merge". Stage each
+# branch from the newest entry whose branch SET equals the staged set when one exists (the
+# ts-prefixed name sorts chronologically, so the glob's last match is the newest; the branch
+# set — not #251's order-sensitive pending-row match — keeps another train's entry from
+# bleeding in); the slot answers otherwise (pre-ledger trains, completed merges).
+# Display-only: the rc contract is untouched. The path is #251's dl_trains_dir literal — the
+# helper does not exist pre-#251, and the board must run on both sides of that merge.
+tb_entry=""
+if [ -d "$DL_STATE/trains" ]; then
+  tb_want=$(tr ',' '\n' <<<"$train_branches" | sed '/^[[:space:]]*$/d' | sort -u)
+  if [ -n "$tb_want" ]; then
+    for tf in "$DL_STATE"/trains/*.txt; do
+      [ -f "$tf" ] || continue
+      [ "$(awk 'NF {print $1}' "$tf" | sort -u)" = "$tb_want" ] || continue
+      tb_entry=$tf
+    done
+  fi
+fi
 if [ -n "$train_branches" ]; then
   # Post-merge inference: a GREEN gate record with train-green.txt ABSENT means the last
   # train was FULLY MERGED — merge-train.sh deletes the record only at the end of the
@@ -166,7 +187,9 @@ if [ -n "$train_branches" ]; then
         fi
       else
         tb_stage=green
-        tb_st=$(awk -v b="$tb" '$1 == b {print $4}' "$(dl_train_file)" 2>/dev/null)
+        tb_src=$(dl_train_file)
+        [ -n "$tb_entry" ] && tb_src=$tb_entry
+        tb_st=$(awk -v b="$tb" '$1 == b {print $4}' "$tb_src" 2>/dev/null)
         [ "$tb_st" = merged ] && tb_stage=merged
       fi
     fi
