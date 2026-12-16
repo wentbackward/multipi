@@ -8,7 +8,9 @@
 # taken name gets -2, -3, ... A dry run by default: it prints exactly what would move
 # and writes nothing; --apply writes. Before anything is written, the script verifies
 # byte for byte that the live file with the archive put back equals the original
-# journal (cmp) — a verification failure writes nothing and exits 3.
+# journal (cmp) — a verification failure writes nothing and exits 3. The write
+# phase itself is all-or-nothing: both files are staged next to their targets and
+# renamed in, the archive first — a failed staging writes nothing.
 #
 # The entry grammar and the fence/Standing rules are the shared reading in
 # scripts/lib/common.sh (dl_journal_index / dl_journal_standing) — the same lines the
@@ -154,8 +156,18 @@ fi
 } | cmp -s - "$top/$file" ||
   verify_failed "verification failed: $file without the moved entries plus $name is not the original"
 
-mkdir -p "$top/$(dirname "$name")" || refuse "cannot write $name"
-(set -C && cat "$tmp/archive" >"$top/$name") || refuse "cannot write $name"
-cat "$tmp/live" >"$top/$file" || dl_die "cannot write $file; its moved entries are in $name"
+# The write phase: stage both payloads as temps beside their targets, then rename
+# both in — the archive first, then the live journal. A failed staging writes
+# nothing at all; only the live rename after the archive rename can half-write,
+# and its dl_die trail names where the moved entries went.
+arch_dir="$top/$(dirname "$name")"
+arch_tmp="$arch_dir/.$(basename "$name").$$"
+live_dir="$top/$(dirname "$file")"
+live_tmp="$live_dir/.$(basename "$file").$$"
+mkdir -p "$arch_dir" || refuse "cannot write $name"
+cat "$tmp/archive" >"$arch_tmp" || { rm -f "$arch_tmp"; refuse "cannot write $name"; }
+cat "$tmp/live" >"$live_tmp" || { rm -f "$arch_tmp" "$live_tmp"; refuse "cannot write $file"; }
+mv -f "$arch_tmp" "$top/$name" || { rm -f "$arch_tmp" "$live_tmp"; refuse "cannot write $name"; }
+mv -f "$live_tmp" "$top/$file" || { rm -f "$live_tmp"; dl_die "cannot write $file; its moved entries are in $name"; }
 trap - EXIT
 say "wrote $name and $file"

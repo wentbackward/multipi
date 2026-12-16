@@ -1628,7 +1628,8 @@ fi
 # archive name suffixes -2; usage errors and `prose: false` exit 2; a CRLF journal
 # keeps its Standing section home (the review-212 pin); a mid-journal Standing section
 # clamps the move to the pre-section entries (the clamp pin); a leading-zero budget
-# is refused at rc 2, naming the knob (the canonical-digit pin). Then the gate's
+# is refused at rc 2, naming the knob (the canonical-digit pin); an unwritable
+# journal directory is refused with nothing written (the atomic-write pin). Then the gate's
 # compaction leg: green when the train's added archives reconstruct every base entry
 # in order (a Standing decisions section inserted on the way is tolerated; a tail
 # append rides the prefix surplus), red when an old entry is dropped without an
@@ -1851,6 +1852,29 @@ else
     fail "the leading-zero run touched the journal"
   [ ! -e docs/archive ] && pass "the refused leading-zero run writes no archive" ||
     fail "the leading-zero run wrote an archive"
+
+  # Leg F5 — the atomic write phase (review-212 round 3 #3): the live journal's
+  # directory is unwritable while docs/archive stays writable. Pre-fix the direct
+  # writes SUCCEEDED anyway (the journal file itself was writable — a directory
+  # bit never blocks a write to an existing file), non-atomically. Post-fix the
+  # live temp stages INSIDE docs/ before any rename: rc 2, nothing written, no
+  # temp residue. The half-written window (archive written, journal not) stays shut.
+  cp "$work/dec212-orig.md" docs/DECISIONS.md
+  rm -rf docs/archive && mkdir -p docs/archive
+  chmod 555 docs
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  chmod 755 docs
+  echo "$out"
+  expect "an unwritable journal directory is refused at rc 2" "2" "$rc"
+  echo "$out" | grep -qF "cannot write docs/DECISIONS.md" && pass "the unwritable-directory refusal names the journal" ||
+    fail "the unwritable-directory refusal does not name the journal: $out"
+  cmp -s docs/DECISIONS.md "$work/dec212-orig.md" &&
+    pass "the unwritable-directory refusal leaves the journal byte-identical" ||
+    fail "the unwritable-directory run touched the journal"
+  [ -z "$(ls -A docs/archive)" ] && pass "the unwritable-directory run writes no archive file" ||
+    fail "the unwritable-directory run wrote an archive: $(ls -A docs/archive)"
+  ls -A docs | grep -q '^\.DECISIONS' && fail "the refused run left a temp file in docs/" ||
+    pass "the refused run leaves no temp file behind"
 
   # Gate legs — the base journal grows to the 8-entry fixture (the #211 section's
   # restore-then-push precedent), then a compaction train and a dropped-entry train.
