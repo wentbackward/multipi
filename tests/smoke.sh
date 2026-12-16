@@ -6645,6 +6645,61 @@ rm -rf "$lvstate/reports"
 lvfresh
 # --- end (c-z) zero-progress stall section ---
 
+# (c-z2) gate-leg logs join the artifact set (ticket #249): a synchronous gate run writes
+# logs/train-<leg>.log leg by leg — during a 7-10 min gate window those were the ONLY
+# moving artifacts, the triad could not see them, and EVERY train's gate window false-fired
+# the stall wake against a loop that was verifiably working. A fresh train-*.log mtime
+# between ticks resets the streak like any other artifact move; a quiet logs/ dir changes
+# nothing (a genuine stall still fires); only the train-*.log pattern counts (an unrelated
+# write under logs/ never masks a real stall).
+lvfresh; rm -f "$lvstate/watch-stall.json"
+stall_art
+mkdir -p "$lvstate/logs"
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3            # baseline (a logs dir exists, still quiet)
+expect "stall(#249): the baseline tick with a quiet logs dir is HEALTHY" "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+# The gate's shape: between ticks a leg log lands with a fresh mtime — the streak resets
+# (pre-fix the triad saw no artifact move and accrued STALL n=1 against a working gate).
+LV_NOW=$((LV_NOW + 60000))
+printf 'unit leg output\n' >"$lvstate/logs/train-unit.log"
+touch -d "@$((LV_NOW / 1000))" "$lvstate/logs/train-unit.log"
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+expect "stall(#249): a fresh gate leg log write resets the streak (the #249 false-fire shape)" "0" "$(stallget streak)"
+expect "stall(#249): the log-write tick logs no STALL accrual (a working gate is not a stall)" "0" "$(grep -cF ' STALL n=' "$wl" 2>/dev/null)"
+# A quiet logs dir suppresses nothing: the gate goes silent for K ticks and the genuine
+# stall still fires (the fix widens the evidence, it never exempts the window).
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3            # n=1
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3            # n=2
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3            # n=3 → due (the train log is 3 min old)
+expect "stall(#249): a quiet logs dir does not suppress the genuine stall (K ticks, the wake fires)" "1" "$(wk_n)"
+expect "stall(#249): the wake line reads 3 ticks — the log-write reset restarted the count" \
+  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 3 ticks — last artifact move 3m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "$(wk_first_msg)"
+# The boundary: ONLY the train-*.log pattern joins the set. A fresh unrelated file under
+# logs/ (a judge log, a stray) does NOT reset the streak — widening to all of logs/ would
+# let unrelated writes mask a real zero-progress spin.
+lvfresh; rm -f "$lvstate/watch-stall.json"
+stall_art
+mkdir -p "$lvstate/logs"
+LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3            # baseline
+LV_NOW=$((LV_NOW + 60000))
+touch -d "@$((LV_NOW / 1000))" "$lvstate/logs/judge.log"
+mkstate active 1000 0 0
+lvwatch MULTIPI_WATCH_STALL_TICKS=3
+expect "stall(#249): an unrelated (non train-*.log) write does NOT reset the streak" "1" "$(stallget streak)"
+expect "stall(#249): the no-move tick after the unrelated write still accrues (STALL n=1)" "1" "$(grep -cF ' STALL n=1' "$wl" 2>/dev/null)"
+# Cleanup: leave the state exactly as this section found it.
+rm -rf "$lvstate/logs"
+rm -f "$lvstate/watch-stall.json" "$lvstate/dispatch.json" "$lvstate/gate-last.txt" "$lvstate/train-green.txt"
+rm -rf "$lvstate/reports"
+lvfresh
+# --- end (c-z2) gate-leg logs section ---
+
 # (c-r) report-landing wake (ticket #133, fire-and-poll): a child entry that turned
 # terminal (done/crashed/interrupted) with an UNCOLLECTED report injects exactly one wake
 # per report; a second tick injects none (the per-report ledger in the watch log, the same
