@@ -1054,6 +1054,11 @@ own rc 2. The named scripts remain fully standalone.
   current/last train's branches and their stage (`red` = rode the last red train ·
   `green` = gated, awaiting merge · `merged` = squashed), from `gate-last.txt`'s `branches=`
   field (falling back to the train-green file's branch column for pre-#176 records).
+  The per-branch STAGE reads the train's ledger entry when one matches (ticket #266).
+  Since #251 the merge writes progress on `<state>/trains/` and consumes the global slot
+  only at full-merge complete. Mid-window the slot would lie — a merged branch stages
+  "awaiting merge". The board picks the newest entry whose branch set equals the staged
+  set. With no matching entry the slot answers as before.
   A green record whose train-green.txt is ABSENT stages its branches `merged` ONLY when
   the branch's local remote-tracking ref (`refs/remotes/<remote>/<branch>`, never fetched)
   is ALSO gone — merge-train.sh deletes the record at full-merge-complete and removes the
