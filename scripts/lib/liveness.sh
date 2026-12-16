@@ -297,6 +297,12 @@ lv_last_wakedead_ts() {
 # createAt, daemonStamp} written ATOMICALLY (tmp + rename — a reader only ever sees a
 # complete file) and ledgers `INBOX kind=<k> seq=<s>` in <state>/watch.log. createAt is
 # the issuing clock (lv_now), so the driven-clock tests pin intent age too.
+# Seq provenance (ticket #243): a caller's template may embed the literal __SEQ__ where
+# the message should carry its own seq; the substitution happens HERE, before the write,
+# so the message's seq, the filename's seq and the INBOX ledger's seq are the SAME value
+# by construction — a wake whose embedded seq is absent or matches no consumed intent is
+# unprovenanced and rejectable. A message without the token (the interrupt surface's
+# operator text) passes through untouched.
 lv_write_intent() {
   local kind=$1 msg=$2 dir="$DL_STATE/wake-inbox" now seq n tmp
   mkdir -p "$dir" 2>/dev/null || return 1
@@ -304,6 +310,7 @@ lv_write_intent() {
   n=0
   while [ -e "$dir/${now}.$$.$n-$kind.json" ]; do n=$((n + 1)); done
   seq="${now}.$$.$n"
+  msg=${msg//__SEQ__/"$seq"}
   tmp="$dir/.tmp.$$.${now}"
   if dl_have_jq; then
     jq -n --arg seq "$seq" --arg kind "$kind" --arg msg "$msg" --argjson ts "$now" --arg stamp "$LV_DAEMON_STAMP" \

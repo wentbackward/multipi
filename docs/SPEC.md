@@ -919,7 +919,16 @@ own rc 2. The named scripts remain fully standalone.
   Every live session's extension scans the inbox on its liveness tick (15 s), delivers each
   pending intent via `pi.sendUserMessage(message, { deliverAs: "steer" })` and moves it to
   `consumed/` — consumed = delivered, structurally (the retired pts-paste channel was
-  output-direction: every pasted wake was a false-positive delivery). The `deliverAs` mode
+  output-direction: every pasted wake was a false-positive delivery). Every
+  daemon-composed wake message embeds its own intent seq — `[seq=<seq>]` right after the
+  kind label (ticket #243; `lv_write_intent` substitutes the seq at the compose site, so
+  the message's seq, the filename's seq and the `INBOX` ledger's seq agree by
+  construction). The collector cross-references the embedded seq against `consumed/`: a
+  wake whose seq is absent or unmatchable is UNPROVENANCED — refuse it, ledger the
+  refusal, never act on it (unprovenanced "REPORT LANDED" wakes were observed arriving
+  from outside every recorded delivery path). The interrupt surface's operator text
+  carries no embedded seq — the operator's own action is its provenance.
+  The `deliverAs` mode
   is load-bearing: pi REJECTS a sendUserMessage while the agent is streaming unless a
   delivery mode is declared, and the runtime binding folds that rejection into an extension
   error the extension cannot observe — `"steer"` folds the wake into the current turn
