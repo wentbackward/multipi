@@ -7,8 +7,9 @@
 # Read-only. Sources: `gh issue list` / `gh issue view` / `gh pr list` (labels, titles,
 # bodies, comments, PR numbers — the ONLY network this script does), the dispatch state
 # file, the last-gate record (<state>/gate-last.txt, written by gate-train.sh; the
-# train-green record is the legacy fallback), and `git rev-parse` on LOCAL refs only —
-# it never fetches. It writes nothing.
+# train-green record is the legacy fallback), the spec ledger (ticket #193: rendered only
+# when `docs.prd` is set — a visibility line that never touches the rc), and
+# `git rev-parse` on LOCAL refs only — it never fetches. It writes nothing.
 #
 # rc contract (PINNED — mirrored by the smoke matrix, the same posture as
 # multipi-status.sh):
@@ -622,6 +623,46 @@ else
   [ "$cnt_prog" -gt 0 ] && bits="$bits${bits:+, }$cnt_prog in flight"
   echo "tickets: $n_open open — $bits"
   for i in $idx_blocked $idx_other; do render_ticket "$i"; done
+fi
+
+# --- spec ledger (ticket #193): the per-section done/merged state and the gap count ---
+# Rendered ONLY when docs.prd is set (dormant otherwise — no line at all). docs.ledger
+# (default docs/PROGRESS.md) resolves against the repo root; a value still holding a
+# {{placeholder}} stays silent (the board resolves no variables). The ledger is read from
+# the WORKING TREE — the same file the implementer ticks; the parse is dl_ledger_parse,
+# the shared grammar (gate, doctor, devloop_status). Absent ⇒ "not seeded yet" (the
+# normal phase-0 state); unparseable ⇒ the parser's line-naming warning. The rc contract
+# is untouched: a visibility line never gates.
+ledger_prd=$(cfg docs.prd)
+if [ -n "$ledger_prd" ] && [ "$ledger_prd" != "[]" ] && [ "$ledger_prd" != "null" ]; then
+  ledger_rel=$(cfg docs.ledger)
+  [ -n "$ledger_rel" ] || ledger_rel="docs/PROGRESS.md"
+  case "$ledger_rel" in
+    *'{{'*) : ;; # a variable the board cannot resolve — the surface stays silent
+    *)
+      ledger_abs=$(dl_resolve "$ledger_rel")
+      if [ ! -e "$ledger_abs" ]; then
+        echo "ledger: $ledger_rel — not seeded yet"
+      elif [ ! -r "$ledger_abs" ]; then
+        echo "ledger: $ledger_rel — unreadable"
+      elif ledger_tsv=$(dl_ledger_parse "$ledger_abs" 2>/dev/null); then
+        echo "ledger: $ledger_rel — gaps: $(printf '%s\n' "$ledger_tsv" | awk -F'\t' '$1 == "row" && $2 == "gap"' | wc -l)"
+        printf '%s\n' "$ledger_tsv" | awk -F'\t' '
+          $1 == "section" { ns++; title[ns] = $3; next }
+          $1 == "row" { if (ns > 0) { total[ns]++; if ($2 == "merged") merged[ns]++ }; next }
+          END {
+            for (i = 1; i <= ns; i++) {
+              if (total[i] == 0) continue
+              if (total[i] == merged[i]) printf "  %s: done\n", title[i]
+              else printf "  %s: %d/%d merged\n", title[i], merged[i], total[i]
+            }
+          }'
+      else
+        ledger_err=$(dl_ledger_parse "$ledger_abs" 2>&1 >/dev/null | head -1)
+        echo "ledger: $ledger_rel — unparseable at ${ledger_err#multipi: ledger: }"
+      fi
+      ;;
+  esac
 fi
 
 # --- blocked ages: worktree mtime of the ticket's dispatch entry (last activity),
