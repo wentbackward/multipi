@@ -9277,6 +9277,18 @@ echo "$out" | grep -qF "Dig shafts" &&
   pass "ledger: the rc-2 tickets names the planned ticket title" || fail "the title is not named: $out"
 expect "ledger: the rc-2 tickets wrote no branch" "$BEFORE" "$(lheads)"
 
+# --- #245: the die paths sweep their mktemp scratch (the EXIT-trap sweep) --------------
+# cmd_seed/cmd_tickets create three mktemp scratch files BEFORE title/value validation.
+# Every rc-2 refusal below therefore runs with the temps alive, and the suite drives
+# these legs on every run (review-192: the leak scaled with test frequency). The trap
+# sweep closes the leak path: drive a forced rc-2 run with a private TMPDIR, then
+# assert no multipi-ledger.* scratch survives it.
+LTMPSOAK="$work/ledger-tmpsoak"
+mkdir -p "$LTMPSOAK"
+out=$(ledx TMPDIR="$LTMPSOAK" seed "$UNRAISED"); rc=$?
+expect "ledger: the temp-sweep leg drives the rc-2 title refusal" "2" "$rc"
+expect "ledger: a die path leaves no multipi-ledger scratch in TMPDIR (the EXIT-trap sweep)" "" "$(ls -A "$LTMPSOAK")"
+
 # --- #192: `Ledger: none` never triggers the match failure -----------------------------
 # "Quiet helper" carries `Ledger: none` and matches no open issue: the seed writes the
 # plan's one row numbered by the OTHER ticket, and the none ticket raises no error.
