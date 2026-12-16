@@ -7993,6 +7993,86 @@ echo "$BOARD_OUT" | grep -qF "over-budget reports" && \
   pass "board: prose false suppresses the count line with an over-budget entry present"
 rm -f "$bddir_state/dispatch.json" "$bdbase/budget-config.json"
 
+# (e5) the spec ledger surface (ticket #193): docs.prd set + a parseable ledger on disk
+#      renders the per-section done/merged state and the gap count beside the tickets;
+#      an absent ledger reads "not seeded yet" (the normal phase-0 state); an unparseable
+#      one draws the parser's line-naming warning; docs.prd unset keeps the surface silent.
+#      The rc contract is untouched by all of it — a red gate still drives rc 2 beside it.
+BDGH="$bdbase/gh-ledger"; mkdir -p "$BDGH"
+printf '{"base_branch":"main","docs":{"prd":["PRD.md"],"ledger":"docs/PROGRESS.md"}}' >"$bdbase/ledger-config.json"
+mkdir -p "$work/project/docs"
+cat >"$work/project/docs/PROGRESS.md" <<'LEDGER_EOF'
+# Progress — PRD.md
+<!-- multipi:ledger prd=PRD.md -->
+
+## World generation
+- [x] Terrain is generated from a seed — #12
+- [ ] Caves appear below layer 10 — #13
+- [ ] Ores are placed by depth
+
+### Water
+- [ ] Lakes form in low terrain — #15
+
+## Inventory
+- [ ] Items stack to 64 — #14
+- [ ] (new) Sort the inventory by type
+
+## Out of scope
+- Multiplayer — PRD §9 "Future"
+LEDGER_EOF
+board MULTIPI_CONFIG="$bdbase/ledger-config.json"
+expect "board rc 0: the ledger line alone needs no human" "0" "$BOARD_RC"
+echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — gaps: 3" && \
+  pass "board: the ledger line carries the path and the gap count" || \
+  fail "board ledger: $(grep -F ledger <<<"$BOARD_OUT" || echo '<none>')"
+echo "$BOARD_OUT" | grep -qxF "  World generation: 1/3 merged" && \
+  pass "board: a partially merged section renders n/m merged" || \
+  fail "board ledger sections: $(grep -E 'merged|done' <<<"$BOARD_OUT" || echo '<none>')"
+echo "$BOARD_OUT" | grep -qxF "  Water: 0/1 merged" && \
+  pass "board: the ### subsection renders its own state" || fail "board ledger subsection"
+echo "$BOARD_OUT" | grep -qxF "  Inventory: 0/2 merged" && \
+  pass "board: the gap-only section renders 0/m merged" || fail "board ledger inventory"
+echo "$BOARD_OUT" | grep -qF "Out of scope" && \
+  fail "board: the note-only section carries no state line" || pass "board: the note-only section stays out"
+# A fully merged section renders done (the mutation arm: a done section downgraded to
+# 2/2 merged by losing its done branch turns this leg red).
+printf '## Engine\n- [x] Core runs — #1\n- [x] Core is tested — #2\n' >"$work/project/docs/PROGRESS.md"
+board MULTIPI_CONFIG="$bdbase/ledger-config.json"
+echo "$BOARD_OUT" | grep -qxF "  Engine: done" && \
+  pass "board: a fully merged section renders done" || fail "board ledger done: $(grep -E 'Engine' <<<"$BOARD_OUT" || echo '<none>')"
+# The python fallback backend agrees (the ledger parse is awk; the config read has both arms).
+printf '# Progress — PRD.md\n<!-- multipi:ledger prd=PRD.md -->\n\n## World generation\n- [x] Terrain is generated from a seed — #12\n- [ ] Caves appear below layer 10 — #13\n- [ ] Ores are placed by depth\n' >"$work/project/docs/PROGRESS.md"
+board MULTIPI_CONFIG="$bdbase/ledger-config.json" MULTIPI_NO_JQ=1
+echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — gaps: 2" && \
+  pass "board: the python fallback backend renders the same ledger line" || \
+  fail "board ledger (python): $(grep -F ledger <<<"$BOARD_OUT" || echo '<none>')"
+# The rc contract is untouched: a red gate still drives rc 2 with the ledger rendered.
+printf 'result=red ts=%s detail=unit logdir=%s\n' "$(date +%s%3N)" "$bddir_state/logs" >"$bddir_state/gate-last.txt"
+board MULTIPI_CONFIG="$bdbase/ledger-config.json"
+expect "board rc 2: a red gate still drives rc 2 beside the ledger" "2" "$BOARD_RC"
+echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — gaps: 2" && \
+  pass "board: the ledger renders beside the red gate" || fail "board ledger under red gate"
+rm -f "$bddir_state/gate-last.txt"
+# Degradations: absent (phase 0) and unparseable — both rc 0, one line each.
+rm -f "$work/project/docs/PROGRESS.md"
+board MULTIPI_CONFIG="$bdbase/ledger-config.json"
+expect "board rc 0: an absent ledger degrades to a note" "0" "$BOARD_RC"
+echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — not seeded yet" && \
+  pass "board: an absent ledger reads as not seeded yet" || \
+  fail "board ledger absent: $(grep -F ledger <<<"$BOARD_OUT" || echo '<none>')"
+printf 'prose only, no ledger structure\n' >"$work/project/docs/PROGRESS.md"
+board MULTIPI_CONFIG="$bdbase/ledger-config.json"
+expect "board rc 0: an unparseable ledger degrades to the parser warning" "0" "$BOARD_RC"
+echo "$BOARD_OUT" | grep -qE "ledger: docs/PROGRESS\.md — unparseable at line 1:" && \
+  pass "board: an unparseable ledger names the line" || \
+  fail "board ledger malformed: $(grep -F ledger <<<"$BOARD_OUT" || echo '<none>')"
+# docs.prd unset: the feature is dormant — no ledger line at all.
+printf '{"base_branch":"main"}' >"$bdbase/ledger-config.json"
+board MULTIPI_CONFIG="$bdbase/ledger-config.json"
+echo "$BOARD_OUT" | grep -qF "ledger:" && \
+  fail "board: docs.prd unset keeps the ledger surface silent" || pass "board: docs.prd unset renders no ledger line"
+rm -f "$work/project/docs/PROGRESS.md" "$bdbase/ledger-config.json"
+
 # (f) rc 1: a dl/blocked ticket renders FIRST with its question; the summary counts;
 #     in-review gets its PR + head annotation; gated gets the mergeable note.
 BDGH="$bdbase/gh-block"; mkdir -p "$BDGH"
