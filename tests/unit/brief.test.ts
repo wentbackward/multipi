@@ -106,7 +106,7 @@ test("implementer brief instructs the ledger tick before the final commit when t
 		heavy: "/h", remote: "origin", baseBranch: "main", portRange: [9000, 9009],
 		ledger: "docs/PROGRESS.md",
 	});
-	for (const needle of ["scripts/ledger.sh tick 7", "docs/PROGRESS.md", "final commit", "nothing to tick", "normal"]) {
+	for (const needle of ["scripts/ledger.sh tick 7", "docs/PROGRESS.md", "final commit", "nothing to tick", "NORMAL"]) {
 		assert.ok(brief.includes(needle), `brief missing: ${needle}`);
 	}
 	assert.ok(brief.includes("— #7"), "the brief names the row suffix the tick flips");

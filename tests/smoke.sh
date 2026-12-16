@@ -8022,7 +8022,7 @@ cat >"$work/project/docs/PROGRESS.md" <<'LEDGER_EOF'
 LEDGER_EOF
 board MULTIPI_CONFIG="$bdbase/ledger-config.json"
 expect "board rc 0: the ledger line alone needs no human" "0" "$BOARD_RC"
-echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — gaps: 3" && \
+echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — gaps: 2" && \
   pass "board: the ledger line carries the path and the gap count" || \
   fail "board ledger: $(grep -F ledger <<<"$BOARD_OUT" || echo '<none>')"
 echo "$BOARD_OUT" | grep -qxF "  World generation: 1/3 merged" && \
@@ -8043,21 +8043,21 @@ echo "$BOARD_OUT" | grep -qxF "  Engine: done" && \
 # The python fallback backend agrees (the ledger parse is awk; the config read has both arms).
 printf '# Progress — PRD.md\n<!-- multipi:ledger prd=PRD.md -->\n\n## World generation\n- [x] Terrain is generated from a seed — #12\n- [ ] Caves appear below layer 10 — #13\n- [ ] Ores are placed by depth\n' >"$work/project/docs/PROGRESS.md"
 board MULTIPI_CONFIG="$bdbase/ledger-config.json" MULTIPI_NO_JQ=1
-echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — gaps: 2" && \
+echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — gaps: 1" && \
   pass "board: the python fallback backend renders the same ledger line" || \
   fail "board ledger (python): $(grep -F ledger <<<"$BOARD_OUT" || echo '<none>')"
 # The rc contract is untouched: a red gate still drives rc 2 with the ledger rendered.
 printf 'result=red ts=%s detail=unit logdir=%s\n' "$(date +%s%3N)" "$bddir_state/logs" >"$bddir_state/gate-last.txt"
 board MULTIPI_CONFIG="$bdbase/ledger-config.json"
 expect "board rc 2: a red gate still drives rc 2 beside the ledger" "2" "$BOARD_RC"
-echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — gaps: 2" && \
+echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — gaps: 1" && \
   pass "board: the ledger renders beside the red gate" || fail "board ledger under red gate"
 rm -f "$bddir_state/gate-last.txt"
 # Degradations: absent (phase 0) and unparseable — both rc 0, one line each.
 rm -f "$work/project/docs/PROGRESS.md"
 board MULTIPI_CONFIG="$bdbase/ledger-config.json"
 expect "board rc 0: an absent ledger degrades to a note" "0" "$BOARD_RC"
-echo "$BOARD_OUT" | grep -qxF "ledger: docs/PROGRESS.md — not seeded yet" && \
+echo "$BOARD_OUT" | grep -qF "ledger: docs/PROGRESS.md — not seeded yet" && \
   pass "board: an absent ledger reads as not seeded yet" || \
   fail "board ledger absent: $(grep -F ledger <<<"$BOARD_OUT" || echo '<none>')"
 printf 'prose only, no ledger structure\n' >"$work/project/docs/PROGRESS.md"

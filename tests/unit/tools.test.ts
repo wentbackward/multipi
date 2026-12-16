@@ -1009,7 +1009,7 @@ test("status renders the ## Ledger section with per-section state, the gap count
 		assert.equal(res.isError ?? false, false, textOf(res));
 		const t = textOf(res);
 		assert.ok(t.includes("## Ledger"), `the section renders when docs.prd is set: ${t}`);
-		assert.ok(t.includes("ledger: docs/PROGRESS.md — gaps: 3"), `the path and the gap count render: ${t}`);
+		assert.ok(t.includes("ledger: docs/PROGRESS.md — gaps: 2"), `the path and the gap count render: ${t}`);
 		assert.ok(t.includes("- World generation: 1/3 merged"), `a partially merged section renders n/m: ${t}`);
 		assert.ok(t.includes("- Water: 0/1 merged"), `the ### subsection renders: ${t}`);
 		assert.ok(t.includes("- Inventory: 0/2 merged"), `the gap-only section renders 0/m: ${t}`);

@@ -10,7 +10,7 @@ import { decisionsCompact, journalEntries } from "./decision.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
 import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
-import { countGapRows, parseLedger, type LedgerParse } from "./ledger.ts";
+import { countGapRows, parseLedger, renderLedgerLines, type LedgerParse } from "./ledger.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
 import { readState, updateState, updateJsonFile, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
 import {
@@ -1009,6 +1009,25 @@ function designDirectionOnBase(ctx: ToolContext, values: VarValues): string | un
 	}
 }
 
+/**
+ * The resolved ledger path (REPO-RELATIVE) when `docs.prd` is set AND the ledger EXISTS
+ * on the base branch (ticket #193): the implementer brief carries the tick rule then.
+ * Undefined when the feature is dormant, the docs keys cannot resolve, or the base has no
+ * ledger — the brief stays silent (the phase-0 shape), never leaking a placeholder.
+ */
+function ledgerOnBase(ctx: ToolContext, values: VarValues): string | undefined {
+	const docs = resolveDocsPaths(ctx.cfg, values ?? null);
+	if (docs.status !== "ok") return undefined;
+	const rel = path.relative(ctx.cfg.root, docs.ledger);
+	if (rel === "" || rel.startsWith("..")) return undefined; // outside the repo: git cannot address it
+	try {
+		execFileSync("git", ["-C", ctx.cfg.root, "cat-file", "-e", `${baseRef(ctx.cfg.root, ctx.cfg.remote, ctx.cfg.baseBranch)}:${rel}`], { stdio: "ignore" });
+		return rel;
+	} catch {
+		return undefined;
+	}
+}
+
 const readText = (p: string): string | null => {
 	try {
 		return readFileSync(p, "utf8");
@@ -1201,6 +1220,22 @@ function settlePlanState(ctx: ToolContext): PlanRecord | null {
 		rec.state = nextPlanStep(rec, planOf(rec), planStagesOf(ctx)).kind === "approved" ? "approved" : "drafted";
 		return rec;
 	});
+}
+
+/**
+ * The status tool's `## Ledger` section (ticket #193): [] when `docs.prd` is unset (the
+ * feature is dormant); otherwise the header plus the SHARED render lines — the per-section
+ * done/merged state, the gap count and the path, read from the WORKING TREE (the file the
+ * implementer ticks). An absent, unreadable, unparseable ledger — or docs keys that cannot
+ * resolve — degrades to ONE warning line: the status never fails on the ledger.
+ */
+function ledgerStatusBlock(ctx: ToolContext): string[] {
+	const docs = resolveDocsPaths(ctx.cfg);
+	if (docs.status === "off") return [];
+	if (docs.status === "error") return ["", "## Ledger", `ledger: ${docs.error}`];
+	const rel = path.relative(ctx.cfg.root, docs.ledger);
+	const shown = rel === "" || rel.startsWith("..") ? docs.ledger : rel;
+	return ["", "## Ledger", ...renderLedgerLines(shown, readDocFile(docs.ledger))];
 }
 
 /** Append a tool-decided block to a finished entry's stored report. */
@@ -1829,6 +1864,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		reviewNote,
 		outstandingReview,
 		designDirection: designDirectionOnBase(ctx, ticketValues(ctx, issue.body)),
+		ledger: ledgerOnBase(ctx, ticketValues(ctx, issue.body)),
 		style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name),
 	});
 	persistEntry(ctx, key, entry);
@@ -2769,7 +2805,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 	const status = defineTool({
 		name: TOOL_NAMES.status,
 		label: "Dev-loop status",
-		description: "Show the loop's current state: in-flight children, open tickets with dl/ labels, capacity, and the last green gate record. Reclaims orphaned children (a dead pid reclassifies running -> crashed, freeing the slot and allowing a re-dispatch) and lists the children that reached a terminal state since the last status (late reports, with their report tail — an over-budget report swaps its tail for the contract lines, the section headings, the report path and the budget note). Counts the over-budget reports per role over the dispatch history, suppressed at zero. Retries pending merge follow-ups (ticket #186: a merged train's issue bookkeeping — dl/merged label and close — that failed at merge time; the section renders until each entry is closed and labelled). The open-tickets table marks a MERGED dependency with ✓ (done = closed + dl/merged). The children table defaults to scope 'focused' — in-flight children, anomalous terminals (crashed/interrupted/blocked) and terminals within the last 48 h; pass scope: 'full' for the complete children history.",
+		description: "Show the loop's current state: in-flight children, open tickets with dl/ labels, capacity, and the last green gate record. Reclaims orphaned children (a dead pid reclassifies running -> crashed, freeing the slot and allowing a re-dispatch) and lists the children that reached a terminal state since the last status (late reports, with their report tail — an over-budget report swaps its tail for the contract lines, the section headings, the report path and the budget note). Counts the over-budget reports per role over the dispatch history, suppressed at zero. Retries pending merge follow-ups (ticket #186: a merged train's issue bookkeeping — dl/merged label and close — that failed at merge time; the section renders until each entry is closed and labelled). The open-tickets table marks a MERGED dependency with ✓ (done = closed + dl/merged). The children table defaults to scope 'focused' — in-flight children, anomalous terminals (crashed/interrupted/blocked) and terminals within the last 48 h; pass scope: 'full' for the complete children history. Whenever `docs.prd` is set a `## Ledger` section renders the spec ledger's per-section done/merged state, the gap count and the path; an absent, unreadable or unparseable ledger degrades to one warning line — the status never fails on it.",
 		parameters: Type.Object({
 			scope: Type.Optional(Type.String({ description: "'focused' (default): the children table keeps current work only (in-flight, anomalous and last-48h terminals; a note names the hidden count). 'full': the complete children history table. Every other section is identical." })),
 		}),
@@ -2885,7 +2921,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), ...(compactNote ? [compactNote] : []), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), ...(compactNote ? [compactNote] : []), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), ...ledgerStatusBlock(ctx), `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});
