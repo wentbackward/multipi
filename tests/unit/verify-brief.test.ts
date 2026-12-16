@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,7 +15,21 @@ const TEMPLATE = read("templates", "verify-brief.md");
 const SKILL = read("skills", "devloop", "SKILL.md");
 const SCRIPT = read("scripts", "verify-brief.sh");
 const INSTALL = read("scripts", "install.sh");
-const DECISIONS = read("docs", "DECISIONS.md");
+
+// Every journal file a reader may consult: the live journal plus the dated compaction
+// archives. Compaction moves old entries verbatim to docs/archive/DECISIONS-*.md, so a
+// record pinned by live-file read alone breaks the moment it is archived. The archive
+// dir does not exist before the first compaction — an absent dir is just no extra files.
+const JOURNALS: string[] = [read("docs", "DECISIONS.md")];
+if (existsSync(path.join(ROOT, "docs", "archive"))) {
+	for (const f of readdirSync(path.join(ROOT, "docs", "archive"))) {
+		if (/^DECISIONS-.*\.md$/.test(f)) JOURNALS.push(read("docs", "archive", f));
+	}
+}
+
+/** A journal file carries the #108 record: one line names #108 AND verify-brief. */
+const carries108 = (text: string): boolean =>
+	text.split("\n").some((l) => l.includes("#108") && l.includes("verify-brief"));
 
 /** Extract the skill's "## 7. …" section. */
 function skillSection7(): string {
@@ -81,9 +95,21 @@ test("install.sh ships the brief template beside the scripts (installed targets 
 	);
 });
 
-test("DECISIONS.md records the default-on choice and the dispatch threshold (#108)", () => {
-	const line = DECISIONS.split("\n").find((l) => l.includes("#108") && l.includes("verify-brief"));
-	assert.ok(line, "DECISIONS.md must carry a #108 entry naming the default-on choice");
+test("the #108 record survives compaction in exactly one journal file — live or archive", () => {
+	// The pinned property is WHERE THE READER FINDS IT, not which file: the live journal
+	// or one docs/archive/DECISIONS-*.md. Zero carriers = compaction lost the record;
+	// two = the same entry lives both live and archived, a duplication the compaction
+	// invariant forbids. (Several matching LINES inside one file are legitimate — later
+	// entries cite #108 in passing — so the count is per FILE, not per line.)
+	const carriers = JOURNALS.filter(carries108);
+	assert.equal(
+		carriers.length,
+		1,
+		"the #108 record must live in exactly one journal file — the live DECISIONS.md or one docs/archive/DECISIONS-*.md, never neither and never both",
+	);
+	const line = carriers[0]
+		.split("\n")
+		.find((l) => l.includes("#108") && l.includes("verify-brief"));
 	assert.ok(/default-?ON|default on/i.test(line ?? ""), "the entry must record the default direction");
 });
 
