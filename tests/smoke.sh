@@ -1627,7 +1627,8 @@ fi
 # at rc 3 with nothing written; a newest-first journal is refused at rc 2; a taken
 # archive name suffixes -2; usage errors and `prose: false` exit 2; a CRLF journal
 # keeps its Standing section home (the review-212 pin); a mid-journal Standing section
-# clamps the move to the pre-section entries (the clamp pin). Then the gate's
+# clamps the move to the pre-section entries (the clamp pin); a leading-zero budget
+# is refused at rc 2, naming the knob (the canonical-digit pin). Then the gate's
 # compaction leg: green when the train's added archives reconstruct every base entry
 # in order (a Standing decisions section inserted on the way is tolerated; a tail
 # append rides the prefix surplus), red when an old entry is dropped without an
@@ -1640,6 +1641,7 @@ if ! command -v node >/dev/null 2>&1; then
 else
   node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={decision_entries:3};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec212-small-cfg.json"
   node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose=false;fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec212-off-cfg.json"
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={decision_entries:"009"};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec212-leadingzero-cfg.json"
   dec212_arch="docs/archive/DECISIONS-2026-01-01--2026-01-05.md"
   dec212_clamp_arch="docs/archive/DECISIONS-2026-01-01--2026-01-02.md"
   dec212_journal() { # the 8-entry fixture journal: 4 preamble lines, then the entries
@@ -1825,6 +1827,30 @@ else
     fail "the clamped journal lost its Standing lines"
   echo "$out" | grep -qF "stays over 3" && pass "the clamp warns the journal stays over budget" ||
     fail "the clamp does not warn about the standing overage: $out"
+
+  # Leg F4 — a leading-zero budget (review-212 round 3 #1): "009" passes a digit
+  # test, reads decimal 9 in `[ -le ]` but OCTAL in arithmetic — pre-fix the run died
+  # "value too great for base" at rc 1, unpinned. Post-fix the guard refuses at rc 2,
+  # naming the knob, and writes nothing. The 12-entry journal keeps the pre-fix path
+  # alive: 12 > 9, so the old code reached the arithmetic death.
+  rm -rf docs/archive
+  { printf '# Decisions\n\nDecisions the dev loop made. Newest last.\n\n'
+    for d in 01 02 03 04 05 06 07 08 09 10 11 12; do
+      printf -- '- 2026-01-%s — entry %s of the leading-zero fixture.\n' "$d" "$d"
+    done; } >docs/DECISIONS.md
+  cp docs/DECISIONS.md "$work/dec212-lz.md"
+  out=$(MULTIPI_CONFIG="$work/dec212-leadingzero-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "a leading-zero budget is refused at rc 2" "2" "$rc"
+  echo "$out" | grep -qF "prose.decision_entries" && pass "the leading-zero refusal names the knob" ||
+    fail "the leading-zero refusal does not name the knob: $out"
+  echo "$out" | grep -qF "leading zeros" && pass "the leading-zero refusal names the fault" ||
+    fail "the leading-zero refusal does not explain the fault: $out"
+  cmp -s docs/DECISIONS.md "$work/dec212-lz.md" &&
+    pass "the refused leading-zero run leaves the journal byte-identical" ||
+    fail "the leading-zero run touched the journal"
+  [ ! -e docs/archive ] && pass "the refused leading-zero run writes no archive" ||
+    fail "the leading-zero run wrote an archive"
 
   # Gate legs — the base journal grows to the 8-entry fixture (the #211 section's
   # restore-then-push precedent), then a compaction train and a dropped-entry train.

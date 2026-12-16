@@ -59,6 +59,10 @@ file=docs/DECISIONS.md
 budget=$(cfg prose.decision_entries 60)
 case $budget in
 "" | *[!0-9]* | 0) refuse "prose.decision_entries: \"$budget\" is not a positive number" ;;
+# A leading-zero value ("009") passes a digit test, but bash reads it decimal in
+# `[ -le ]` and OCTAL in arithmetic — the run would die "value too great for base"
+# with an unpinned exit. Refuse the non-canonical form here, naming the knob.
+0*) refuse "prose.decision_entries: \"$budget\" is not a canonical number: drop the leading zeros" ;;
 esac
 
 # The entry index: "<line>\t<date>\t<text>" per entry, file order (oldest first).
