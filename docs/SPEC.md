@@ -120,6 +120,8 @@ Findings sharing one rendered line carry a `[hit i/m]` per-hit marker — one se
 
 Both `devloop_status` and `scripts/multipi-board.sh` count the over-budget reports per role over the dispatch history: every entry whose persisted count passes its role's `prose.report_words` budget. The status line reads `Over-budget reports: 2 implementers, 1 code-reviewer`; the board line is the same shape, lower-case. Both lines are suppressed at zero. The board's rc contract is untouched. A role the map does not name has no budget.
 
+**Journal compaction (ticket #212).** `devloop_status` prints `decisions: compact — <n> entries over the prose.decision_entries budget (<b>): raise one compaction ticket (scripts/docs-archive.sh journal)` when the journal's one-line entries pass `prose.decision_entries`. `scripts/doctor.sh` prints the same information line (`info decisions: compact …`). Neither surface ever blocks: the doctor's rc and ready count are unchanged, and the status only gains a display line. `prose: false` suppresses both. The devloop skill tells the orchestrator to raise ONE compaction ticket when the marker appears. The compaction itself is `scripts/docs-archive.sh journal` (§12): a dry run unless `--apply` writes, and the gate's `decisions` check accepts only a verified compaction (§14).
+
 Every `devloop_*` call is bounded by `orchestrator.tool_timeout_minutes` (default 45 min;
 `MULTIPI_TOOL_TIMEOUT_MS` overrides, 0 disables): on expiry the call RESOLVES with a
 reconciliation error text — it never rejects and never hangs; abandoned side effects (a spawned
@@ -329,7 +331,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `prose.report_words` | object | `{"implementer": 400, "code-reviewer": 600, "verifier": 600, "analyst": 800}` | per-role report budgets (plain-language spec §5). A role not named has no budget; an explicit map REPLACES the default. The style block of every brief (§8) names the role's budget |
 | `prose.report_words.<role>` | number | — | one role's report budget in words |
 | `prose.decision_words` | number | `150` | the longest entry `scripts/decision.sh` accepts (plain-language spec §7.4) |
-| `prose.decision_entries` | number | `60` | entries after Standing decisions before `decisions: compact` (plain-language spec §7.4) |
+| `prose.decision_entries` | number | `60` | one-line journal entries before `decisions: compact` (plain-language spec §7.4) |
 | `vars` | object | `{}` | project variables for the path keys that expand `{{name}}` ("Variables" below); read from the MAIN repo root; an entry with an invalid or reserved name, or a wrong shape, is dropped with a console warning |
 | `vars.<name>` | string \| object | — | a fixed value, or `{ "file": … }`; `name` matches `[a-z][a-z0-9_]*`; `spec` is reserved |
 | `vars.<name>.file` | string | — | a repo path (relative to the MAIN repo root, inside it): the value is the file's first line, trimmed |
@@ -1013,6 +1015,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or `prose: false` — the off-switch checks nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
 | `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure. rc 1 is exclusively a content refusal; an IO error never impersonates it. |
+| `scripts/docs-archive.sh` | 0 done (dry run or `--apply`; idempotent — a within-budget journal moves nothing). 2 usage or config (bad arguments; not inside a repository; no .devloop.json; `prose: false`; a missing journal; a malformed `prose.decision_entries`; a newest-first journal). 3 verification failed (the byte-identity check reddened; nothing written) |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
 
 ## 13. Environment seams
@@ -1041,6 +1044,7 @@ operator = set for the operator's own sessions/checks):
 | `MULTIPI_TOOL_TIMEOUT_MS` | all | devloop_* tool-call bound override (0 disables) |
 | `MULTIPI_APPROVE_NOW_MS` | operator | ask-machinery issuing-clock override (tests drive TTL without sleeping) |
 | `MULTIPI_DECISION_NOW` | operator | the entry date of `scripts/decision.sh add` (a real `YYYY-MM-DD` calendar date; tests pin the date without a day wait — malformed ⇒ rc 2, empty = unset) |
+| `MULTIPI_DOCS_ARCHIVE_TEST_CORRUPT` | tests | set, `scripts/docs-archive.sh journal --apply` corrupts its temporary archive copy, so the byte-identity verification must fail (rc 3, nothing written — fail-safe: a mistaken set only refuses) |
 | `MULTIPI_GATE_SCRUB_POLICY_SHIMS` | gate | `1` (default) scrubs policy shims from the gate's PATH; `0` restores the armed PATH for tests |
 | `MULTIPI_SHIM_REAL_GH` / `MULTIPI_SHIM_REAL_GIT` | loop-spawned processes | shim real-binary resolution override (fail closed, never a PATH fallback) |
 | `MULTIPI_STATUS_STALE_MS` / `MULTIPI_STATUS_MEMINFO` / `MULTIPI_STATUS_PI_PAT` | operator | status-script test seams |
@@ -1149,9 +1153,21 @@ goes red naming the cause — the ledger's fail-closed posture.
 Whenever the `prose` block is not `false`, a built-in `decisions` check runs on the train top too
 (ticket #211, plain-language spec §7.1). The journal `docs/DECISIONS.md` is append-only: the check
 is green exactly when the train's change to it only adds lines at the end. A mid-file edit, a
-deletion or a reorder reddens the check, naming the first changed old line. A journal absent or
-empty on the base passes — every line is an append; an unreadable base reddens the check,
-fail-closed. The check shares the `prose`
+deletion or a reorder reddens the check, naming the first changed old line.
+
+Exception —
+verified compaction (ticket #212). A red append verdict turns green only when the train
+adds `docs/archive/DECISIONS-*.md` files. Their entries, put back in filename-date order
+with the surviving entries of the train-top journal, must carry every base journal entry
+in order. Tail appends ride along as extras. Inserting the `## Standing decisions`
+section is tolerated — the entry grammar never counts its lines. A dropped or altered
+old entry stays red.
+
+The reconstruction proves order, not fidelity: an altered old entry hides behind an archive
+copying the whole base — deliberate gaming only, never the script.
+
+A journal absent or empty on the base passes — every line is an append; an unreadable base
+reddens the check, fail-closed. The check shares the `prose`
 selector's on/off: `prose: false` removes it entirely — no line, no log file. Writers append
 through `scripts/decision.sh add` (§12); the old entries stay frozen.
 

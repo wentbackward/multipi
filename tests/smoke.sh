@@ -1616,6 +1616,360 @@ EOF
   rm -f "$work/home/project/train-green.txt"
 fi
 
+# --- decisions journal compaction (ticket #212) ----------------------------------
+# scripts/docs-archive.sh journal: dry run default, --apply writes, rc 0 done /
+# 2 usage-config / 3 verification-failed. The budget rides the documented MULTIPI_CONFIG
+# seam (prose.decision_entries = 3; the fixture config carries no prose block). The
+# fixture journal: a 4-line preamble + 8 one-line entries (2026-01-01..08), so a
+# compaction moves entries 01-05 to DECISIONS-2026-01-01--2026-01-05.md and keeps 06-08.
+# Legs: the dry run moves nothing; the apply writes a verbatim archive and leaves the
+# journal within budget (rerun idempotent); the corrupt hook reddens the verification
+# at rc 3 with nothing written; a newest-first journal is refused at rc 2; a taken
+# archive name suffixes -2; usage errors and `prose: false` exit 2; a CRLF journal
+# keeps its Standing section home (the review-212 pin); a mid-journal Standing section
+# clamps the move to the pre-section entries (the clamp pin); a leading-zero budget
+# is refused at rc 2, naming the knob (the canonical-digit pin); an unwritable
+# journal directory is refused with nothing written (the atomic-write pin). Then the gate's
+# compaction leg: green when the train's added archives reconstruct every base entry
+# in order (a Standing decisions section inserted on the way is tolerated; a tail
+# append rides the prefix surplus), red when an old entry is dropped without an
+# archive. Finally the doctor's informational
+# `decisions: compact` line: over budget it prints, within budget, at prose: false and
+# over an unreadable journal it stays silent (no line, no stderr), and the doctor rc
+# never moves.
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP the decisions compaction section (node not found; the engine cannot run)"
+else
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={decision_entries:3};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec212-small-cfg.json"
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose=false;fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec212-off-cfg.json"
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={decision_entries:"009"};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec212-leadingzero-cfg.json"
+  dec212_arch="docs/archive/DECISIONS-2026-01-01--2026-01-05.md"
+  dec212_clamp_arch="docs/archive/DECISIONS-2026-01-01--2026-01-02.md"
+  dec212_journal() { # the 8-entry fixture journal: 4 preamble lines, then the entries
+    printf '# Decisions\n\nDecisions the dev loop made. Newest last.\n\n'
+    local d
+    for d in 01 02 03 04 05 06 07 08; do
+      printf -- '- 2026-01-%s — entry %s of the compaction fixture.\n' "$d" "$d"
+    done
+  }
+  dec212_archive_is_verbatim() { # the archive holds fixture-journal lines 5-9 verbatim
+    sed -n '5,9p' "$work/dec212-orig.md" | cmp -s - "$dec212_arch"
+  }
+
+  # Script legs — one branch, the journal rewritten in the working tree per leg.
+  git checkout -q -B feat/212-script origin/main
+  dec212_journal >docs/DECISIONS.md
+  cp docs/DECISIONS.md "$work/dec212-orig.md"
+
+  # Leg A — DRY RUN: rc 0, says what would move, writes nothing.
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal 2>&1); rc=$?
+  echo "$out"
+  expect "the dry run exits 0" "0" "$rc"
+  echo "$out" | grep -qF "would move" && pass "the dry run says what would move" ||
+    fail "the dry run does not announce the move: $out"
+  cmp -s docs/DECISIONS.md "$work/dec212-orig.md" &&
+    pass "the dry run leaves the journal byte-identical" ||
+    fail "the dry run touched the journal"
+  [ ! -e "$dec212_arch" ] && pass "the dry run writes no archive" ||
+    fail "the dry run wrote $dec212_arch"
+
+  # Leg B — APPLY: rc 0, verbatim archive, journal within budget, rerun idempotent.
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "the apply exits 0" "0" "$rc"
+  [ -f "$dec212_arch" ] && pass "the apply writes the dated archive" ||
+    fail "no archive at $dec212_arch"
+  dec212_archive_is_verbatim && pass "the archive holds the moved entries verbatim" ||
+    fail "the archive is not the verbatim span of the original journal"
+  { head -4 "$work/dec212-orig.md"; tail -n +10 "$work/dec212-orig.md"; } | cmp -s - docs/DECISIONS.md &&
+    pass "the live journal keeps the preamble and the three newest entries, nothing else" ||
+    fail "the compacted journal is not preamble + the last three entries"
+  grep -c '^- 2026-01-' docs/DECISIONS.md | grep -qx 3 &&
+    pass "the live journal holds exactly the budget of entries" ||
+    fail "the live journal holds != 3 entries"
+  cp docs/DECISIONS.md "$work/dec212-after.md"
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "the rerun after the apply exits 0 (idempotent)" "0" "$rc"
+  echo "$out" | grep -qF "nothing to move" && pass "the rerun names the within-budget path" ||
+    fail "the rerun does not report nothing-to-move: $out"
+  cmp -s docs/DECISIONS.md "$work/dec212-after.md" &&
+    pass "the idempotent rerun leaves the journal byte-identical" ||
+    fail "the rerun touched the journal"
+
+  # Leg C — the corrupt hook: rc 3, verification failed, NOTHING written.
+  cp "$work/dec212-orig.md" docs/DECISIONS.md
+  rm -rf docs/archive
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" MULTIPI_DOCS_ARCHIVE_TEST_CORRUPT=1 bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "the corrupt hook reddens the verification at rc 3" "3" "$rc"
+  echo "$out" | grep -qF "verification" && pass "the rc 3 names the verification failure" ||
+    fail "the rc 3 output does not name the verification: $out"
+  cmp -s docs/DECISIONS.md "$work/dec212-orig.md" &&
+    pass "the refused run leaves the journal byte-identical" ||
+    fail "the refused run touched the journal"
+  [ ! -e docs/archive ] && pass "the refused run writes no archive directory" ||
+    fail "the refused run wrote an archive"
+
+  # Leg D — newest-first journal: refused at rc 2, nothing written.
+  { printf '# Decisions\n\nDecisions the dev loop made. Newest last.\n\n';
+    for d in 08 07 06 05 04 03 02 01; do
+      printf -- '- 2026-01-%s — entry %s of the compaction fixture.\n' "$d" "$d"
+    done; } >docs/DECISIONS.md
+  cp docs/DECISIONS.md "$work/dec212-reversed.md"
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "a newest-first journal is refused at rc 2" "2" "$rc"
+  echo "$out" | grep -qF "newest last" && pass "the refusal names the newest-last rule" ||
+    fail "the refusal does not name the newest-last rule: $out"
+  cmp -s docs/DECISIONS.md "$work/dec212-reversed.md" &&
+    pass "the refused newest-first run leaves the journal byte-identical" ||
+    fail "the refused run touched the journal"
+
+  # Leg E — a taken archive name suffixes -2 (the reference's proven handling).
+  cp "$work/dec212-orig.md" docs/DECISIONS.md
+  mkdir -p docs/archive
+  printf 'taken\n' >"$dec212_arch"
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "the collision apply exits 0" "0" "$rc"
+  [ -f "${dec212_arch%.md}-2.md" ] && pass "the taken name suffixes the archive -2" ||
+    fail "no -2 archive beside the taken $dec212_arch"
+  sed -n '5,9p' "$work/dec212-orig.md" | cmp -s - "${dec212_arch%.md}-2.md" &&
+    pass "the -2 archive holds the moved entries verbatim" ||
+    fail "the -2 archive is not the verbatim span"
+  printf 'taken\n' | cmp -s - "$dec212_arch" &&
+    pass "the taken archive file is never edited" ||
+    fail "the run edited the taken archive file"
+
+  # Leg F — usage and the off-switch: rc 2, nothing written.
+  cp "$work/dec212-orig.md" docs/DECISIONS.md
+  rm -rf docs/archive
+  bash "$plugin/scripts/docs-archive.sh" >/dev/null 2>&1; rc=$?
+  expect "no subcommand is a usage error" "2" "$rc"
+  bash "$plugin/scripts/docs-archive.sh" bogus >/dev/null 2>&1; rc=$?
+  expect "an unknown subcommand is a usage error" "2" "$rc"
+  bash "$plugin/scripts/docs-archive.sh" journal --keep 3 >/dev/null 2>&1; rc=$?
+  expect "an unknown option is a usage error" "2" "$rc"
+  out=$(MULTIPI_CONFIG="$work/dec212-off-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "prose false refuses the compaction at rc 2" "2" "$rc"
+  cmp -s docs/DECISIONS.md "$work/dec212-orig.md" &&
+    pass "the off-switch refusal leaves the journal byte-identical" ||
+    fail "the off-switch run touched the journal"
+
+  # Leg F2 — CRLF journal (review-212 MUST FIX pin): the awk readers strip a trailing
+  # CR before any test, as the TS mirror does. Pre-fix the Standing section was
+  # invisible: its lines counted as entries and moved into the archive. Post-fix the
+  # section stays home and only the eight real entries count.
+  { printf '# Decisions\r\n\r\nDecisions the dev loop made. Newest last.\r\n\r\n'
+    printf '## Standing decisions\r\n- 2020-01-01 — #212 standing line one stays home.\r\n- 2020-01-02 — #212 standing line two stays home.\r\n\r\n'
+    for d in 01 02 03 04 05 06 07 08; do
+      printf -- '- 2026-01-%s — entry %s of the compaction fixture.\r\n' "$d" "$d"
+    done; } >docs/DECISIONS.md
+  cp docs/DECISIONS.md "$work/dec212-crlf.md"
+  # The archive path is $dec212_arch: the moved entries carry the same 2026-01-01..05 dates.
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "the CRLF apply exits 0" "0" "$rc"
+  echo "$out" | grep -qF "has 8 entries" && pass "the CRLF journal counts its eight real entries" ||
+    fail "the CRLF run miscounts the entries: $out"
+  echo "$out" | grep -qF "moving 5 entries (lines 9-13)" && pass "the CRLF move spans exactly the five oldest entries" ||
+    fail "the CRLF move is not the expected span: $out"
+  sed -n '9,13p' "$work/dec212-crlf.md" | cmp -s - "$dec212_arch" &&
+    pass "the CRLF archive holds the moved entries verbatim" ||
+    fail "the CRLF archive is not the verbatim span"
+  grep -q '^- 2020-01-' "$dec212_arch" &&
+    fail "the CRLF archive swallowed the standing lines" ||
+    pass "the CRLF archive holds no standing line"
+  grep -c '^- 2020-01-' docs/DECISIONS.md | grep -qx 2 &&
+    pass "the CRLF journal keeps both standing lines" ||
+    fail "the CRLF journal lost its standing lines"
+  grep -c '^- 2026-01-' docs/DECISIONS.md | grep -qx 3 &&
+    pass "the CRLF journal keeps the three newest entries" ||
+    fail "the CRLF journal holds != 3 entries"
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal 2>&1); rc=$?
+  expect "the rerun on the compacted CRLF journal exits 0" "0" "$rc"
+  echo "$out" | grep -qF "nothing to move" && pass "the compacted CRLF journal re-reads within budget" ||
+    fail "the CRLF rerun does not report nothing-to-move: $out"
+
+  # Leg F3 — the clamp (review-212 should-fix #1): a mid-journal Standing section
+  # stops the move. Entries sit before AND after the section; the budget (3) forces a
+  # 5-entry span that crosses the heading. The clamp moves only the pre-section
+  # entries: the section stays home verbatim, the archive holds only entries 01-02,
+  # and the journal stays over budget. A future off-by-one here would archive the
+  # Standing lines with byte-identity intact and the gate green — this leg reddens.
+  rm -rf docs/archive
+  { printf '# Decisions\n\nDecisions the dev loop made. Newest last.\n\n'
+    printf -- '- 2026-01-01 — entry 01 of the clamp fixture.\n- 2026-01-02 — entry 02 of the clamp fixture.\n'
+    printf '## Standing decisions\n- 2020-01-01 — #212 clamp standing line one stays home.\n- 2020-01-02 — #212 clamp standing line two stays home.\n\n'
+    for d in 03 04 05 06 07 08; do
+      printf -- '- 2026-01-%s — entry %s of the clamp fixture.\n' "$d" "$d"
+    done; } >docs/DECISIONS.md
+  cp docs/DECISIONS.md "$work/dec212-clamp.md"
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "the clamp apply exits 0" "0" "$rc"
+  echo "$out" | grep -qF "moving 2 entries (lines 5-6)" && pass "the clamp moves only the two pre-section entries" ||
+    fail "the clamp did not move the expected span: $out"
+  [ -f "$dec212_clamp_arch" ] && pass "the clamp writes the pre-section archive" ||
+    fail "no archive at $dec212_clamp_arch"
+  sed -n '5,6p' "$work/dec212-clamp.md" | cmp -s - "$dec212_clamp_arch" &&
+    pass "the clamp archive holds exactly the two pre-section entries" ||
+    fail "the clamp archive is not the pre-section span"
+  grep -qE '^## Standing|^- 2020-' "$dec212_clamp_arch" &&
+    fail "the clamp archive swallowed the Standing section" ||
+    pass "the clamp archive holds no Standing line"
+  { head -4 "$work/dec212-clamp.md"; sed -n '7,16p' "$work/dec212-clamp.md"; } | cmp -s - docs/DECISIONS.md &&
+    pass "the Standing section stays home verbatim after the clamp" ||
+    fail "the clamped journal is not preamble + section + the six newest entries"
+  grep -c '^- 2020-' docs/DECISIONS.md | grep -qx 2 &&
+    pass "the clamped journal keeps both Standing lines" ||
+    fail "the clamped journal lost its Standing lines"
+  echo "$out" | grep -qF "stays over 3" && pass "the clamp warns the journal stays over budget" ||
+    fail "the clamp does not warn about the standing overage: $out"
+
+  # Leg F4 — a leading-zero budget (review-212 round 3 #1): "009" passes a digit
+  # test, reads decimal 9 in `[ -le ]` but OCTAL in arithmetic — pre-fix the run died
+  # "value too great for base" at rc 1, unpinned. Post-fix the guard refuses at rc 2,
+  # naming the knob, and writes nothing. The 12-entry journal keeps the pre-fix path
+  # alive: 12 > 9, so the old code reached the arithmetic death.
+  rm -rf docs/archive
+  { printf '# Decisions\n\nDecisions the dev loop made. Newest last.\n\n'
+    for d in 01 02 03 04 05 06 07 08 09 10 11 12; do
+      printf -- '- 2026-01-%s — entry %s of the leading-zero fixture.\n' "$d" "$d"
+    done; } >docs/DECISIONS.md
+  cp docs/DECISIONS.md "$work/dec212-lz.md"
+  out=$(MULTIPI_CONFIG="$work/dec212-leadingzero-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  echo "$out"
+  expect "a leading-zero budget is refused at rc 2" "2" "$rc"
+  echo "$out" | grep -qF "prose.decision_entries" && pass "the leading-zero refusal names the knob" ||
+    fail "the leading-zero refusal does not name the knob: $out"
+  echo "$out" | grep -qF "leading zeros" && pass "the leading-zero refusal names the fault" ||
+    fail "the leading-zero refusal does not explain the fault: $out"
+  cmp -s docs/DECISIONS.md "$work/dec212-lz.md" &&
+    pass "the refused leading-zero run leaves the journal byte-identical" ||
+    fail "the leading-zero run touched the journal"
+  [ ! -e docs/archive ] && pass "the refused leading-zero run writes no archive" ||
+    fail "the leading-zero run wrote an archive"
+
+  # Leg F5 — the atomic write phase (review-212 round 3 #3): the live journal's
+  # directory is unwritable while docs/archive stays writable. Pre-fix the direct
+  # writes SUCCEEDED anyway (the journal file itself was writable — a directory
+  # bit never blocks a write to an existing file), non-atomically. Post-fix the
+  # live temp stages INSIDE docs/ before any rename: rc 2, nothing written, no
+  # temp residue. The half-written window (archive written, journal not) stays shut.
+  cp "$work/dec212-orig.md" docs/DECISIONS.md
+  rm -rf docs/archive && mkdir -p docs/archive
+  chmod 555 docs
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply 2>&1); rc=$?
+  chmod 755 docs
+  echo "$out"
+  expect "an unwritable journal directory is refused at rc 2" "2" "$rc"
+  echo "$out" | grep -qF "cannot write docs/DECISIONS.md" && pass "the unwritable-directory refusal names the journal" ||
+    fail "the unwritable-directory refusal does not name the journal: $out"
+  cmp -s docs/DECISIONS.md "$work/dec212-orig.md" &&
+    pass "the unwritable-directory refusal leaves the journal byte-identical" ||
+    fail "the unwritable-directory run touched the journal"
+  [ -z "$(ls -A docs/archive)" ] && pass "the unwritable-directory run writes no archive file" ||
+    fail "the unwritable-directory run wrote an archive: $(ls -A docs/archive)"
+  ls -A docs | grep -q '^\.DECISIONS' && fail "the refused run left a temp file in docs/" ||
+    pass "the refused run leaves no temp file behind"
+
+  # Gate legs — the base journal grows to the 8-entry fixture (the #211 section's
+  # restore-then-push precedent), then a compaction train and a dropped-entry train.
+  git checkout -q -- docs/DECISIONS.md
+  rm -rf docs/archive
+  git checkout -q main
+  dec212_journal >docs/DECISIONS.md
+  git commit -q -am "chore: the compaction fixture journal on the base (Refs #212)" && git push -q origin main
+
+  # Leg G — GREEN: the train compacts through the script, inserts the Standing
+  # decisions section (tolerated), appends one entry at the tail (the prefix-surplus
+  # path, review-212 should-fix #2) and gates; the log names the compaction leg.
+  git checkout -q -B feat/212-gate origin/main
+  MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/docs-archive.sh" journal --apply >/dev/null 2>&1
+  # The Standing decisions section inserted after the preamble (line 5): the gate's
+  # compaction leg tolerates it — the entry grammar never counts its lines.
+  node -e 'const fs=require("fs");const f="docs/DECISIONS.md";const L=fs.readFileSync(f,"utf8").split("\n");L.splice(4,0,"## Standing decisions","- 2026-01-01 — #212 the standing line the compaction writes.","");fs.writeFileSync(f,L.join("\n"))'
+  # The tail append: the reconstruction carries the base entries as a prefix; the
+  # appended entry rides along as an extra. Green must hold (the prefix-surplus path).
+  printf -- '- 2026-02-01 — #212 the appended entry rides the prefix surplus.\n' >>docs/DECISIONS.md
+  git add -A docs/ && git commit -q -m "docs: compact the journal through the verified script (Refs #212)" &&
+    git push -q -u origin feat/212-gate
+  rm -f "$work/home/project/logs/train-decisions.log" "$work/home/project/gate-last.txt"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/212-gate 2>&1); rc=$?
+  echo "$out"
+  expect "the compaction train gates green" "0" "$rc"
+  echo "$out" | grep -q "decisions rc=0" &&
+    pass "the decisions check accepts the verified compaction" ||
+    fail "no decisions rc=0 line on the compaction train: $out"
+  grep -qF "compacted" "$work/home/project/logs/train-decisions.log" &&
+    pass "the decisions log names the compaction leg" ||
+    fail "the decisions log lacks the compaction wording: $(cat "$work/home/project/logs/train-decisions.log" 2>/dev/null)"
+
+  # Leg H — RED: an old entry dropped with no archive stays red (the compaction leg
+  # needs the added archives; a bare deletion is the append-only rule's business).
+  git checkout -q -B feat/212-red origin/main
+  head -9 docs/DECISIONS.md >"$work/dec212-trunc.md" # preamble + entries 01-05; 06-08 dropped
+  cp "$work/dec212-trunc.md" docs/DECISIONS.md
+  git commit -q -am "docs: drop three old entries without archiving (Refs #212)" && git push -q -u origin feat/212-red
+  rm -f "$work/home/project/logs/train-decisions.log"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/212-red 2>&1); rc=$?
+  echo "$out"
+  expect "a dropped old entry without an archive reddens the train" "1" "$rc"
+  echo "$out" | grep -q "decisions rc=1" &&
+    pass "the decisions check reports its rc like a configured check" ||
+    fail "no decisions rc=1 line on the dropped-entry train: $out"
+  echo "$out" | grep -qF "decisions ok" &&
+    fail "the dropped-entry train folded the deletion into a green claim" ||
+    pass "the dropped-entry train never claims green"
+
+  # Doctor legs — the informational compact line over budget, silent within budget
+  # and silent at prose: false; the doctor rc never moves.
+  git checkout -q main
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+  expect "the compact line keeps the doctor ready" "0" "$rc"
+  echo "$out" | grep -qF "decisions: compact" &&
+    pass "doctor reports decisions: compact over the entry budget" ||
+    fail "no decisions: compact line over budget: $(echo "$out" | grep '^info decisions' || echo '<no line>')"
+  out=$(bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+  echo "$out" | grep -qF "decisions: compact" &&
+    fail "doctor printed the compact line within budget" ||
+    pass "doctor stays silent within the entry budget"
+  out=$(MULTIPI_CONFIG="$work/dec212-off-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+  echo "$out" | grep -qF "decisions: compact" &&
+    fail "doctor printed the compact line under prose: false" ||
+    pass "prose false prints no decisions: compact line"
+  # The unreadable journal (review-212 deferred #4): no line AND no stderr. The -r
+  # guard skips the count before the grammar reader ever opens it; pre-guard the
+  # reader wrote its "Permission denied" open failure to stderr, and the review also
+  # names an empty-count integer error — the guard closes the whole path.
+  chmod 000 docs/DECISIONS.md
+  out=$(MULTIPI_CONFIG="$work/dec212-small-cfg.json" bash "$plugin/scripts/doctor.sh" 2>"$work/dec212-doctor.err"); rc=$?
+  chmod 644 docs/DECISIONS.md
+  expect "the unreadable journal keeps the doctor ready" "0" "$rc"
+  echo "$out" | grep -qF "decisions: compact" &&
+    fail "doctor printed the compact line over an unreadable journal" ||
+    pass "doctor stays silent over an unreadable journal"
+  grep -qE 'integer expression|DECISIONS\.md' "$work/dec212-doctor.err" &&
+    fail "the unreadable journal wrote stderr noise: $(cat "$work/dec212-doctor.err")" ||
+    pass "the unreadable journal writes nothing on stderr"
+
+  # Restore the fixture (the #211 section's one-entry journal on main, no gated train
+  # record, no fixture branches or archives left behind).
+  git checkout -q main
+  printf '# Decisions\n- 2026-01-01 — base entry\n' >docs/DECISIONS.md
+  git commit -q -am "chore: restore the decisions fixture (Refs #212)" && git push -q origin main
+  rm -rf docs/archive
+  git branch -q -D feat/212-script feat/212-gate feat/212-red
+  rm -f "$work/home/project/gate-last.txt" "$work/home/project/train-green.txt" \
+    "$work/home/project/logs/train-decisions.log" \
+    "$work/dec212-small-cfg.json" "$work/dec212-off-cfg.json" \
+    "$work/dec212-orig.md" "$work/dec212-after.md" "$work/dec212-reversed.md" "$work/dec212-trunc.md" \
+    "$work/dec212-crlf.md" "$work/dec212-clamp.md" "$work/dec212-doctor.err"
+fi
+
 # --- fake-gh + open-pr.sh -----------------------------------------------------
 out=$(bash "$plugin/scripts/open-pr.sh" 2>&1)
 expect "open-pr with no branch is a usage error" "2" "$?"
@@ -4666,10 +5020,12 @@ else
     "$SCOPE_HOME/project/wt" "$OLD" "$OLD" \
     "$SCOPE_HOME/project/wt" "$RECENT" "$RECENT" \
     "$SCOPE_HOME/project/wt" "$OLD" "$OLD" >"$SCOPE_HOME/project/dispatch.json"
-  scoperender() { # scoperender ARGS — drive devloop_status from the fixture repo
+  scoperender() { # scoperender [ARGS] [CONFIG] — drive devloop_status from the fixture repo
+    local cfg_env=()
+    [ -n "${2:-}" ] && cfg_env=(MULTIPI_CONFIG="$2")
     (cd "$work/project" && env MULTIPI_HOME="$SCOPE_HOME" FAKE_GH_DIR="$SCOPE_GH" \
       MULTIPI_PI_BIN="$plugin/tests/fake-pi" MULTIPI_PLUGIN_DIR="$plugin" SCOPE_ARGS="$1" \
-      node --input-type=module -e '
+      "${cfg_env[@]+"${cfg_env[@]}"}" node --input-type=module -e '
 const { makeTools } = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/tools.ts");
 const tools = makeTools();
 const t = tools.find((x) => x.name === "devloop_status");
@@ -4695,6 +5051,20 @@ process.stdout.write("ERR=" + (r.isError ? "1" : "0") + "\n" + (r.content ?? [])
   grep -q 'scope="full" for the complete' "$SCBASE/full.out" && \
     fail "scope=full: the full render must carry no hidden-row note" || \
     pass "scope=full: no hidden-row note on the complete render"
+  # The #212 status-line rendering pin (review-212 should-fix #3): the compact state
+  # renders its documented line. The trigger predicate is unit-tested; the rendering
+  # is pinned here, through this harness.
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(process.argv[2],"utf8"));c.prose={decision_entries:2};fs.writeFileSync(process.argv[1],JSON.stringify(c))' \
+    "$work/dec212-render-cfg.json" "$work/project/.devloop.json"
+  dec212_render_had=0
+  if [ -e "$work/project/docs/DECISIONS.md" ]; then dec212_render_had=1; cp "$work/project/docs/DECISIONS.md" "$SCBASE/journal.bak"; fi
+  printf '# Decisions\n\n- 2026-01-01 — entry one of the render fixture.\n- 2026-01-02 — entry two of the render fixture.\n- 2026-01-03 — entry three of the render fixture.\n' >"$work/project/docs/DECISIONS.md"
+  scoperender '{}' "$work/dec212-render-cfg.json" >"$SCBASE/compact.out"
+  grep -qF 'decisions: compact — 3 entries over the prose.decision_entries budget (2): raise one compaction ticket (scripts/docs-archive.sh journal)' "$SCBASE/compact.out" &&
+    pass "the compact status line renders its documented shape" ||
+    fail "the compact status line is missing or malformed: $(grep -F 'decisions: compact' "$SCBASE/compact.out" || echo '<no line>') | $(head -3 "$SCBASE/driver.err" | tr '\n' ' ')"
+  if [ "$dec212_render_had" = 1 ]; then cp "$SCBASE/journal.bak" "$work/project/docs/DECISIONS.md"; else rm -f "$work/project/docs/DECISIONS.md"; fi
+  rm -f "$work/dec212-render-cfg.json"
   rm -rf "$SCBASE"
 fi
 

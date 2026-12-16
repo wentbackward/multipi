@@ -5,15 +5,19 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildDecisionEntry, checkDecisionEntry } from "../../extension/src/decision.ts";
+import { buildDecisionEntry, checkDecisionEntry, journalEntries, decisionsCompact } from "../../extension/src/decision.ts";
 import { defaultProseConfig, proseRules } from "../../extension/src/config.ts";
 
 /**
  * The append-only decisions journal (spec 2026-12-13-plain-language §7.1, ticket #211):
- * the entry verdict (word budget + the ONE prose engine) and the decision.sh rc contract
- * (0 appended · 1 refused · 2 usage or config). Regressions prevented: an entry over the
+ * the entry verdict (word budget + the ONE prose engine), the decision.sh rc contract
+ * (0 appended · 1 refused · 2 usage or config) and the #212 compaction grammar
+ * (journalEntries — the TS mirror of common.sh dl_journal_index — and the
+ * decisionsCompact trigger boundary). Regressions prevented: an entry over the
  * budget or carrying a prose finding reaching the journal; a refusal that touches the
- * file anyway; a usage error exiting 0/1 and smuggling a bad entry past the caller.
+ * file anyway; a usage error exiting 0/1 and smuggling a bad entry past the caller;
+ * a fence or Standing-section line counted as a journal entry (the trigger would fire
+ * on a copied template); the compact trigger tripping AT the budget instead of past it.
  * The shipped script's legs live in tests/smoke.sh (the artifact the gate invokes).
  */
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -201,4 +205,58 @@ test("an unwritable journal path is an IO failure (rc 2), never a content refusa
 		assert.match(r.stderr, /could not read or write/, "the failure names the cause");
 		assert.doesNotMatch(r.stderr, /\n\s+at /, `no stack trace: ${r.stderr}`);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+// --- #212: the compaction grammar and the trigger boundary ------------------------
+
+test("journalEntries keeps file order with the line number and date of each entry", () => {
+	const journal = "# Decisions\n\n- 2026-01-01 — first entry.\n- 2026-01-02 — second entry.\n";
+	assert.deepEqual(journalEntries(journal), [
+		{ line: 3, date: "2026-01-01", text: "- 2026-01-01 — first entry." },
+		{ line: 4, date: "2026-01-02", text: "- 2026-01-02 — second entry." },
+	], "the entries come back in file order, oldest first, with their 1-based line numbers");
+});
+
+test("journalEntries skips fenced lines and the Standing decisions section", () => {
+	// Regression prevented: a copied template inside a fence, or a Standing-section line,
+	// counted as a live entry — the `decisions: compact` trigger would fire on structure.
+	const journal = [
+		"# Decisions",                                              // 1
+		"",                                                         // 2
+		"## Standing decisions",                                    // 3
+		"- 2020-01-01 — a standing line, not a journal entry.",     // 4
+		"",                                                         // 5
+		"```",                                                      // 6
+		"- 2020-02-02 — fenced, not an entry.",                     // 7
+		"```",                                                      // 8
+		"- 2026-01-01 — the first real entry.",                     // 9
+		"",                                                         // 10
+	].join("\n");
+	const entries = journalEntries(journal);
+	assert.deepEqual(entries.map((e) => e.date), ["2026-01-01"], "only the real entry counts");
+	assert.equal(entries[0].line, 9, "the line number points at the entry, fences and Standing included");
+});
+
+test("journalEntries accepts the entry grammar exactly — malformed dates and offsets stay out", () => {
+	// Regression prevented: a near-match line (short date, mid-text date) counted as an
+	// entry — the compaction would then move a line the grammar never promised to move.
+	const journal = [
+		"- 2026-1-1 — malformed date.",
+		"not - 2026-01-01 — the dash is mid-text.",
+		"- 2026-01-01",
+		"- 2026-01-02 — dated to the line end.",
+	].join("\n");
+	assert.deepEqual(
+		journalEntries(journal).map((e) => e.text),
+		["- 2026-01-01", "- 2026-01-02 — dated to the line end."],
+		"a bare dated line and a dated-then-text line are entries; everything else is text",
+	);
+});
+
+test("decisionsCompact trips strictly past the entry budget, never at it", () => {
+	// Regression prevented: the trigger firing AT the budget (>= instead of >) — the
+	// compaction ticket would be raised on a journal the config still allows.
+	const entries = (n: number) => Array.from({ length: n }, (_, i) => ({ line: i + 1, date: "2026-01-01", text: "- 2026-01-01 — e" }));
+	assert.equal(decisionsCompact(entries(60), 60), false, "AT the budget is not compact");
+	assert.equal(decisionsCompact(entries(61), 60), true, "one entry past the budget is compact");
+	assert.equal(decisionsCompact([], 60), false, "an empty journal is never compact");
 });

@@ -140,6 +140,59 @@ dl_canonical() {
   realpath -m -q -- "$1" 2>/dev/null || printf '%s\n' "$1"
 }
 
+# --- the decisions journal grammar (ticket #212) --------------------------------
+# ONE bash reading of the journal's entry lines, shared by scripts/docs-archive.sh,
+# the gate's `decisions` compaction leg and scripts/doctor.sh (the TS surfaces read
+# the mirror in extension/src/decision.ts journalEntries). An entry is a `- YYYY-MM-DD`
+# line (optionally followed by a space) OUTSIDE code fences and OUTSIDE a
+# `## Standing decisions` section. The section is the heading plus its tight list:
+# it ends at the first blank line, at the next `## ` heading, or at the last line —
+# whichever comes first (a LOOSE standing list, blank lines between its items, leaks
+# its later items into the entry count: the compaction ticket writes a tight one).
+# The fence rule (a line opening with up to three spaces then ``` or ~~~ toggles) is
+# repeated verbatim in the two awk programs below; they sit side by side on purpose.
+# A trailing CR is stripped from every line before any test. A CRLF journal therefore
+# reads exactly as an LF one — the TS mirror strips the CR the same way (review-212).
+
+# dl_journal_index FILE: one "<line-number>\t<date>\t<entry text>" line per entry,
+# in file order (oldest first). No entries = no output.
+dl_journal_index() {
+  LC_ALL=C awk '
+    { sub(/\r$/, "", $0) }
+    /^[ ]{0,3}(```|~~~)/ { infence = !infence; next }
+    infence { next }
+    /^##[ \t]/ {
+      h = tolower($0); sub(/[ \t]+$/, "", h)
+      instand = (h == "## standing decisions")
+      next
+    }
+    instand && /^[ \t]*$/ { instand = 0; next }
+    instand { next }
+    {
+      text = $0
+      if (text ~ /^- [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]([ ]|$)/)
+        print NR "\t" substr(text, 3, 10) "\t" text
+    }' "$1"
+}
+
+# dl_journal_standing FILE: "<start>\t<end>" — the 1-based line range of the first
+# `## Standing decisions` section (the heading line through its last content line),
+# nothing when the journal has no such section. The first section only.
+dl_journal_standing() {
+  LC_ALL=C awk '
+    { sub(/\r$/, "", $0) }
+    /^[ ]{0,3}(```|~~~)/ { infence = !infence; next }
+    infence { next }
+    /^##[ \t]/ {
+      h = tolower($0); sub(/[ \t]+$/, "", h)
+      if (h == "## standing decisions") { if (!s) s = NR; instand = 1; next }
+      if (instand && !e) { e = NR - 1; instand = 0 }
+      next
+    }
+    instand && /^[ \t]*$/ { if (!e) { e = NR - 1; instand = 0 }; next }
+    END { if (s) printf "%d\t%d\n", s, (e ? e : NR) }' "$1"
+}
+
 # dl_scrub_policy_shims PATH -> the same PATH minus every entry whose git or gh is an
 # INTERPRETED script (2-byte `#!` magic on the resolved file) — the dogfood policy-shim
 # directories (ticket #70, authority separation: the shims protect the loop's sessions

@@ -401,6 +401,12 @@ and where, and stop ONLY then.
   `scripts/decision.sh add --ticket <n> "<text>"`, and never use the edit or write tool on the file.
   To amend a decision, append a new entry that starts `Supersedes <date> #<n>:`. The gate's built-in
   `decisions` check reddens any mid-file change.
+- When `scripts/doctor.sh` or `devloop_status` prints `decisions: compact`, the journal is over
+  `prose.decision_entries`: raise ONE compaction ticket whose implementer runs
+  `scripts/docs-archive.sh journal` (dry run first, then `--apply`) and writes the
+  `## Standing decisions` section. Never compact the journal by hand — the gate's `decisions`
+  check accepts only a verified compaction: every old entry must reconstruct from
+  `docs/archive/`.
 - Never push to the base branch from the main worktree for a ticket; ticket work travels branches only
   (docs/config commits to the base are fine and get merged immediately).
 - Never let a `dl/blocked` ticket silently age: every session start revisits them.
