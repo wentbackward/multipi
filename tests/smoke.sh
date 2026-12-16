@@ -2704,7 +2704,7 @@ echo "$out" | grep -q "doctor: 1 problem(s)" &&
 # (this session included), so without clearing it doctor resolves the ambient
 # provider (e.g. local-llm) instead of "unknown" and the pin reds — an ambient-env
 # leak, not a product behaviour. MULTIPI_PROVIDER= forces the documented unknown.
-out=$(MULTIPI_PROVIDER= PI_PROVIDER= MULTIPI_PROBE_TOOL_NAMES="devloop.bad" bash "$plugin/scripts/doctor.sh" 2>&1)
+out=$(MULTIPI_PROVIDER='' PI_PROVIDER='' MULTIPI_PROBE_TOOL_NAMES="devloop.bad" bash "$plugin/scripts/doctor.sh" 2>&1)
 rc=$?
 echo "$out"
 expect "a bad name with an unknown provider is still a problem" "1" "$rc"
@@ -10204,14 +10204,14 @@ else
   )
   for shape in "${usage_shapes[@]}"; do
     # shellcheck disable=SC2086 # the shape is intentionally word-split into arguments
-    out=$(MULTIPI_DECISION_NOW= bash "$DSHAPE" $shape 2>&1); rc=$?
+    out=$(MULTIPI_DECISION_NOW='' bash "$DSHAPE" $shape 2>&1); rc=$?
     expect "decision.sh usage error: $shape" "2" "$rc"
     cmp -s "$DEC_JOURNAL" "$work/.smoke-dec-snap" || fail "the usage error touched the journal: $shape"
   done
   # Empty text and a multi-line text are usage errors too.
-  out=$(MULTIPI_DECISION_NOW= bash "$DSHAPE" add --ticket 99 "" 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW='' bash "$DSHAPE" add --ticket 99 "" 2>&1); rc=$?
   expect "decision.sh refuses empty text with rc 2" "2" "$rc"
-  out=$(MULTIPI_DECISION_NOW= bash "$DSHAPE" add --ticket 99 $'two\nlines' 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW='' bash "$DSHAPE" add --ticket 99 $'two\nlines' 2>&1); rc=$?
   expect "decision.sh refuses a multi-line text with rc 2" "2" "$rc"
   # A malformed seam date is a usage error, not a silent default: a bad date would
   # poison the journal's order.
