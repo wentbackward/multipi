@@ -100,8 +100,9 @@
 # malformed or non-positive ⇒ the silent default — a threshold seam never refuses, the
 # MULTIPI_BOARD_HOLD_MS posture; a leading zero is non-canonical, never read as octal).
 # The cap is never silent (review round 1 of #188): a list that REACHES the cap warns,
-# naming the seam — an issue past the cap can never be matched, and without the warning
-# its rows would stay unnumbered behind the ordinary per-ticket mismatch warning.
+# naming the seam — an issue past the cap can never be matched, and a planned ticket
+# whose issue sits past it is refused by the rc-2 title trigger; the warning names the
+# real cause (raise the cap or close finished issues).
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -119,7 +120,7 @@ declare -A ISSUE_BY_TITLE=()
 TT=()
 TV=()
 
-# The open-issue-list ceiling of `tickets` (the seam: MULTIPI_LEDGER_ISSUE_LIMIT —
+# The open-issue-list ceiling of `seed` and `tickets` (the seam: MULTIPI_LEDGER_ISSUE_LIMIT —
 # canonical decimal positive integer; '' / non-digit / leading-zero / "0" all read as
 # the silent default). See the header's cap paragraph.
 DL_LEDGER_ISSUE_LIMIT=${MULTIPI_LEDGER_ISSUE_LIMIT:-}
