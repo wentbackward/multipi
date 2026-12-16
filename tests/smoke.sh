@@ -1291,7 +1291,10 @@ expect "the stage's green line is relayed" "scenarios green: mean 0.95 (1 judged
   "$(printf '%s\n' "$out" | grep 'scenarios green')"
 [ -f "$work/home/project/train-green.txt" ] &&
   pass "the green train record was written" || fail "no train record after a green stage"
-rm -f "$work/home/project/train-green.txt" # the merge-train cases below expect no gated train
+# The merge-train cases below expect no gated train: clear BOTH record surfaces — the
+# global slot and the per-train ledger (ticket #251).
+rm -f "$work/home/project/train-green.txt"
+rm -rf "$work/home/project/trains"
 git checkout -q main # the merge-train cases expect the main checkout on main
 
 # Leave the doctor/stage sections their pristine expectations: no store dir, no rules.
@@ -2124,10 +2127,15 @@ else
 fi
 
 # --- merge-train.sh -----------------------------------------------------------
-out=$(bash "$plugin/scripts/merge-train.sh" feat/1-first feat/2-second 2>&1)
+# Ticket #251: acceptance is PER TRAIN (<state>/trains/). feat/3-broken never went green —
+# its gate ran RED — so its merge is refused with the pinned family, whatever records the
+# interleaved gates above left standing.
+out=$(bash "$plugin/scripts/merge-train.sh" feat/3-broken 2>&1)
 expect "merge-train refuses a train that was not gated green" "8" "$?"
-# The record from the Task 5 green gate was consumed by the red/conflict gates above,
-# so re-gate the good pair before merging.
+echo "$out" | grep -q "no green train recorded" && pass "the ledger refusal names the missing green record" ||
+  fail "ledger refusal lacks the missing-record line: $out"
+# The good pair was gated green in Task 5; the re-gate refreshes its ledger entry against
+# the current base, so the merge below does not depend on main's drift since.
 out=$(bash "$plugin/scripts/gate-train.sh" feat/1-first feat/2-second 2>&1)
 rc=$?
 expect "re-gate of the good pair is green" "0" "$rc"
@@ -2220,11 +2228,14 @@ echo "$out"
 expect "merge-train stops at the blocked PR with exit 7" "7" "$rc"
 echo "$out" | grep -q "PR for feat/10-b is OPEN" && pass "blocked PR is named with its state" ||
   fail "blocked PR state line missing"
+# The merge writes progress on the train's LEDGER entry (ticket #251); the global slot
+# keeps its gate-time rows until the train is fully merged.
+entry10=$(grep -l "feat/10-b" "$work"/home/project/trains/*.txt)
 expect "first row merged, second still pending" \
   "feat/10-a|merged;feat/10-b|pending" \
-  "$(awk '{print $1"|"$4}' "$work/home/project/train-green.txt" | paste -sd';')"
+  "$(awk '{print $1"|"$4}' "$entry10" | paste -sd';')"
 expect "the pending branch's train ref survived the interruption" \
-  "$(awk '$1 == "feat/10-b" {print $3}' "$work/home/project/train-green.txt")" "$(tref feat/10-b)"
+  "$(awk '$1 == "feat/10-b" {print $3}' "$entry10")" "$(tref feat/10-b)"
 [ -n "$(tref feat/10-a)" ] && pass "the lower branch's train ref is still load-bearing" ||
   fail "the lower branch's train ref was deleted although stacked branches were pending"
 git fetch -q origin

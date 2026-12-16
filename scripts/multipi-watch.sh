@@ -635,32 +635,41 @@ PY
 }
 
 # watch_artifact_ms: the newest mtime (ms) of the zero-progress artifact set (0 when none
-# exist): dispatch.json, the gate-train records (gate-last.txt, train-green.txt), reports/
-# (the directory AND every file it holds — in-place edits move the file mtime,
-# additions/removals move the dir's) and the gate leg logs logs/train-*.log (ticket #249:
-# a synchronous gate run writes them leg by leg, so any in-progress gate keeps resetting
-# the streak — pre-fix the triad could not see them and false-fired against every train).
+# exist): dispatch.json, the gate-train records (gate-last.txt, train-green.txt), the
+# per-train ledger <state>/trains/ (ticket #251: a multi-branch merge rewrites its ledger
+# entry per merged branch, so each merged branch resets the streak — pre-fix the set did
+# not follow the ledger and false-fired against a healthy merge), reports/ (the directory
+# AND every file it holds — in-place edits move the file mtime, additions/removals move
+# the dir's) and the gate leg logs logs/train-*.log (ticket #249: a synchronous gate run
+# writes them leg by leg, so any in-progress gate keeps resetting the streak — pre-fix the
+# triad could not see them and false-fired against every train).
 # The deliberately loop-side proxy (ticket #157): daemon-observable without session
 # internals. The logs dir resolves through dl_logs_dir — the SAME resolution gate-train.sh
 # writes through (it honours a configured logs_dir); a dir that does not resolve or exist
 # contributes nothing (the daemon never dies on it).
 watch_artifact_ms() {
-  local d logs best=0 f m
+  local d t dir logs best=0 f m
   # The SESSION's reports folder (spec 2026-12-10-state-dir-variables §4.1); a folder that
   # does not resolve reads as the default (the daemon never dies on it).
   d=$(dl_reports_dir 2>/dev/null) || d="$DL_STATE/reports"
-  for f in "$DL_STATE/dispatch.json" "$DL_STATE/gate-last.txt" "$DL_STATE/train-green.txt" "$d"; do
+  # The per-train ledger dir (ticket #251), resolved through the SAME helper gate-train.sh
+  # writes its entries through.
+  t=$(dl_trains_dir 2>/dev/null) || t="$DL_STATE/trains"
+  for f in "$DL_STATE/dispatch.json" "$DL_STATE/gate-last.txt" "$DL_STATE/train-green.txt" "$d" "$t"; do
     [ -e "$f" ] || continue
     m=$(stat -c %Y "$f" 2>/dev/null || true)
     case "$m" in '' | *[!0-9]*) : ;; *) [ $((m * 1000)) -gt "$best" ] && best=$((m * 1000)) ;; esac
   done
-  if [ -d "$d" ]; then
+  # Every file under reports/ and trains/: an in-place edit moves the file mtime;
+  # additions and removals move the dirs' own mtimes (covered in the loop above).
+  for dir in "$d" "$t"; do
+    [ -d "$dir" ] || continue
     while IFS= read -r f; do
       [ -n "$f" ] || continue
       m=$(stat -c %Y "$f" 2>/dev/null || true)
       case "$m" in '' | *[!0-9]*) : ;; *) [ $((m * 1000)) -gt "$best" ] && best=$((m * 1000)) ;; esac
-    done < <(find "$d" -maxdepth 1 -type f 2>/dev/null)
-  fi
+    done < <(find "$dir" -maxdepth 1 -type f 2>/dev/null)
+  done
   # The gate leg logs (ticket #249): ONLY the train-*.log pattern — an unrelated write
   # under logs/ (a judge log, a stray) must never mask a real zero-progress spin.
   logs=$(dl_logs_dir 2>/dev/null) || logs=""

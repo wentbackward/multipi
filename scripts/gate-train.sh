@@ -41,6 +41,11 @@
 # branches (the conflict branch INCLUDED — it is stacked when the record is written) so the
 # stop-gate and the board can represent the TRAIN state; additive, it carries no new exit-code
 # contract.
+# A GREEN run also writes the PER-TRAIN ledger entry (ticket #251): <state>/trains/<ts>-<key>.txt —
+# the train-green.txt rows plus the base oid in field 5. merge-train.sh accepts against the
+# ledger, so another train's gate run can no longer destroy this train's mergeability.
+# train-green.txt stays the global last-green record (board, stop-gate, dependency check)
+# and the fallback acceptance for a train gated before the ledger existed.
 #
 # Exit: 0 TRAIN GREEN (recorded for merge-train.sh), 1 TRAIN RED (includes gate_setup failure),
 # 2 usage/config (includes a stage usage/config error), 3 rebase conflict (the output names the branch:
@@ -1166,6 +1171,17 @@ fi
 git checkout -q --detach "$DL_REMOTE/$DL_BASE"
 if [ -n "$all_green" ]; then
   printf '%s' "$records" >"$train_file"
+  # Per-train green ledger (ticket #251): one entry per green train, keyed by the base oid
+  # and the ordered branch list; the ts-prefixed name lets the merge pick the newest entry
+  # when a re-gate supersedes one. Another train's run never touches this directory.
+  trains_dir=$(dl_trains_dir)
+  mkdir -p "$trains_dir"
+  # The BASE, not a train branch: the stacking loop leaves base_ref pointing at the LAST
+  # train branch (stack_branch's rebase target) — reading it here would key the entry on
+  # the stacked train's tip. The worktree is detached at the base right above.
+  base_oid=$(git rev-parse "$DL_REMOTE/$DL_BASE")
+  entry="$trains_dir/$(date +%s%3N)-$(dl_train_sig "$base_oid" "$(stacked_csv)").txt"
+  awk -v b="$base_oid" 'NF {print $0, b}' <<<"$records" >"$entry.tmp.$$" && mv "$entry.tmp.$$" "$entry"
   gate_record green - "$(stacked_csv)"
   echo "TRAIN GREEN"
   exit 0

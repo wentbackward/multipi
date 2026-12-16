@@ -4,7 +4,9 @@
 # Usage: merge-train.sh <branch> [<branch> ...]   (the gated branches in gate order; after a stop, the
 #                                                  ones not merged yet, same order)
 #
-# Refuses unless the last gate-train.sh run was GREEN for these branches. For each branch: replay its own
+# Refuses unless a GREEN record exists for these branches: the per-train ledger entry (ticket
+# #251, <state>/trains/ — the newest entry whose pending branches match the request), or, for
+# a train gated before the ledger existed, the global <state>/train-green.txt record. For each branch: replay its own
 # commits onto the current <remote>/<base>, verify the tree equals the gated train-<branch> tree, push it to
 # the branch (with a lease on the head that was gated), create the PR if missing (title and body from the
 # notes file), squash-merge exactly that head (--match-head-commit), confirm the PR is MERGED and delete
@@ -24,14 +26,53 @@ dl_load_config required
 command -v gh >/dev/null 2>&1 || dl_die "gh (GitHub CLI) is not installed"
 gate=$(dl_gate_dir)
 [ -d "$gate" ] || dl_die "no gate worktree at $gate (run gate-train.sh first)"
-train_file=$(dl_train_file)
 delete_branch=$(cfg merge.delete_branch true)
 merge_method=$(cfg merge.method squash)
 
-[ -f "$train_file" ] || { echo "MERGE refused: no green train recorded (run gate-train.sh)"; exit 8; }
-pending=$(awk '$4 != "merged" {printf "%s ", $1}' "$train_file")
-if [ "$pending" != "$* " ]; then
-  echo "MERGE refused: the green train still to merge is: ${pending% }"
+# Acceptance (ticket #251): the PER-TRAIN green ledger — <state>/trains/ holds one entry per
+# green train (the ts-prefixed name sorts chronologically). An interleaved gate run of
+# another train can no longer destroy this train's mergeability. Selection: the NEWEST entry
+# whose PENDING rows match the requested branches exactly, order included. Fallback: the
+# global train-green.txt record — a train gated before the ledger existed keeps today's
+# semantics (an interleaved run overwrote that slot; a mismatching record still refuses).
+legacy_file=$(dl_train_file)
+trains_dir=$(dl_trains_dir)
+matched=""
+train_file=""
+for f in "$trains_dir"/*.txt; do
+  [ -f "$f" ] || continue
+  [ "$(awk '$4 != "merged" {printf "%s ", $1}' "$f")" = "$* " ] || continue
+  [ -n "$matched" ] && matched="$matched"$'\n'
+  matched="$matched$f"
+  train_file="$f"
+done
+if [ -z "$train_file" ] && [ -f "$legacy_file" ]; then
+  pending=$(awk '$4 != "merged" {printf "%s ", $1}' "$legacy_file")
+  [ "$pending" = "$* " ] && train_file="$legacy_file"
+fi
+if [ -z "$train_file" ]; then
+  # No green record for THIS train (rc 8, the pinned refusal family). Name the record the
+  # request relates to when one exists — the newest entry sharing a branch with it, else
+  # the legacy slot ("still to merge", the subset/order shape) — else the plain refusal.
+  # req is captured OUTSIDE the helper: $* inside a function is the FUNCTION's args.
+  req="$* "
+  shares_branch() { # FILE — does any requested branch appear in the record's branch column?
+    awk -v args="$req" 'BEGIN { n = split(args, A, " ") } { for (i = 1; i <= n; i++) if ($1 == A[i]) found = 1 } END { exit !found }' "$1"
+  }
+  named=""
+  for f in "$trains_dir"/*.txt; do
+    [ -f "$f" ] || continue
+    shares_branch "$f" && named="$f"
+  done
+  if [ -z "$named" ] && [ -f "$legacy_file" ] && shares_branch "$legacy_file"; then
+    named="$legacy_file"
+  fi
+  if [ -n "$named" ]; then
+    pending=$(awk '$4 != "merged" {printf "%s ", $1}' "$named")
+    echo "MERGE refused: the green train still to merge is: ${pending% }"
+  else
+    echo "MERGE refused: no green train recorded (run gate-train.sh)"
+  fi
   exit 8
 fi
 
@@ -149,5 +190,16 @@ awk '{print $1}' "$train_file" | while IFS= read -r branch; do
     echo "KEPT train-$branch (delete refused: $reason)"
   fi
 done
-rm -f "$train_file"
+# Retention (ticket #251): a completed merge consumes this train's record(s) — the ledger
+# entry (plus any superseded duplicate from a re-gate) or, on the legacy path, the global
+# slot. The legacy slot goes on the entry path ONLY when it holds this train's record:
+# another train's record must survive this merge (the board stages it).
+if [ -n "$matched" ]; then
+  if [ -f "$legacy_file" ] && [ "$(awk '{print $1}' "$legacy_file")" = "$(awk '{print $1}' "$train_file")" ]; then
+    rm -f "$legacy_file"
+  fi
+  while IFS= read -r f; do rm -f "$f"; done <<<"$matched"
+elif [ -f "$train_file" ]; then
+  rm -f "$train_file"
+fi
 echo "notes kept in $(dl_notes_dir || true)"

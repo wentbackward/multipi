@@ -38,6 +38,13 @@
 # deletion log must not lie); the exit code stays 0 (reruns are idempotent).
 # The scenario store is owner data: it lives outside every worktree and is never touched.
 #
+# The per-train green ledger (<state>/trains/, ticket #251) joins the sweep: an ABANDONED
+# green train's entry is consumed only on a full merge, so it would live forever. Entries
+# older than cleanup.stale_days are reclaimed under the SAME consent — DRYRUN without
+# --apply, removal with. Age is the <ts> name prefix (ms epoch); an unparseable name is
+# KEPT (fail-closed: never delete what cannot be classified). The tracker is never
+# consulted for the sweep — it is age-local.
+#
 # Usage: scripts/cleanup-worktrees.sh [--apply] [repo-root]   (default: $PWD)
 # Exit: 0 done (dry-run or applied; idempotent); 2 usage or config error.
 set -u
@@ -230,5 +237,42 @@ done < <(git worktree list --porcelain | awk '
   $1 == "detached" { print wt "\t" }')
 rm -f "$gh_err_file"
 git worktree prune >/dev/null 2>&1 || true
+
+# Ledger sweep (ticket #251): abandonments accumulate in <state>/trains/ — see the header.
+trains_dir=$(dl_trains_dir)
+entry_swept=0
+entry_kept=0
+if [ -d "$trains_dir" ]; then
+  now_ms=$((now * 1000))
+  limit_ms=$((stale_days * 86400 * 1000))
+  for f in "$trains_dir"/*.txt; do
+    [ -f "$f" ] || continue
+    name=${f##*/}
+    ts=${name%%-*}
+    case $ts in
+      '' | *[!0-9]*)
+        echo "KEPT  $name  (ledger name carries no timestamp — cannot classify)"
+        entry_kept=$((entry_kept + 1))
+        continue
+        ;;
+    esac
+    if [ $((now_ms - ts)) -le "$limit_ms" ]; then
+      entry_kept=$((entry_kept + 1))
+      continue
+    fi
+    if [ "$apply" -eq 1 ]; then
+      if rm -f "$f"; then
+        echo "REMOVED $name  (abandoned green entry, older than ${stale_days}d)"
+        entry_swept=$((entry_swept + 1))
+      else
+        echo "WARN  $name: delete failed (entry survives)"
+      fi
+    else
+      echo "DRYRUN $name  (abandoned green entry, older than ${stale_days}d)"
+    fi
+  done
+  echo "trains ledger: $entry_swept swept, $entry_kept kept"
+fi
+
 echo "cleanup: $removed removed, $dryrun dry-run, $kept kept"
 exit 0

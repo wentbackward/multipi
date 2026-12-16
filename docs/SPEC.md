@@ -956,7 +956,8 @@ own rc 2. The named scripts remain fully standalone.
   the long-tool WAKE, outranking the report wake). It counts K consecutive ticks
   (`MULTIPI_WATCH_STALL_TICKS`, canonical decimal, default 6; 0 = disabled; malformed ⇒
   silent default) where NO loop-state artifact changed. The newest mtime of `dispatch.json`,
-  the gate-train records, `logs/train-*.log` and `reports/` is unchanged.
+  the gate-train records, the `trains/` ledger entries, `logs/train-*.log` and `reports/`
+  is unchanged.
 
   And at least one artifact exists: a loop with no state artifacts has nothing to measure;
   the pre-dispatch phase is the stop gate's business.
@@ -1093,7 +1094,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/gate-train.sh` | 0 green (train recorded) · 1 red (incl. `gate_setup` failure; log kept) · 2 usage/config · 3 rebase conflict (branch named) |
 | `scripts/merge-train.sh` | 0 all merged · 2 usage/config · 3 replay conflict · 4 tree differs from the gated one (re-gate) · 5 notes file missing · 6 branch changed since the gate · 7 PR not merged / gh failed · 8 not gated green |
 | `scripts/scenario-stage.sh` | 0 green (store off: `scenarios skipped`, still 0) · 1 red (invalid/empty store, failing scenarios) · 2 usage/config |
-| `scripts/cleanup-worktrees.sh` | 0 done (dry-run or `--apply`; idempotent) · 2 usage/config. Default DRYRUN; open issues always win; tracker failures keep the worktree (`cannot classify`) |
+| `scripts/cleanup-worktrees.sh` | 0 done (dry-run or `--apply`; idempotent) · 2 usage/config. Default DRYRUN; open issues always win; tracker failures keep the worktree (`cannot classify`); it also sweeps `<state>/trains/` entries older than `cleanup.stale_days` (ticket #251) |
 | `scripts/ledger.sh` | 0 written · 1 nothing to write · 2 usage or config · 3 the ledger on the base does not parse |
 | `scripts/multipi-status.sh` | 0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage / unreadable sidecar |
 | `scripts/multipi-interrupt.sh` | 0 intent queued · 4 bad usage · 5 no live session · 6 no live session to target (kill-and-resume fallback printed) |
@@ -1270,8 +1271,28 @@ reddens the check, fail-closed. The check shares the `prose`
 selector's on/off: `prose: false` removes it entirely — no line, no log file. Writers append
 through `scripts/decision.sh add` (§12); the old entries stay frozen.
 
-Green writes the train record the merge-train verifies against. A branch that ADDs a check gets
-it at the gate only after it lands on main.
+Green writes the train record the merge-train verifies against. Since ticket #251 the record
+is two surfaces: the global slot and a per-train ledger.
+
+A green run writes `<state>/trains/<ts>-<key>.txt`: the `train-green.txt` rows plus the base
+oid in field 5. The key is the first 16 hex of the sha256 of the base oid and the ordered
+branch list. It gives the record a unique name; the ts-prefix gives its chronological place.
+ACCEPTANCE NEVER READS THE KEY: selection is ts-order plus a pending-row match. Merge accepts
+the NEWEST entry whose pending rows match the requested branches exactly, order included.
+The base oid rides in the row's field 5 for operators and guards.
+
+Another train's gate run never touches the directory — the interleaving that destroyed an
+earlier green train's mergeability is gone. The global slot stays the display surface: the
+board, the stop-gate and the dispatch dependency check read it unchanged. It is also the
+acceptance fallback for a pre-ledger train: a pending match accepts it as today, a mismatch
+refuses as today.
+
+A green record whose base has advanced still refuses: the replay and tree-differs checks
+stay authoritative at merge time. A fully merged train's entries are deleted with the
+merge; a re-gate supersedes older entries, the newest wins. An abandoned train's entry is
+reclaimed by `scripts/cleanup-worktrees.sh` once it is older than `cleanup.stale_days`
+(default 14) — DRYRUN without `--apply`, removal with, exactly as for worktrees. A branch
+that ADDs a check gets it at the gate only after it lands on main.
 
 **Post-merge verification** (default ON): `scripts/verify-brief.sh <pre>..<post> [exercise]`
 classifies a merged train against the shared contracts (extension incl. its `.pi` mirror,

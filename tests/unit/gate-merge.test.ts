@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runGateTrain } from "../../extension/src/gate.ts";
 import { runMergeTrain } from "../../extension/src/merge.ts";
@@ -169,3 +170,158 @@ function existsRecord(fx: ReturnType<typeof makeFixture>): boolean {
 		return false;
 	}
 }
+
+// --- ticket #251: the per-train green ledger ------------------------------------
+//
+// The regression these pins prevent: the green record used to be a SINGLE SLOT
+// (<state>/train-green.txt, last gate run wins). ANY train's gate run between a green
+// gate and its merge destroyed that train's mergeability — #193 gated green, #243's red
+// run overwrote the slot, the merge refused "no green train recorded", and the recovery
+// was a full re-gate. The ledger keeps one entry per green train; these pins guard the
+// interleave fix, the fail-closed refusal, and the untouched display slot.
+
+/** Rewrite the fixture's config (the gate reads the working-tree file at run start). */
+function setChecks(fx: ReturnType<typeof makeFixture>, checks: unknown[]) {
+	writeFileSync(path.join(fx.repo, ".devloop.json"), JSON.stringify({ base_branch: "main", checks }));
+}
+
+/** Run the operator board; its rc varies with fixture state — only the render matters. */
+function boardOut(fx: ReturnType<typeof makeFixture>, e: NodeJS.ProcessEnv): string {
+	try {
+		return execFileSync("bash", [path.join(ROOT, "scripts", "multipi-board.sh")], {
+			cwd: fx.repo, env: e, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8",
+		});
+	} catch (err) {
+		const ex = err as { stdout?: string | Buffer; stderr?: string | Buffer };
+		return `${ex.stdout ?? ""}${ex.stderr ?? ""}`;
+	}
+}
+
+test("merge: an interleaved red gate run does not destroy the earlier green train (#251)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }] }));
+	try {
+		const e = env(fx);
+		branch(fx, "feat/1-a", "a.txt", "a\n");
+		notes(fx, "feat/1-a", "feat: a (#1)");
+		branch(fx, "feat/2-b", "b.txt", "b\n");
+		const ga = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(ga.status, "green");
+		// Train B's gate runs RED in between — the witnessed incident shape (#243 over #193).
+		setChecks(fx, ["false"]);
+		const gb = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/2-b"], env: e });
+		assert.equal(gb.status, "red");
+		// The single-slot record is gone; the per-train ledger entry for A must survive it.
+		const out = await runMergeTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(out.exitCode, 0, `interleaved gate run destroyed the green train: ${out.tail}`);
+		assert.equal(out.status, "merged");
+		assert.deepEqual(out.merged, ["feat/1-a"]);
+	} finally { fx.cleanup(); }
+});
+
+test("merge: a train that never went green cannot ride an earlier green record (#251)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }] }));
+	try {
+		const e = env(fx);
+		branch(fx, "feat/1-a", "a.txt", "a\n");
+		notes(fx, "feat/1-a", "feat: a (#1)");
+		branch(fx, "feat/2-b", "b.txt", "b\n");
+		const ga = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(ga.status, "green");
+		setChecks(fx, ["false"]);
+		const gb = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/2-b"], env: e });
+		assert.equal(gb.status, "red");
+		// B never went green: A's surviving entry must NOT enable B (fail-closed, rc 8).
+		const out = await runMergeTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/2-b"], env: e });
+		assert.equal(out.status, "refused");
+		assert.equal(out.exitCode, 8);
+		assert.ok(out.tail.includes("no green train recorded"), out.tail);
+	} finally { fx.cleanup(); }
+});
+
+test("gate: the display slot keeps the last run — gate-last format and the board line (#251)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }] }));
+	try {
+		const e = env(fx);
+		branch(fx, "feat/1-a", "a.txt", "a\n");
+		const lastPath = path.join(fx.dir, "home", "proj", "gate-last.txt");
+		const ga = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(ga.status, "green");
+		// The display slot's format is the board's contract: one key=value line, untouched by #251.
+		const green1 = readFileSync(lastPath, "utf8");
+		assert.match(green1, /^result=green ts=\d+ detail=- logdir=\S+ branches=feat\/1-a\n$/);
+		assert.ok(boardOut(fx, e).includes("gate: GREEN"), "board renders the green run");
+		// Order 1 — green then red: the board shows RED (the LAST run, whatever the result).
+		setChecks(fx, ["false"]);
+		const gr = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(gr.status, "red");
+		assert.match(readFileSync(lastPath, "utf8"), /^result=red ts=\d+ detail=\S+ logdir=\S+ branches=feat\/1-a\n$/);
+		assert.ok(boardOut(fx, e).includes("gate: RED"), "board renders the red run");
+		// Order 2 — red then green: the board shows GREEN.
+		setChecks(fx, [{ name: "unit", command: "true", heavy: false }]);
+		const gg = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(gg.status, "green");
+		assert.match(readFileSync(lastPath, "utf8"), /^result=green ts=\d+ detail=- logdir=\S+ branches=feat\/1-a\n$/);
+		assert.ok(boardOut(fx, e).includes("gate: GREEN"), "board renders the green run again");
+	} finally { fx.cleanup(); }
+});
+
+test("gate: the ledger entry carries the BASE oid in field 5 and the base-derived key (#251)", async () => {
+	// Regression pinned: the stacking loop reassigns base_ref to each train branch, so
+	// reading it after the loop yielded the LAST TRAIN'S TIP — field 5 and the key held
+	// wrong data on every green entry. The contract: field 5 is the base oid, and the
+	// name's key is sha256("<base oid>\n<ordered csv>") truncated to 16 hex.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }] }));
+	try {
+		const e = env(fx);
+		branch(fx, "feat/1-a", "a.txt", "a\n");
+		branch(fx, "feat/2-b", "b.txt", "b\n");
+		const baseOid = sh(fx.repo, "rev-parse", "origin/main").toString().trim();
+		const tip = sh(fx.repo, "rev-parse", "origin/feat/2-b").toString().trim();
+		const gate = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a", "feat/2-b"], env: e });
+		assert.equal(gate.status, "green");
+		const trainsDir = path.join(fx.dir, "home", "proj", "trains");
+		const entries = readdirSync(trainsDir);
+		assert.equal(entries.length, 1, `expected one ledger entry, got: ${entries.join(", ")}`);
+		const rows = readFileSync(path.join(trainsDir, entries[0]), "utf8").trim().split("\n");
+		assert.equal(rows.length, 2);
+		for (const row of rows) {
+			const field5 = row.split(" ")[4];
+			assert.equal(field5, baseOid, `field 5 must be the base oid ${baseOid}, not the train tip ${tip} — got ${field5}`);
+		}
+		const key = createHash("sha256").update(`${baseOid}\nfeat/1-a,feat/2-b`).digest("hex").slice(0, 16);
+		assert.match(entries[0], new RegExp(`^\\d+-${key}\\.txt$`), `entry name must carry the base-derived key ${key}`);
+	} finally { fx.cleanup(); }
+});
+
+test("cleanup: an abandoned ledger entry past stale_days is swept, a young one stays (#251)", async () => {
+	// Regression pinned: a green train that is ABANDONED leaves its <state>/trains/ entry
+	// forever (an entry is consumed only on a FULL merge), and the dispatch check rescans
+	// every entry. cleanup-worktrees.sh reclaims entries past cleanup.stale_days under its
+	// own consent: DRYRUN without --apply, removal with.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }] }));
+	try {
+		const e = env(fx);
+		branch(fx, "feat/1-a", "a.txt", "a\n");
+		branch(fx, "feat/2-b", "b.txt", "b\n");
+		assert.equal((await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e })).status, "green");
+		assert.equal((await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/2-b"], env: e })).status, "green");
+		const trainsDir = path.join(fx.dir, "home", "proj", "trains");
+		const entries = readdirSync(trainsDir);
+		assert.equal(entries.length, 2, "two green trains, two entries");
+		const oldEntry = entries.find((n) => readFileSync(path.join(trainsDir, n), "utf8").startsWith("feat/1-a "))!;
+		const youngEntry = entries.find((n) => n !== oldEntry)!;
+		// Backdate the feat/1-a entry 20 days — past the default 14-day stale window.
+		const suffix = oldEntry.slice(oldEntry.indexOf("-") + 1);
+		const staleName = `${Date.now() - 20 * 86400 * 1000}-${suffix}`;
+		renameSync(path.join(trainsDir, oldEntry), path.join(trainsDir, staleName));
+		const cleanup = (...args: string[]) =>
+			execFileSync("bash", [path.join(ROOT, "scripts", "cleanup-worktrees.sh"), ...args, fx.repo], {
+				cwd: fx.repo, env: e, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8",
+			});
+		assert.ok(cleanup().includes(`DRYRUN ${staleName}`), "dry-run names the stale entry");
+		assert.ok(existsSync(path.join(trainsDir, staleName)), "dry-run removes nothing");
+		cleanup("--apply");
+		assert.ok(!existsSync(path.join(trainsDir, staleName)), "the abandoned entry past stale_days is swept");
+		assert.ok(existsSync(path.join(trainsDir, youngEntry)), "a young entry is kept");
+	} finally { fx.cleanup(); }
+});

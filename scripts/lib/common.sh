@@ -530,8 +530,25 @@ dl_blocked_question_thread() {
 }
 
 # dl_train_file: where gate-train.sh records the last green train (branch, source head, gated head).
+# LEGACY/DISPLAY slot since ticket #251: merge accepts against the per-train ledger below;
+# this file stays the global last-green record the board, the stop-gate and the dispatch
+# dependency check read, and the fallback acceptance for a train gated before the ledger.
 dl_train_file() {
   printf '%s/train-green.txt\n' "$DL_STATE"
+}
+
+# dl_trains_dir: the PER-TRAIN green ledger (ticket #251) — one file per green train,
+# named <ts>-<key>.txt (ts = date +%s%3N, so names sort chronologically). An interleaved
+# gate run of another train never touches this directory.
+dl_trains_dir() {
+  printf '%s/trains\n' "$DL_STATE"
+}
+
+# dl_train_sig BASE_OID CSV: the ledger key — the first 16 hex of sha256("<base_oid>\n<csv>"),
+# CSV the train's branches in gate order, comma-separated. The key pins (branch list, base);
+# acceptance matches the entry's PENDING rows, so a resumed train (base moved) still selects.
+dl_train_sig() {
+  printf '%s\n%s' "$1" "$2" | sha256sum | cut -c1-16
 }
 
 # dl_ensure_gate_worktree: create the gate worktree (detached at the base) if it does not exist yet.

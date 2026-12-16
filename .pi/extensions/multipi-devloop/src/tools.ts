@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
@@ -2528,19 +2528,34 @@ function readFollowups(stateDir: string): Record<string, MergeFollowup> {
 	}
 }
 
-/** The branches the merged-train record (`<state>/train-green.txt`) marks MERGED: field 1 is
- * the branch, field 4 the state — merge-train.sh writes "merged" only after the PR is verified
- * MERGED. The dispatch dependency check's local-first answer (ticket #186): the record covers
+/** The branches the train records mark MERGED: field 1 is the branch, field 4 the state —
+ * merge-train.sh writes "merged" only after the PR is verified MERGED. The scan covers the
+ * global `<state>/train-green.txt` AND the per-train ledger `<state>/trains/` (ticket #251):
+ * merge progress lands on the accepted entry, while the global slot keeps its gate-time rows
+ * until the train is fully merged — reading only the slot would answer a stale "pending".
+ * The dispatch dependency check's local-first answer (ticket #186): the records cover
  * the latest green train; older merges are the tracker's business. */
 function mergedTrainBranches(stateDir: string): Set<string> {
 	const out = new Set<string>();
-	try {
-		for (const line of readFileSync(path.join(stateDir, "train-green.txt"), "utf8").split("\n")) {
-			const f = line.trim().split(/\s+/);
-			if (f.length >= 4 && f[3] === "merged" && f[0]) out.add(f[0]);
+	const scan = (file: string) => {
+		try {
+			for (const line of readFileSync(file, "utf8").split("\n")) {
+				const f = line.trim().split(/\s+/);
+				if (f.length >= 4 && f[3] === "merged" && f[0]) out.add(f[0]);
+			}
+		} catch {
+			/* no record */
 		}
+	};
+	scan(path.join(stateDir, "train-green.txt"));
+	let entries: string[];
+	try {
+		entries = readdirSync(path.join(stateDir, "trains"));
 	} catch {
-		/* no record */
+		entries = [];
+	}
+	for (const e of entries) {
+		if (e.endsWith(".txt")) scan(path.join(stateDir, "trains", e));
 	}
 	return out;
 }
