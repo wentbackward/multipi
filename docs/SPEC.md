@@ -1270,7 +1270,22 @@ reddens the check, fail-closed. The check shares the `prose`
 selector's on/off: `prose: false` removes it entirely — no line, no log file. Writers append
 through `scripts/decision.sh add` (§12); the old entries stay frozen.
 
-Green writes the train record the merge-train verifies against. A branch that ADDs a check gets
+Green writes the train record the merge-train verifies against. Since ticket #251 the record
+is two surfaces: the global slot and a per-train ledger.
+
+A green run writes `<state>/trains/<ts>-<key>.txt`: the `train-green.txt` rows plus the base
+oid in field 5. The key is the first 16 hex of the sha256 of the base oid and the ordered
+branch list; the ts-prefix orders entries chronologically. Merge accepts the NEWEST entry
+whose pending rows match the requested branches exactly, order included. Another train's
+gate run never touches the directory — the interleaving that destroyed an earlier green
+train's mergeability is gone. The global slot stays the display surface: the board, the
+stop-gate and the dispatch dependency check read it unchanged. It is also the acceptance
+fallback for a pre-ledger train: a pending match accepts it as today, a mismatch refuses
+as today.
+
+A green record whose base has advanced still refuses: the replay and tree-differs checks
+stay authoritative at merge time. A fully merged train's entries are deleted with the
+merge; a re-gate supersedes older entries, the newest wins. A branch that ADDs a check gets
 it at the gate only after it lands on main.
 
 **Post-merge verification** (default ON): `scripts/verify-brief.sh <pre>..<post> [exercise]`
