@@ -6676,9 +6676,12 @@ lvwatch MULTIPI_WATCH_STALL_TICKS=3            # n=2
 LV_NOW=$((LV_NOW + 60000)); mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3            # n=3 → due (the train log is 3 min old)
 expect "stall(#249): a quiet logs dir does not suppress the genuine stall (K ticks, the wake fires)" "1" "$(wk_n)"
+# The seq provenance (#243) brackets the kind label with [seq=<ms>.<frac>.<counter>].
+# Pin its presence AND numeric shape: a missing or malformed bracket fails this leg —
+# the stall surface's second guard of #243's refuse-unprovenanced-wake contract.
 expect "stall(#249): the wake line reads 3 ticks — the log-write reset restarted the count" \
-  "ZERO-PROGRESS STALL (multipi-watch): no loop state progress for 3 ticks — last artifact move 3m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
-  "$(wk_first_msg)"
+  "ZERO-PROGRESS STALL [seq=<digits>.<digits>.<digits>] (multipi-watch): no loop state progress for 3 ticks — last artifact move 3m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
+  "$(wk_first_msg | sed -E 's/\[seq=[0-9]+\.[0-9]+\.[0-9]+\]/[seq=<digits>.<digits>.<digits>]/')"
 # The boundary: ONLY the train-*.log pattern joins the set. A fresh unrelated file under
 # logs/ (a judge log, a stray) does NOT reset the streak — widening to all of logs/ would
 # let unrelated writes mask a real zero-progress spin.
