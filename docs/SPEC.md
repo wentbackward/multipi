@@ -1275,13 +1275,16 @@ is two surfaces: the global slot and a per-train ledger.
 
 A green run writes `<state>/trains/<ts>-<key>.txt`: the `train-green.txt` rows plus the base
 oid in field 5. The key is the first 16 hex of the sha256 of the base oid and the ordered
-branch list; the ts-prefix orders entries chronologically. Merge accepts the NEWEST entry
-whose pending rows match the requested branches exactly, order included. Another train's
-gate run never touches the directory — the interleaving that destroyed an earlier green
-train's mergeability is gone. The global slot stays the display surface: the board, the
-stop-gate and the dispatch dependency check read it unchanged. It is also the acceptance
-fallback for a pre-ledger train: a pending match accepts it as today, a mismatch refuses
-as today.
+branch list. It gives the record a unique name; the ts-prefix gives its chronological place.
+ACCEPTANCE NEVER READS THE KEY: selection is ts-order plus a pending-row match. Merge accepts
+the NEWEST entry whose pending rows match the requested branches exactly, order included.
+The base oid rides in the row's field 5 for operators and guards.
+
+Another train's gate run never touches the directory — the interleaving that destroyed an
+earlier green train's mergeability is gone. The global slot stays the display surface: the
+board, the stop-gate and the dispatch dependency check read it unchanged. It is also the
+acceptance fallback for a pre-ledger train: a pending match accepts it as today, a mismatch
+refuses as today.
 
 A green record whose base has advanced still refuses: the replay and tree-differs checks
 stay authoritative at merge time. A fully merged train's entries are deleted with the
