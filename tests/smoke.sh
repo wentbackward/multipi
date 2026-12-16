@@ -6715,7 +6715,7 @@ plant_report_entry() { # plant_report_entry KEY ROLE STATUS — one terminal, un
 }
 lvfresh
 mkstate idle 1000 0 0
-plant_report_entry 42 implementer done
+plant_report_entry 42 implementer "done"
 lvwatch
 expect "watch rc 0: an uncollected terminal report wakes the session" "0" "$LV_RC"
 expect "watch: the exact REPORT LANDED line (numeric key, role, status, the collect instruction)" \
@@ -6747,7 +6747,7 @@ expect "watch: a non-numeric key names plainly (no ticket-number prefix)" \
 # that is absent or matches no consumed intent) without trusting the text at all.
 lvfresh
 mkstate idle 1000 0 0
-plant_report_entry 45 implementer done
+plant_report_entry 45 implementer "done"
 lvwatch
 PROVF=$(wklist | sed -n 1p)
 PROVEMB=$(wk_first_msg | sed -nE 's/.*\[seq=([^]]*)\].*/\1/p')
@@ -6768,7 +6768,7 @@ expect "watch: the tool wake still fires on its own" "1" "$(wk_kind_n tool)"
 # the long tool resolves (advances to a young seq 10); the report lands — the wall window
 # (this WAKE) still suppresses the report wake, on its own axis, with its own reason
 mkstate active 1000 10 1000
-plant_report_entry 43 implementer done
+plant_report_entry 43 implementer "done"
 lvwatch
 expect "watch: a due report inside the 3600 s wall window is suppressed with its reason" "1" "$(grep -cF 'REPORT-SKIP n=43 recent' "$wl" 2>/dev/null)"
 expect "watch: the wall-suppressed report is not injected" "1" "$(wk_n)"
@@ -6860,7 +6860,7 @@ LV_REG="$lvstate/orchestrator-sessions.json"
 # registry says A too, so delivery establishes the TARGET ledger baseline.
 mkstate idle 1000 0 0 "$PA_PID"
 printf '{"schema":1,"sessions":{"sess-A":{"pid":%s,"startedAt":1700000000000}}}\n' "$PA_PID" >"$LV_REG"
-plant_report_entry 71 implementer done
+plant_report_entry 71 implementer "done"
 lvwatch
 expect "retarget rc 0: a due report under the registry target is queued" "0" "$LV_RC"
 expect "retarget log: the first resolution is ledgered as TARGET (the launcher's pid)" "1" "$(grep -cF " TARGET pid=$PA_PID" "$wl" 2>/dev/null)"
@@ -8332,7 +8332,7 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
     pass "hold gate: the settle carries ONE held info line naming the ticket and the reason" || \
     fail "hold info line: $(cat "$HOLDBASE/s1.out")"
   # 2) The blocker's child turns terminal: the hold auto-expires, the nudge returns same turn.
-  holdplant done 0
+  holdplant "done" 0
   holdsettle >"$HOLDBASE/s2.out"
   grep -qF "SETTLE=block" "$HOLDBASE/s2.out" && grep -qF "startable" "$HOLDBASE/s2.out" && \
     grep -qF "#$HOLD_N" "$HOLDBASE/s2.out" && \
@@ -8355,7 +8355,7 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
     pass "board: a hold older than MULTIPI_BOARD_HOLD_MS renders as a Q: HOLD line" || \
     fail "board stale hold: $(grep -F -e holds -e Q: <<<"$HOLD_BOARD_OUT")"
   # 5) The terminal blocker takes the hold OFF the board too (the same expiry rule).
-  holdplant done $(( 6 * 3600 * 1000 ))
+  holdplant "done" $(( 6 * 3600 * 1000 ))
   holdboard
   if ! echo "$HOLD_BOARD_OUT" | grep -qF "holds:"; then
     pass "board: an expired hold (terminal blocker) does not render"
@@ -8364,7 +8364,7 @@ else { console.log("SETTLE=block"); console.log(d.entries[0].content); }
   fi
   # 5b) ticket #184: a hold `until: closed` stays on the board when the blocker's child
   # entry is terminal (jq and no-jq readers agree).
-  holdplant done $(( 6 * 3600 * 1000 ))
+  holdplant "done" $(( 6 * 3600 * 1000 ))
   sed -i 's/}]$/,"until":"closed"}]/' "$HOLD_STATE/loop-holds.json"
   for nj in "" nojq; do
     holdboard $nj
