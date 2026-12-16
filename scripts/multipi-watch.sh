@@ -97,8 +97,12 @@
 #   • Report-landing wake (ticket #133, fire-and-poll dispatch): a child entry that turned
 #     terminal (done/crashed/no-status/interrupted) in <state>/dispatch.json whose generation is NOT in
 #     the ack ledger (<state>/reconcile-seen.json) → one wake intent PER uncollected report:
-#     REPORT LANDED [seq=<seq>] (multipi-watch): #<key> <role> -> <status> — run devloop_status to collect it (act in this turn).
+#     REPORT LANDED [seq=<seq>] (multipi-watch): #<key> <role> -> <status> (landed <age> ago) — run devloop_status to collect it (act in this turn).
 #     (non-numeric keys — review-/analyst-/verifier- — name plainly, the late-report surface's rule).
+#     The landed-age token names the generation's age at compose time (ticket #252). A
+#     wall-axis-deferred wake can land after the orchestrator already collected the report
+#     by direct read. The age lets that receiver name the echo from the text alone. A report
+#     collected outside devloop_status books its generation with `scripts/multipi-ack.sh <key>`.
 #     Priority: the WEDGE and the tool WAKE outrank it (a report stays due — unacked — until
 #     collected, so losing the race only delays it a tick). Dedupe is a SEPARATE axis:
 #     per report (per key+generation, ledgered by `REPORT n=<key> t=<t>` lines in the watch
@@ -601,7 +605,7 @@ report_scan() {
           | select((.value | type) == "object"
                    and ((.value.status? | type) == "string")
                    and .value.status != "running")
-          | ((.value.endedAt? // .value.startedAt? // 0) | if type == "number" then . else 0 end) as $t
+          | ((.value.endedAt? // .value.startedAt? // 0) | if type == "number" then floor else 0 end) as $t
           | select((($sn[.key]) // -1) != $t)
           | [.key, (.value.role? // "?"), .value.status, ($t | tostring)] | @tsv
         ]
@@ -748,7 +752,7 @@ stall_write() {
 # the existing row, with the kill-and-resume fallback printed).
 report_check() {
   local now=$1 pid=$2 reports=$3
-  local rk rr rs rt rid last lw ok ntt msg newlines due_keys tab=$'\t'
+  local rk rr rs rt rid last lw ok ntt msg newlines due_keys rta landed tab=$'\t'
   # Wall axis: a safety wake within the last 3600 s suppresses report wakes for the tick.
   lw=$(lv_last_wake_ts "$log")
   if [ "$lw" -gt 0 ] && [ $((now - lw)) -lt "$WAKE_DEDUPE_WALL_MS" ]; then
@@ -787,7 +791,11 @@ report_check() {
   while IFS=$'\t' read -r rk rr rs rt; do
     [ -n "$rk" ] || continue
     case "$rk" in '' | *[!0-9]*) rid="$rk" ;; *) rid="#$rk" ;; esac
-    msg="REPORT LANDED [seq=__SEQ__] (multipi-watch): ${rid} ${rr} -> ${rs} — run devloop_status to collect it (act in this turn)."
+    # The landed-age token (ticket #252): the generation's age at compose time. The scan
+    # pins t to an integer-ms generation on both readers, so the arithmetic is safe.
+    rta=$((now - rt)); [ "$rta" -lt 0 ] && rta=0
+    landed=" (landed $(lv_human_dur "$rta") ago)"
+    msg="REPORT LANDED [seq=__SEQ__] (multipi-watch): ${rid} ${rr} -> ${rs}${landed} — run devloop_status to collect it (act in this turn)."
     # One intent per report: the inbox holds them independently (multiple reports queue,
     # one intent each), so no append-ordering hazard exists on this channel.
     if lv_write_intent report "$msg" >/dev/null; then

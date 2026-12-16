@@ -6748,7 +6748,7 @@ plant_report_entry 42 implementer "done"
 lvwatch
 expect "watch rc 0: an uncollected terminal report wakes the session" "0" "$LV_RC"
 expect "watch: the exact REPORT LANDED line (numeric key, role, status, the collect instruction)" \
-  "REPORT LANDED [seq=<seq>] (multipi-watch): #42 implementer -> done — run devloop_status to collect it (act in this turn)." \
+  "REPORT LANDED [seq=<seq>] (multipi-watch): #42 implementer -> done (landed 16m ago) — run devloop_status to collect it (act in this turn)." \
   "$(wk_first_msg | wk_seqnorm)"
 expect "watch log: the delivered report wake is ledgered per key+generation" "1" "$(grep -cF 'REPORT n=42 t=999999000000' "$wl" 2>/dev/null)"
 lvwatch
@@ -6810,7 +6810,7 @@ mkstate idle 1000 0 0
 plant_report_entry review-42 code-reviewer crashed
 lvwatch
 expect "watch: a non-numeric key names plainly (no ticket-number prefix)" \
-  "REPORT LANDED [seq=<seq>] (multipi-watch): review-42 code-reviewer -> crashed — run devloop_status to collect it (act in this turn)." \
+  "REPORT LANDED [seq=<seq>] (multipi-watch): review-42 code-reviewer -> crashed (landed 16m ago) — run devloop_status to collect it (act in this turn)." \
   "$(wk_first_msg | wk_seqnorm)"
 # (c-r provenance, #243): seq self-attestation. The composed wake embeds the intent's
 # OWN seq ([seq=<seq>] right after the kind label), and the embedded seq must equal the
@@ -6825,12 +6825,44 @@ PROVF=$(wklist | sed -n 1p)
 PROVEMB=$(wk_first_msg | sed -nE 's/.*\[seq=([^]]*)\].*/\1/p')
 PROVFILE=$(basename "$PROVF" .json); PROVFILE=${PROVFILE%-report}
 expect "watch: the REPORT LANDED wake embeds its intent seq (the seq-carrying template)" \
-  "REPORT LANDED [seq=<seq>] (multipi-watch): #45 implementer -> done — run devloop_status to collect it (act in this turn)." \
+  "REPORT LANDED [seq=<seq>] (multipi-watch): #45 implementer -> done (landed 16m ago) — run devloop_status to collect it (act in this turn)." \
   "$(wk_first_msg | wk_seqnorm)"
 expect "watch: the embedded seq equals the intent file's seq (filename <seq>-<kind>.json)" \
   "$PROVFILE" "$PROVEMB"
 expect "watch: the embedded seq equals the INBOX ledger's seq (the three-way agreement)" \
   "1" "$(awk -v s="$PROVEMB" '$2 == "INBOX" && $3 == "kind=report" && $4 == "seq=" s' "$wl" 2>/dev/null | wc -l)"
+# (c-r echo, ticket #252): the landed-age token self-identifies a deferred wake. The wall
+# axis can defer a report wake past the moment the orchestrator already collected the report
+# by direct read — the generation stays unbooked, the wake fires late. The text names the
+# generation's age, so the receiver needs no forensic step to tell echo from fresh.
+lvfresh
+mkstate idle 1000 0 0
+plant_report_entry 46 implementer "done"
+lvwatch
+expect "echo(#252): the wake names the generation's landed age (16m — the fixture's gap)" \
+  "1" "$(wk_first_msg | grep -cF '(landed 16m ago)')"
+# The age tracks the generation, not a constant: a 2h-old generation names 2h0m.
+lvfresh
+printf '{"47":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999992800000,"status":"done","endedAt":999992800000,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+rm -f "$lvstate/reconcile-seen.json"
+mkstate idle 1000 0 0
+lvwatch
+expect "echo(#252): a 2h-old generation names its age — echo and fresh are told apart from the text alone" \
+  "1" "$(wk_first_msg | grep -cF '(landed 2h0m ago)')"
+# (c-r float, #252): a hand-built entry with a FLOAT endedAt — real writers store integer ms.
+# The jq reader floors it, the integer generation contract both readers share. The age
+# arithmetic stays integer, and the ledger marker is the integer generation.
+lvfresh
+mkstate idle 1000 0 0
+printf '{"52":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999000000.5,"status":"done","endedAt":999999000000.7,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+rm -f "$lvstate/reconcile-seen.json"
+lvwatch
+expect "float(#252): the float-ended entry wakes once, ledgered on the INTEGER generation" \
+  "1" "$(awk '$2 == "REPORT" && $3 == "n=52" && $4 == "t=999999000000"' "$wl" 2>/dev/null | wc -l)"
+lvwatch
+expect "float(#252): the repeat is suppressed (the integer marker matches the scan)" \
+  "1" "$(grep -cF 'REPORT-SKIP n=52 seen' "$wl" 2>/dev/null)"
+lvfresh
 # Wall axis: a WAKE within the last 3600 s suppresses a due report wake (one wake per hour, the
 # safety wakes' own axis — a report is surfaced at the next stop-gate turn if the wall holds).
 lvfresh
@@ -6922,7 +6954,7 @@ lvfresh
 # the per-pty capture pins of the paste era (which pinned a channel that could never
 # deliver) are deleted. Targets are LIVE PROCESSES now: plain sleeps stand in for
 # sessions; no pty, no stty, no typescripts.
-R71="REPORT LANDED [seq=<seq>] (multipi-watch): #71 implementer -> done — run devloop_status to collect it (act in this turn)."
+R71="REPORT LANDED [seq=<seq>] (multipi-watch): #71 implementer -> done (landed 16m ago) — run devloop_status to collect it (act in this turn)."
 sleep 20 & PA_PID=$!; sleep 20 & PB_PID=$!
 sleep 0.3
 lvfresh
