@@ -13,14 +13,13 @@ and act on them.
 
 ## 0. Start of a session (always, first)
 
-1. **Ledger first (restart):** when `docs.prd` is set, read the ledger on the base FIRST — the
-   resolved `docs.ledger` file at the tip of the base branch (e.g.
-   `git show origin/main:docs/PROGRESS.md`). It is the ground truth of what is BUILT (the
-   `[x]` rows), what is TICKETED (the ` — #<n>` rows still open) and what is the GAP (the
-   unnumbered `- [ ]` rows). The labels, `dispatch.json` and `HANDOFF.md` then describe only
-   the work IN FLIGHT. When the ledger does NOT exist on the base, the loop has not seeded
-   yet — Phase 0 self-seeding (step 7) is the path. Drive the next slice per §1.1's ledger
-   slicing.
+1. **Ledger first (restart):** when `docs.prd` is set, read the ledger on the base FIRST.
+   It sits at the resolved `docs.ledger` path on the base branch
+   (`git show origin/<base>:<path>`). The ledger is the ground truth of the build: `[x]`
+   rows are BUILT, numbered rows are TICKETED, unnumbered `- [ ]` rows are the GAP.
+   The labels, `dispatch.json` and `HANDOFF.md` then describe only the work IN FLIGHT.
+   No ledger on the base means no seed yet — run the Phase 0 self-seeding (step 7),
+   then drive the next slice per §1.1's ledger slicing.
 2. Read `AGENTS.md`, the spec it names, `.devloop.json`, `docs/DECISIONS.md` and the repo's spec docs.
 3. `devloop_status` — in-flight children, open tickets with their `dl/` labels, capacity, last green
    gate. It RECONCILES as it runs: a child whose pid is dead is re-marked `crashed` (its slot frees
@@ -40,7 +39,7 @@ and act on them.
 6. If `.devloop.json` is missing or `scripts/doctor.sh` reports MISSING items, run the `devloop-setup`
    skill before anything else.
 7. **Self-seeding (Phase 0):** if there are NO open tickets and the spec named by `AGENTS.md`
-   exists, the loop seeds itself: dispatch the analyst on the spec (§1.1), raise the tickets it
+   exists, the loop seeds itself. Dispatch the analyst on the spec (§1.1), raise the tickets it
    plans, and continue. The user never has to pre-populate the board.
 
 ## 1. Tickets
