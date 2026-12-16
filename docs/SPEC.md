@@ -1012,6 +1012,13 @@ own rc 2. The named scripts remain fully standalone.
   As `--daemon` (auto-started by TUI sessions, single-instance pidfile) it ticks
   on a cadence (`MULTIPI_WATCH_NOW_MS` seam). The one-shot rc table is untouched by all of
   this.
+
+  **Gate leg logs join the stall artifact set** (ticket #249). The newest mtime now also
+  covers `logs/train-*.log` — the gate writes them leg by leg during a synchronous run.
+  Pre-fix the triad could not see them, so every 7-10 min gate window false-fired the
+  stall wake. The logs dir resolves through the gate's own `logs_dir` config. Only the
+  `train-*.log` pattern counts: an unrelated write under `logs/` must not mask a real
+  zero-progress spin.
 - `multipi-board.sh` — the one-glance dashboard for a human product owner: pure-read,
   offline-friendly (gh degrades to a local-only render). rc 0 nothing needs the human · 1 ≥1
   `dl/blocked` (rendered first, with its question) · 2 last gate RED, an over-bound child,
