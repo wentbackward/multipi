@@ -533,3 +533,74 @@ test("#191 lint: an unresolvable docs path REPLACES the mode checks — one erro
 		assert.deepEqual(lintPlan(parsePlan(FIRST_SLICE_PLAN), { specHeadings: PRD_HEADS, docsError: docs.error }), [docs.error]);
 	} finally { fx.cleanup(); }
 });
+
+// ---- ticket #192: ONE `Ledger:` grammar on both parser sides ----------------------------
+//
+// This excerpt is quoted identically in the smoke leg of tests/smoke.sh (the "shared
+// Ledger: grammar" section of the ledger writers): the lint's named rows and the seed's
+// numbered rows must agree string for string. The regressions these guard: the two readers
+// classifying the same `Ledger:` line differently (a row numbered on one side, a gap forever
+// on the other), the trailing-whitespace near-miss drifting (the trim exists on one side
+// only), and a refused near-miss value numbering a row the lint rejects.
+
+const GRAMMAR_HEADS = ["World generation", "Water", "Inventory"];
+const GRAMMAR_EXCERPT = [
+	"# Plan — the shared Ledger: grammar excerpt",
+	"",
+	"## Ledger",
+	"",
+	"## World generation",
+	"- [ ] Terrain is generated from a seed",
+	"- [ ] Caves appear below layer 10",
+	"- [ ] Ores are placed by depth",
+	"",
+	"### Water",
+	"- [ ] Lakes form in low terrain",
+	"",
+	"## Inventory",
+	"- [ ] Items stack to 64",
+	"",
+	ticket("Build caves", "Ledger: Caves appear below layer 10"),
+	ticket("Carve lakes", "Ledger: Lakes form in low terrain\nLedger: Items stack to 64"),
+	ticket("Quiet helper", "Ledger: none"),
+	ticket("Stock shelves", "Ledger: No such row anywhere"),
+	ticket("Polish gems", "Ledger: - [ ] Caves appear below layer 10"),
+	// The trailing whitespace under the value IS the near-miss (three spaces, deliberate):
+	// both readers trim it to the bare row text.
+	"## Ticket: Set the weather",
+	"",
+	"Why: it is needed.",
+	"",
+	"- [ ] it works",
+	"Ledger: Terrain is generated from a seed   ",
+	"Depends on: none",
+	"Size: S",
+	"Visual: no",
+	"",
+	"## Out of scope",
+	"- sync",
+	"",
+].join("\n");
+
+test("#192 the shared grammar excerpt: the lint names exactly the rows the seed numbers, per string", () => {
+	const p = parsePlan(GRAMMAR_EXCERPT);
+	// Per-string named values (`Ledger: none` yields none — the seed reader emits nothing):
+	assert.deepEqual(
+		p.tickets.map((t) => [t.title, t.ledgerLines.filter((v) => !/^none([^a-z0-9]|$)/i.test(v))]),
+		[
+			["Build caves", ["Caves appear below layer 10"]],
+			["Carve lakes", ["Lakes form in low terrain", "Items stack to 64"]],
+			["Quiet helper", []],
+			["Stock shelves", ["No such row anywhere"]],
+			["Polish gems", ["- [ ] Caves appear below layer 10"]],
+			["Set the weather", ["Terrain is generated from a seed"]],
+		],
+		"the per-string named values drifted — keep this excerpt quote-identical to tests/smoke.sh",
+	);
+	// The two refused strings error and name no row; the trimmed-whitespace value is
+	// accepted — the smoke leg numbers "Terrain is generated from a seed" for it.
+	assert.deepEqual(lintPlan(p, { specHeadings: GRAMMAR_HEADS, ledger: { mode: "first" } }), [
+		'ticket "Stock shelves": `Ledger:` names "No such row anywhere", which is no row of the plan\'s `## Ledger` section',
+		'ticket "Polish gems": `Ledger:` value "- [ ] Caves appear below layer 10" carries a checkbox — the value is the requirement text verbatim (the exact string after the `- [ ] ` prefix)',
+	]);
+});
