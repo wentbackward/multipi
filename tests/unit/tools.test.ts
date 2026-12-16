@@ -965,6 +965,107 @@ test("status renders children, tickets and the gate record", async () => {
 	} finally { fx.cleanup(); }
 });
 
+// --- the ## Ledger render (ticket #193): docs.prd set ⇒ per-section done/merged
+// state, the gap count and the path; unset ⇒ absent; unreadable/unparseable ⇒ one
+// warning line — status never fails on the ledger.
+
+const ledgerCfg = () => JSON.stringify({ base_branch: "main", docs: { prd: ["PRD.md"], ledger: "docs/PROGRESS.md" } });
+
+/** The spec-ledger fixture shape (the tests/fixtures ledger-example content): three row
+ * sections (1/3, 0/1, 0/2 merged, 3 gaps) and one note-only section that carries no state. */
+const LEDGER_FIXTURE = [
+	"# Progress — PRD.md",
+	"<!-- multipi:ledger prd=PRD.md -->",
+	"",
+	"## World generation",
+	"- [x] Terrain is generated from a seed — #12",
+	"- [ ] Caves appear below layer 10 — #13",
+	"- [ ] Ores are placed by depth",
+	"",
+	"### Water",
+	"- [ ] Lakes form in low terrain — #15",
+	"",
+	"## Inventory",
+	"- [ ] Items stack to 64 — #14",
+	"- [ ] (new) Sort the inventory by type",
+	"",
+	"## Out of scope",
+	"- Multiplayer — PRD §9 \"Future\"",
+	"",
+].join("\n");
+
+function writeLedgerFixture(fx: ReturnType<typeof makeFixture>, text: string): void {
+	mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
+	writeFileSync(path.join(fx.repo, "docs", "PROGRESS.md"), text);
+}
+
+test("status renders the ## Ledger section with per-section state, the gap count and the path (#193)", async () => {
+	const fx = makeFixture(ledgerCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		writeLedgerFixture(fx, LEDGER_FIXTURE);
+		const res = await call(ctx, "devloop_status", {});
+		assert.equal(res.isError ?? false, false, textOf(res));
+		const t = textOf(res);
+		assert.ok(t.includes("## Ledger"), `the section renders when docs.prd is set: ${t}`);
+		assert.ok(t.includes("ledger: docs/PROGRESS.md — gaps: 2"), `the path and the gap count render: ${t}`);
+		assert.ok(t.includes("- World generation: 1/3 merged"), `a partially merged section renders n/m: ${t}`);
+		assert.ok(t.includes("- Water: 0/1 merged"), `the ### subsection renders: ${t}`);
+		assert.ok(t.includes("- Inventory: 0/2 merged"), `the gap-only section renders 0/m: ${t}`);
+		assert.ok(!t.includes("Out of scope"), `the note-only section carries no state line: ${t}`);
+	} finally { fx.cleanup(); }
+});
+
+test("status renders a fully merged section as done (#193)", async () => {
+	const fx = makeFixture(ledgerCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		writeLedgerFixture(fx, "## Engine\n- [x] Core runs — #1\n- [x] Core is tested — #2\n");
+		const t = textOf(await call(ctx, "devloop_status", {}));
+		assert.ok(t.includes("- Engine: done"), `every row [x] renders done: ${t}`);
+		assert.ok(t.includes("gaps: 0"), `a fully merged ledger carries no gaps: ${t}`);
+	} finally { fx.cleanup(); }
+});
+
+test("status carries no ## Ledger section when docs.prd is unset (#193)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const t = textOf(await call(ctx, "devloop_status", {}));
+		assert.ok(!t.includes("## Ledger"), `the section stays absent when the feature is dormant: ${t}`);
+	} finally { fx.cleanup(); }
+});
+
+test("status degrades an unparseable ledger to one warning line — never fails (#193)", async () => {
+	const fx = makeFixture(ledgerCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		writeLedgerFixture(fx, "just prose, no ledger structure\n");
+		const res = await call(ctx, "devloop_status", {});
+		assert.equal(res.isError ?? false, false, "an unparseable ledger never fails the status");
+		const t = textOf(res);
+		assert.ok(t.includes("## Ledger"), "the section still renders (degraded)");
+		assert.match(t, /ledger: docs\/PROGRESS\.md — unparseable at line 1:/, `the warning names the line: ${t}`);
+	} finally { fx.cleanup(); }
+});
+
+test("status notes an absent ledger as not seeded yet — the normal phase-0 state (#193)", async () => {
+	const fx = makeFixture(ledgerCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const res = await call(ctx, "devloop_status", {});
+		assert.equal(res.isError ?? false, false, "an absent ledger never fails the status");
+		const t = textOf(res);
+		assert.ok(t.includes("## Ledger"), "the section still renders (degraded)");
+		assert.ok(t.includes("ledger: docs/PROGRESS.md — not seeded yet"), `the absent ledger reads as phase-0: ${t}`);
+	} finally { fx.cleanup(); }
+});
+
 test("status focused render drops historical done children; scope=full returns the full table (#167)", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
 	setupEnv(fx);

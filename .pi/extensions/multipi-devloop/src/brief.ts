@@ -73,6 +73,10 @@ export interface ImplementerBriefInput {
 	outstandingReview?: OutstandingReview;
 	/** Repo path of the design direction file, when it exists on the base (spec 2026-12-09 §4.4). */
 	designDirection?: string;
+	/** The resolved ledger path (repo-relative) when `docs.prd` is set AND the ledger exists
+	 * on the base (ticket #193): the brief then carries the tick-before-final-commit rule.
+	 * Omitted when the feature is dormant or the base has no ledger (the phase-0 state). */
+	ledger?: string;
 	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
 	style?: string;
 }
@@ -143,9 +147,21 @@ round, and verify-only reports are disallowed as fix-round outcomes. Cite each f
 address (finding + its commit) in a "## Findings addressed" section of your final report.
 `
 		: "";
+	// The ledger tick instruction (#193): the ledger on the base makes the implementer a
+	// writer of one row — tick it before the final commit, rc 1 is a normal outcome.
+	const ledgerBlock = i.ledger
+		? `
+## Spec ledger — tick your rows before the final commit
+The spec ledger lives at \`${i.ledger}\` (it exists on the base). Before your final commit run
+\`scripts/ledger.sh tick ${i.ticket}\` in this worktree: it flips \`[ ]\` to \`[x]\` on the
+ledger rows carrying \` — #${i.ticket}\` — and nothing else in the ledger changes. Commit the
+changed ledger row together with your work. rc 1 ("nothing to tick") is a NORMAL outcome for
+a ticket with no ledger row — report it and continue.
+`
+		: "";
 	const styleBlock = i.style ? `${i.style}\n\n` : "";
 	return `Implement ticket #${i.ticket}: ${i.title}
-${review}${reviewMission}
+${review}${reviewMission}${ledgerBlock}
 ## Grounds you were given (from the orchestrator — authoritative)
 - Worktree: ${i.worktree}   (branch ${i.branch}, based on ${base})
 - Notes file (outside git, do NOT commit): ${i.notes}

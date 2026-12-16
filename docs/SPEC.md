@@ -227,9 +227,13 @@ branch with an open, unmerged PR closes that PR without merging** — an already
 unaffected by branch deletion. A PR closed that way must be reopened (or re-created) and
 re-merged before its issue is closed (observed on #55; `docs/LEARNINGS.md`).
 
-Restart-recovery: every session start reads AGENTS.md, the spec, `.devloop.json`,
-`docs/DECISIONS.md`, then `devloop_status` — labels, worktrees and the dispatch state say where
-every ticket stands; interrupted children re-dispatch into the same worktree.
+Restart-recovery: every session start reads AGENTS.md, the spec, `.devloop.json` and `docs/DECISIONS.md`.
+Then it calls `devloop_status` — labels, worktrees and the dispatch state say where every
+ticket stands; interrupted children re-dispatch into the same worktree. With `docs.prd` set,
+the FIRST restart read is the ledger on the base (skill §0 step 1, ticket #193). It says what
+is built, what is ticketed and what is the gap. The labels, `dispatch.json` and `HANDOFF.md`
+then describe only the work in flight. A base without the ledger runs the Phase 0 self-seeding,
+and the next slice follows the ledger slicing (skill §1.1).
 
 ## 6. Configuration
 
@@ -425,6 +429,19 @@ in `$logs/train-ledger.log` (the same per-check log pattern, located through the
 field of `gate-last.txt`) and on the gate output; `docs.prd` unset skips it with one line in
 BOTH places. An unresolvable `docs.ledger` placeholder is a RED CHECK (the gate's rc 1), not
 the gate's config exit 2 — the exit table is pinned and the docs surface is a check surface.
+
+**The ledger surfaces** (ticket #193). The implementer brief carries the tick rule when
+`docs.prd` is set and the resolved ledger exists on the base. The child runs
+`scripts/ledger.sh tick <n>` in its worktree before the final commit. It carries the changed
+ledger row in that commit; nothing else in the ledger changes. rc 1 ("nothing to tick") is
+the normal outcome for a ticket with no row.
+
+`devloop_status` renders a `## Ledger` section whenever `docs.prd` is set. It names the
+ledger path and the gap count. Each section renders `done` (every row `[x]`) or `n/m merged`;
+a rowless section renders nothing. An absent, unreadable or unparseable ledger degrades to
+one warning line; the status never fails on it. The board shows the same per-section state
+beside the tickets, from the same shared parse. An absent ledger reads `not seeded yet`;
+`docs.prd` unset keeps both surfaces silent; the board's rc contract is untouched.
 
 The rebase rule `ledger-row-union` (next to `decisions-chronological-union` and
 `smoke-additive-both`) covers the resolved ledger path when both sides change it: the result

@@ -97,6 +97,29 @@ test("implementer brief carries the latest ticket comment verbatim", () => {
 	assert.ok(!plain.includes("Latest ticket comment"), "no section without a comment");
 });
 
+// --- the ledger tick instruction (#193): the ledger on the base makes the brief
+// carry the tick-before-final-commit rule; without it the brief says nothing.
+
+test("implementer brief instructs the ledger tick before the final commit when the ledger rides the base (#193)", () => {
+	const brief = assembleImplementerBrief({
+		ticket: 7, title: "T", worktree: "/w", branch: "b", notes: "/n.md", fastCheck: "true",
+		heavy: "/h", remote: "origin", baseBranch: "main", portRange: [9000, 9009],
+		ledger: "docs/PROGRESS.md",
+	});
+	for (const needle of ["scripts/ledger.sh tick 7", "docs/PROGRESS.md", "final commit", "nothing to tick", "NORMAL"]) {
+		assert.ok(brief.includes(needle), `brief missing: ${needle}`);
+	}
+	assert.ok(brief.includes("— #7"), "the brief names the row suffix the tick flips");
+});
+
+test("implementer brief carries no ledger instruction without ledger context (#193)", () => {
+	const brief = assembleImplementerBrief({
+		ticket: 7, title: "T", worktree: "/w", branch: "b", notes: "/n.md", fastCheck: "true",
+		heavy: "/h", remote: "origin", baseBranch: "main", portRange: [9000, 9009],
+	});
+	assert.ok(!brief.includes("ledger"), "docs.prd unset or no ledger on the base: the brief stays silent");
+});
+
 // --- review mission (#172): an outstanding non-APPROVE verdict IS the mission ---
 
 test("parseReviewVerdict takes the last VERDICT line, ignoring body quotes and usage footers", () => {
