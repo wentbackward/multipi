@@ -3,6 +3,7 @@
   "remote": "origin",
   "fast_check": "npx tsc --noEmit",
   "format": null,
+  "docs": { "prd": "docs/SPEC.md", "ledger": "docs/PROGRESS.md" },
   "checks": [
     {
       "name": "ts",
