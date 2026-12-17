@@ -1157,7 +1157,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/policy-shims/{git,gh}` | 126 denied, asked without a live approval token, or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable). Anything else is the real binary's own exit — an ask WITH a live token execs it (ticket #225) |
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or `prose: false` — the off-switch checks nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
-| `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure. rc 1 is exclusively a content refusal; an IO error never impersonates it. |
+| `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure, including a stamped child (`MULTIPI_CHILD=1`) running from the main checkout — the refusal names the checkout and the journal by absolute path, and nothing is written (ticket #281). rc 1 is exclusively a content refusal; an IO error never impersonates it. |
 | `scripts/docs-archive.sh` | 0 done (dry run or `--apply`; idempotent — a within-budget journal moves nothing). 2 usage or config (bad arguments; not inside a repository; no .devloop.json; `prose: false`; a missing journal; a malformed `prose.decision_entries`; a newest-first journal). `docs.decisions` cannot resolve: an unresolved placeholder names the key and the variable, a resolved path outside the repository is refused. 3 verification failed (the byte-identity check reddened; nothing written) |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
 
@@ -1181,7 +1181,7 @@ is the authoritative inventory; AGENTS.md points here for the seam detail instea
 | `MULTIPI_LOCK_DIR` | all | heavy-slot lock dir override |
 | `MULTIPI_HEAVY_SLOTS` | loop-spawned processes | heavy.sh slot-count override (defaults to `heavy.slots`, 2) |
 | `MULTIPI_NO_JQ` | all | force the python3 fallback in the shared JSON readers (`jq` first when installed) |
-| `MULTIPI_CHILD` | child | child isolation marker (extension registers nothing) |
+| `MULTIPI_CHILD` | child | child isolation marker (extension registers nothing; `scripts/decision.sh` refuses a stamped child writing from the main checkout — ticket #281) |
 | `MULTIPI_CHILD_ROLE` | child | guarded-role marker (guard-only extension loads) |
 | `MULTIPI_STAGE_NAME` / `MULTIPI_STAGE_TICKET` / `MULTIPI_STAGE_BASE` | stage `prepare` | the stage name, the ticket number, the base branch (§8 "Review stages") |
 | `MULTIPI_STAGE_OUT` | stage `prepare` | a fresh directory `<logs_dir>/stage-<name>-<ticket>/`; its files are the stage inputs the child's brief lists |

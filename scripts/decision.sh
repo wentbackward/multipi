@@ -5,7 +5,9 @@
 # Appends ONE entry at the end of the RESOLVED journal — `docs.decisions` when the config
 # sets one, else <repo-root>/docs/DECISIONS.md — in the journal's grammar:
 # `- YYYY-MM-DD — #<n> <text>`. In a linked worktree the entry lands in the CHECKOUT's
-# copy of the journal — the ledger's tick precedent — so it rides the child's branch. The
+# copy of the journal — the ledger's tick precedent — so it rides the child's branch. A
+# stamped child (MULTIPI_CHILD) that runs from the MAIN checkout is refused (rc 2) —
+# its journal copy belongs to its linked worktree (ticket #281). The
 # date is today, or MULTIPI_DECISION_NOW when that seam is set (a YYYY-MM-DD date — tests
 # pin the journal date without a day wait; malformed is a usage error, empty counts as
 # unset).
@@ -30,7 +32,9 @@
 #     text that is not one line; a malformed MULTIPI_DECISION_NOW; not inside a git
 #     repository; no .devloop.json; no node or no engine; an unresolvable docs.decisions
 #     placeholder (the error names the key and the variable); a journal that cannot be
-#     read or written (an IO failure — rc 1 stays exclusively a content refusal)
+#     read or written (an IO failure — rc 1 stays exclusively a content refusal); a
+#     stamped child writing from the main checkout (the refusal names the checkout and
+#     the journal by absolute path — ticket #281)
 set -u
 
 die() { echo "decision: $1" >&2; exit 2; }
