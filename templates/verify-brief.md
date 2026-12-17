@@ -16,7 +16,8 @@ the session repo, the gate worktree and the loop's state are read-only for you.
 3. **Full `make check`** in the clone (tsc, unit, smoke, hygiene, shellcheck per the
    clone's Makefile): record each check's rc and its summary line.
 4. **Doctor on the clone:** `scripts/doctor.sh`; record the rc and every ok / MISSING /
-   PROBLEM line.
+   PROBLEM line. The step-2 scrub makes a `MISSING policy shims on PATH` line expected;
+   the verdict rules below classify it.
 5. **Install into a throwaway repo:** create a fresh empty git repo under `$tmp`, run
    `scripts/install.sh` there FROM THE CLONE, then run `scripts/doctor.sh` there, and
    confirm the installed copies are BYTE-IDENTICAL mirrors of the clone's sources — for
@@ -34,7 +35,15 @@ the session repo, the gate worktree and the loop's state are read-only for you.
   commands count too).
 - Conclude with EXACTLY one line, before your final STATUS line:
   `VERIFICATION: PASS` or `VERIFICATION: FAIL — <which expectation broke, with evidence>`.
-  PASS only if every check is green, both doctors are clean, every mirror pair is
-  byte-identical, and the exercise held.
+  PASS only if every check is green, both doctors are clean of train-caused defects,
+  every mirror pair is byte-identical, and the exercise held.
+- A step-mandated environmental state is not a defect. Step 2 scrubs the policy shims
+  off PATH, so `scripts/doctor.sh` necessarily reports a `MISSING policy shims on PATH`
+  line on a scrubbed PATH. Its rc counts that line. The line — and the rc it causes —
+  are procedural; any state a step mandates is exempt from the PASS bar the same way.
+- Prove a non-ok line is procedural before you exempt it: the control run. Under an
+  identical scrub, clone the BASE commit and rerun the failing step. Identical rc and
+  identical non-ok lines on the base show the line is procedural, not train-attributable.
+  Any other non-ok line is a FAIL.
 - Clean up: remove `$tmp` (every throwaway dir and repo inside it) and confirm the
   removal.

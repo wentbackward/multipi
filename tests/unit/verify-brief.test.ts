@@ -57,6 +57,25 @@ test("the standard brief template holds the fixed steps of the clean-environment
 	}
 });
 
+test("the brief template separates step-mandated doctor lines from the FAIL bar", () => {
+	// #278: step 2 scrubs the policy shims off PATH, so doctor.sh necessarily reports a
+	// MISSING policy shims on PATH line. Without the exemption, every verifier re-derives
+	// the adjudication, and a strict reading FAILs a healthy train over a scrub artifact
+	// (the #273 train hit exactly this and resolved it by a base-commit control run).
+	for (const [needle, what] of [
+		["MISSING policy shims on PATH", "the doctor line the step-2 scrub necessarily induces"],
+		["procedural", "the classification of a step-mandated line"],
+		["train-attributable", "what a procedural line is not"],
+		["control run", "the adjudication technique, named rather than re-derived"],
+		["BASE commit", "the control run clones the base commit"],
+		["identical scrub", "the control reproduces the exact scrubbed environment"],
+		["clean of train-caused defects", "the PASS bar keys on train-caused defects"],
+		["exempt from the PASS bar", "the exclusion covers any state a step mandates"],
+	] as const) {
+		assert.ok(TEMPLATE.includes(needle), `the brief template must carry: ${what} (${needle})`);
+	}
+});
+
 test("the brief template carries exactly the four per-train render placeholders", () => {
 	const found = [...TEMPLATE.matchAll(/\{\{[A-Z_]+\}\}/g)].map((m) => m[0]).sort();
 	assert.deepEqual(found, ["{{EXERCISE}}", "{{RANGE}}", "{{REPO_URL}}", "{{TOUCHED}}"]);
