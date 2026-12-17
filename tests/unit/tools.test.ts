@@ -4288,6 +4288,9 @@ test("dispatch with children.preamble unset probes nothing at the gate: no pream
 		assert.equal(res.isError ?? false, false, textOf(res));
 		await waitTerminal(ctx, String(n));
 		const attempted = reads.join(", ");
+		// Positive control (review-306): both negatives below pass vacuously when the spy
+		// intercepts nothing. Require the spy to have RECORDED something before trusting its silence.
+		assert.ok(reads.length > 0, "the read spy recorded nothing — it is not intercepting");
 		assert.ok(!reads.includes(path.join(fx.repo, "AGENTS.md")),
 			`the gate re-read the root AGENTS.md with no preamble configured; attempted: ${attempted}`);
 		assert.ok(!reads.some((p) => p.includes("preamble")),
