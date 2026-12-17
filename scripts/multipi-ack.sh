@@ -18,15 +18,20 @@
 # legacy entries — the same rule as the watcher's scan and the status surface. A running
 # entry has no terminal generation yet: it refuses (rc 2).
 #
-# The ledger write mirrors the extension's ackTerminals discipline: write-only-on-change
-# and atomic (tmp+rename). A CORRUPT seen ledger is refused, never rewritten: rewriting it
-# would drop the other entries' bookings and re-fire their wakes. Requires python3 (the
-# flat-map merge — the watcher's own JSON-fallback dependency).
+# The ledger write mirrors the extension's ackTerminals discipline: write-only-on-change,
+# atomic (tmp+rename) AND serialised under the extension's OWN lock
+# (<state>/reconcile-seen.json.lock — the O_EXCL lock ackTerminals takes, state.ts).
+# Parallel sessions are the threat model the extension names. A bounded-retry acquisition
+# (10 s window, the lockedJson discipline) keeps a concurrent devloop_status ack and this
+# CLI ack from interleaving into a lost booking. A CORRUPT seen ledger is refused, never
+# rewritten: rewriting it would drop the other entries' bookings and re-fire their wakes.
+# Requires python3 (the flat-map merge — the watcher's own JSON-fallback dependency).
 #
 # Exit codes (contract — docs/SPEC.md §12):
 #   0  booked (or already booked — idempotent; an all-known ack rewrites nothing)
 #   2  usage or unbookable: no key, unknown key, entry still running, missing or
-#      unreadable dispatch state, corrupt seen ledger (nothing is half-written)
+#      unreadable dispatch state, corrupt seen ledger, or the ledger lock held past the
+#      10 s window (nothing is half-written)
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -57,7 +62,7 @@ SN="$DL_STATE/reconcile-seen.json"
 command -v python3 >/dev/null 2>&1 || dl_die "python3 is required to book the ack"
 
 python3 -I - "$ST" "$SN" "$KEY" <<'PY'
-import json, os, sys
+import json, os, sys, time
 
 st_path, sn_path, key = sys.argv[1], sys.argv[2], sys.argv[3]
 
@@ -89,27 +94,55 @@ if not isinstance(t, (int, float)) or isinstance(t, bool):
     t = 0
 t = int(t)
 
-seen = {}
-if os.path.exists(sn_path):
+# The merge runs under the extension's OWN ledger lock: reconcile-seen.json.lock is the
+# O_EXCL lock ackTerminals serialises through (state.ts lockedJson). Its discipline:
+# exclusive create, bounded retries, release on exit. A concurrent devloop_status ack and
+# this CLI ack must not interleave into a lost booking — one booking lost re-fires that
+# report's echo. Ten-second window, 100 ms poll — the lockedJson discipline; on exhaustion
+# the ack is unbookable (rc 2) and writes nothing.
+lock_path = sn_path + ".lock"
+deadline = time.monotonic() + 10.0
+while True:
     try:
-        with open(sn_path) as f:
-            seen = json.load(f)
-    except Exception:
-        die("the seen ledger is unreadable — refusing to rewrite it (other bookings would be lost)")
-    if not isinstance(seen, dict):
-        die("the seen ledger is not an object — refusing to rewrite it (other bookings would be lost)")
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        break
+    except FileExistsError:
+        if time.monotonic() >= deadline:
+            die(f"the seen ledger lock {lock_path} is held past the 10 s window — another ack is in flight; nothing written")
+        time.sleep(0.1)
+try:
+    os.write(fd, str(os.getpid()).encode())
+finally:
+    os.close(fd)
 
-if seen.get(key) == t:
-    print(f"ack: {key} already booked (generation {t}) — no change")
-    sys.exit(0)
+try:
+    seen = {}
+    if os.path.exists(sn_path):
+        try:
+            with open(sn_path) as f:
+                seen = json.load(f)
+        except Exception:
+            die("the seen ledger is unreadable — refusing to rewrite it (other bookings would be lost)")
+        if not isinstance(seen, dict):
+            die("the seen ledger is not an object — refusing to rewrite it (other bookings would be lost)")
 
-seen[key] = t
-tmp = f"{sn_path}.tmp.{os.getpid()}"
-with open(tmp, "w") as f:
-    json.dump(seen, f, indent=2)
-    f.write("\n")
-os.replace(tmp, sn_path)
-print(f"ack: {key} booked at generation {t}")
+    if seen.get(key) == t:
+        print(f"ack: {key} already booked (generation {t}) — no change")
+        sys.exit(0)
+
+    seen[key] = t
+    tmp = f"{sn_path}.tmp.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(seen, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, sn_path)
+    print(f"ack: {key} booked at generation {t}")
+finally:
+    # Release OUR lock only — a refusal under a foreign held lock leaves it standing.
+    try:
+        os.unlink(lock_path)
+    except OSError:
+        pass
 PY
 rc=$?
 [ "$rc" -eq 0 ] || exit "$rc"
