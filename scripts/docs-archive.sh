@@ -69,7 +69,18 @@ top=$(cd "$top" && pwd -P)
 # rides the repo beside the journal).
 ext_src=$(dl_ext_src) || dl_die "the extension source (vars-cli.ts) was not found — the decisions journal path cannot resolve"
 command -v node >/dev/null 2>&1 || dl_die "node is not installed — the decisions journal path cannot resolve"
-file=$(cd "$top" && node "$ext_src/vars-cli.ts" path docs.decisions 2>&1) || dl_die "${file#multipi: }"
+# stderr is a SEPARATE stream: the config parser's fallback warnings (console.warn)
+# must never pollute the resolved path — the capture rides a tempfile (the doctor's
+# dec_err idiom).
+dec_err=$(mktemp) || dec_err=/dev/null
+file=$(cd "$top" && node "$ext_src/vars-cli.ts" path docs.decisions 2>"$dec_err"); dec_rc=$?
+if [ "$dec_rc" -ne 0 ]; then
+  dec_cause=$(head -n 1 "$dec_err" | sed 's/^multipi: //')
+  [ -n "$dec_cause" ] || dec_cause="the decisions journal path resolver failed (rc $dec_rc)"
+  if [ "$dec_err" != /dev/null ]; then rm -f "$dec_err"; fi
+  dl_die "$dec_cause"
+fi
+if [ "$dec_err" != /dev/null ]; then rm -f "$dec_err"; fi
 [ -n "$file" ] || dl_die "docs.decisions did not resolve"
 case $file in
   "$top"/*) file=${file#"$top"/} ;;

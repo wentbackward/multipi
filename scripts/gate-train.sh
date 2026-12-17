@@ -164,10 +164,14 @@ elif ! dec_src=$(dl_ext_src 2>/dev/null); then
   DECISIONS_MODE=error
   DECISIONS_ERR="the extension source (vars-cli.ts) was not found — the decisions journal path cannot resolve"
 else
-  dec_abs=$(cd "$DL_ROOT" && node "$dec_src/vars-cli.ts" path docs.decisions 2>&1); dec_rc=$?
+  # stderr is a SEPARATE stream: the config parser's fallback warnings (console.warn)
+  # must never pollute the resolved path (the doctor's dec_err idiom).
+  dec_err=$(mktemp) || dec_err=/dev/null
+  dec_abs=$(cd "$DL_ROOT" && node "$dec_src/vars-cli.ts" path docs.decisions 2>"$dec_err"); dec_rc=$?
   if [ "$dec_rc" -ne 0 ]; then
     DECISIONS_MODE=error
-    DECISIONS_ERR="${dec_abs#multipi: }"
+    DECISIONS_ERR=$(head -n 1 "$dec_err" | sed 's/^multipi: //')
+    [ -n "$DECISIONS_ERR" ] || DECISIONS_ERR="the decisions journal path resolver failed (rc $dec_rc)"
   else
     case "$dec_abs" in
       "$DL_ROOT"/*)
@@ -187,6 +191,7 @@ else
         ;;
     esac
   fi
+  if [ "$dec_err" != /dev/null ]; then rm -f "$dec_err"; fi
 fi
 
 # The train's branch names in stacking order (ticket #176): filled BEFORE each branch stacks,
