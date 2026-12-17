@@ -6748,7 +6748,7 @@ plant_report_entry 42 implementer "done"
 lvwatch
 expect "watch rc 0: an uncollected terminal report wakes the session" "0" "$LV_RC"
 expect "watch: the exact REPORT LANDED line (numeric key, role, status, the collect instruction)" \
-  "REPORT LANDED [seq=<seq>] (multipi-watch): #42 implementer -> done — run devloop_status to collect it (act in this turn)." \
+  "REPORT LANDED [seq=<seq>] (multipi-watch): #42 implementer -> done (landed 16m ago) — run devloop_status to collect it (act in this turn)." \
   "$(wk_first_msg | wk_seqnorm)"
 expect "watch log: the delivered report wake is ledgered per key+generation" "1" "$(grep -cF 'REPORT n=42 t=999999000000' "$wl" 2>/dev/null)"
 lvwatch
@@ -6761,13 +6761,56 @@ mkstate idle 1000 0 0
 lvwatch
 expect "watch: an acked (collected) report is a healthy no-op" "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
 [ "$(wk_n)" -gt 0 ] && fail "an acked report woke anyway" || pass "watch: the acked report woke nothing"
+# (c-r gen, ticket #252 AC2): the dedupe axis is per GENERATION, not per key. A genuinely
+# new generation — a later round's endedAt on the same key — wakes exactly once. The pin
+# guards the mirror regression: a key-only dedupe would swallow a new round's report.
+lvfresh
+mkstate idle 1000 0 0
+plant_report_entry 51 implementer "done"
+lvwatch
+expect "gen(#252): the first round's landing wakes once" "1" "$(wk_kind_n report)"
+expect "gen(#252): the marker carries the generation" "1" "$(grep -cF 'REPORT n=51 t=999999000000' "$wl" 2>/dev/null)"
+# The next round on the SAME key: the entry rewritten by the dispatch, a NEW endedAt.
+printf '{"51":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999900000,"status":"done","endedAt":999999940000,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+lvwatch
+expect "gen(#252): the NEW generation wakes exactly once (per-generation dedupe, not per-key)" "2" "$(wk_kind_n report)"
+expect "gen(#252): the new marker carries the NEW generation" "1" "$(grep -cF 'REPORT n=51 t=999999940000' "$wl" 2>/dev/null)"
+lvwatch
+expect "gen(#252): a third tick queues nothing more" "2" "$(wk_n)"
+# (c-r overwrite, ticket #252 AC3): the report FILE is replaced between rounds — the same
+# filename, new content — and the entry is rewritten by the next dispatch. The OLD
+# generation cannot wake after the NEW round is dispatched: a running entry is no report,
+# and the old generation is gone from the state. The NEW generation's landing wakes once.
+lvfresh
+mkdir -p "$lvstate/reports"
+printf 'round one content\n' >"$lvstate/reports/243.md"
+printf '{"243":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999900000000,"status":"done","endedAt":999999000000,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+rm -f "$lvstate/reconcile-seen.json"
+mkstate idle 1000 0 0
+# The next round is dispatched BEFORE any watch tick sees the old generation.
+printf 'round two content\n' >"$lvstate/reports/243.md"
+printf '{"243":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999950000,"status":"running"}}\n' >"$lvstate/dispatch.json"
+lvwatch
+expect "overwrite(#252): the OLD generation cannot wake after the NEW round is dispatched" "0" "$(wk_kind_n report)"
+expect "overwrite(#252): no REPORT marker for the old generation is ledgered" "0" "$(grep -c 'REPORT n=243 ' "$wl" 2>/dev/null)"
+# Round two lands: the NEW generation's own wake — once, on the NEW generation's marker.
+printf '{"243":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999950000,"status":"done","endedAt":999999990000,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+lvwatch
+expect "overwrite(#252): the NEW generation's landing wakes once" "1" "$(wk_kind_n report)"
+expect "overwrite(#252): the marker carries the NEW generation" "1" "$(grep -cF 'REPORT n=243 t=999999990000' "$wl" 2>/dev/null)"
+lvwatch
+expect "overwrite(#252): a repeat tick queues nothing more" "1" "$(wk_n)"
+# Leave the section as the next leg expects: no dispatch state, no ledger, no reports.
+rm -rf "$lvstate/reports"
+rm -f "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
+lvfresh
 # Non-numeric keys name plainly (the late-report surface's own rule, mirrored in the wake).
 lvfresh
 mkstate idle 1000 0 0
 plant_report_entry review-42 code-reviewer crashed
 lvwatch
 expect "watch: a non-numeric key names plainly (no ticket-number prefix)" \
-  "REPORT LANDED [seq=<seq>] (multipi-watch): review-42 code-reviewer -> crashed — run devloop_status to collect it (act in this turn)." \
+  "REPORT LANDED [seq=<seq>] (multipi-watch): review-42 code-reviewer -> crashed (landed 16m ago) — run devloop_status to collect it (act in this turn)." \
   "$(wk_first_msg | wk_seqnorm)"
 # (c-r provenance, #243): seq self-attestation. The composed wake embeds the intent's
 # OWN seq ([seq=<seq>] right after the kind label), and the embedded seq must equal the
@@ -6782,12 +6825,185 @@ PROVF=$(wklist | sed -n 1p)
 PROVEMB=$(wk_first_msg | sed -nE 's/.*\[seq=([^]]*)\].*/\1/p')
 PROVFILE=$(basename "$PROVF" .json); PROVFILE=${PROVFILE%-report}
 expect "watch: the REPORT LANDED wake embeds its intent seq (the seq-carrying template)" \
-  "REPORT LANDED [seq=<seq>] (multipi-watch): #45 implementer -> done — run devloop_status to collect it (act in this turn)." \
+  "REPORT LANDED [seq=<seq>] (multipi-watch): #45 implementer -> done (landed 16m ago) — run devloop_status to collect it (act in this turn)." \
   "$(wk_first_msg | wk_seqnorm)"
 expect "watch: the embedded seq equals the intent file's seq (filename <seq>-<kind>.json)" \
   "$PROVFILE" "$PROVEMB"
 expect "watch: the embedded seq equals the INBOX ledger's seq (the three-way agreement)" \
   "1" "$(awk -v s="$PROVEMB" '$2 == "INBOX" && $3 == "kind=report" && $4 == "seq=" s' "$wl" 2>/dev/null | wc -l)"
+# (c-r echo, ticket #252): the landed-age token self-identifies a deferred wake. The wall
+# axis can defer a report wake past the moment the orchestrator already collected the report
+# by direct read — the generation stays unbooked, the wake fires late. The text names the
+# generation's age, so the receiver needs no forensic step to tell echo from fresh.
+lvfresh
+mkstate idle 1000 0 0
+plant_report_entry 46 implementer "done"
+lvwatch
+expect "echo(#252): the wake names the generation's landed age (16m — the fixture's gap)" \
+  "1" "$(wk_first_msg | grep -cF '(landed 16m ago)')"
+# The age tracks the generation, not a constant: a 2h-old generation names 2h0m.
+lvfresh
+printf '{"47":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999992800000,"status":"done","endedAt":999992800000,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+rm -f "$lvstate/reconcile-seen.json"
+mkstate idle 1000 0 0
+lvwatch
+expect "echo(#252): a 2h-old generation names its age — echo and fresh are told apart from the text alone" \
+  "1" "$(wk_first_msg | grep -cF '(landed 2h0m ago)')"
+# (c-r float, #252): a hand-built entry with a FLOAT endedAt — real writers store integer ms.
+# The jq reader floors it, the integer generation contract both readers share. The age
+# arithmetic stays integer, and the ledger marker is the integer generation.
+lvfresh
+mkstate idle 1000 0 0
+printf '{"52":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999000000.5,"status":"done","endedAt":999999000000.7,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+rm -f "$lvstate/reconcile-seen.json"
+lvwatch
+expect "float(#252): the float-ended entry wakes once, ledgered on the INTEGER generation" \
+  "1" "$(awk '$2 == "REPORT" && $3 == "n=52" && $4 == "t=999999000000"' "$wl" 2>/dev/null | wc -l)"
+lvwatch
+expect "float(#252): the repeat is suppressed (the integer marker matches the scan)" \
+  "1" "$(grep -cF 'REPORT-SKIP n=52 seen' "$wl" 2>/dev/null)"
+lvfresh
+# (c-r ack, ticket #252): the bookable direct-read ack. A report collected OUTSIDE
+# devloop_status (read directly) leaves its generation unbooked — the wake condition keeps
+# seeing it uncollected. multipi-ack.sh <key> books the entry's CURRENT terminal generation
+# into the seen ledger: the next watch tick sees it collected, and no echo wake fires.
+lvack() { # lvack KEY... — the ack script in the fixture repo; sets LV_RC/LV_LINE
+  local line rc
+  line=$(cd "$work/project" && env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-ack.sh" "$@" 2>&1); rc=$?
+  LV_RC=$rc; LV_LINE=$line
+}
+lvfresh
+mkstate idle 1000 0 0
+plant_report_entry 48 implementer "done"
+lvack 48
+expect "ack(#252): rc 0 books the entry's current terminal generation" "0" "$LV_RC"
+expect "ack(#252): the seen ledger carries the booked generation" "999999000000" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$lvstate/reconcile-seen.json" 48)"
+lvwatch
+expect "ack(#252): a booked generation never wakes (collected outside the status path)" "1" "$(grep -cF ' HEALTHY' "$wl" 2>/dev/null)"
+[ "$(wk_n)" -gt 0 ] && fail "ack(#252): the booked report woke anyway" || pass "ack(#252): the booked report woke nothing"
+# Idempotent: a second ack rewrites nothing (the write-only-on-change discipline).
+lvack 48
+expect "ack(#252): a second ack is rc 0 (idempotent)" "0" "$LV_RC"
+expect "ack(#252): the ledger is unchanged" "999999000000" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$lvstate/reconcile-seen.json" 48)"
+# Refusals: an unknown key, a running entry, a corrupt seen ledger (never rewrite it —
+# other bookings would be lost), a missing dispatch state. All rc 2, nothing half-written.
+lvack 99
+expect "ack(#252): an unknown key refuses (rc 2)" "2" "$LV_RC"
+echo "$LV_LINE" | grep -qF "99" && pass "ack(#252): the refusal names the key" || fail "ack(#252) refusal line: $LV_LINE"
+expect "ack(#252): the unknown key books nothing" "0" "$(grep -c '\"99\"' "$lvstate/reconcile-seen.json" 2>/dev/null)"
+printf '{"50":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999000000,"status":"running"}}\n' >"$lvstate/dispatch.json"
+lvack 50
+expect "ack(#252): a running entry refuses (rc 2)" "2" "$LV_RC"
+echo "$LV_LINE" | grep -qFi "running" && pass "ack(#252): the refusal says still running" || fail "ack(#252) running line: $LV_LINE"
+plant_report_entry 48 implementer "done"
+printf 'not json\n' >"$lvstate/reconcile-seen.json"
+lvack 48
+expect "ack(#252): a corrupt seen ledger refuses (rc 2 — other bookings must not be lost)" "2" "$LV_RC"
+expect "ack(#252): the corrupt ledger is left untouched" "not json" "$(cat "$lvstate/reconcile-seen.json")"
+expect "ack(#252): the refusal releases the ledger lock (the next ack is not wedged)" "0" "$([ -f "$lvstate/reconcile-seen.json.lock" ] && echo 1 || echo 0)"
+rm -f "$lvstate/dispatch.json"
+lvack 48
+expect "ack(#252): a missing dispatch state refuses (rc 2)" "2" "$LV_RC"
+rm -f "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
+lvfresh
+# (c-r ack-null, ticket #252 fold 2): endedAt PRESENT BUT NULL. The jq reader's // chain
+# and the ack's own fallback both land on startedAt — the legacy terminalTime rule. The
+# ack must book startedAt, never 0: a 0 booking is an echo no ack can ever suppress.
+printf '{"66":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999000000,"status":"done","endedAt":null,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+lvack 66
+expect "ack(#252): a NULL endedAt books the startedAt generation (never 0)" "0" "$LV_RC"
+expect "ack(#252): the ledger holds the startedAt generation" "999999000000" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$lvstate/reconcile-seen.json" 66)"
+# (c-r acklock, ticket #252 fold 2): the ack's ledger merge takes the extension's OWN
+# lock — reconcile-seen.json.lock, the O_EXCL lock ackTerminals serialises through
+# (state.ts lockedJson). The threat model is the extension's own comment: parallel
+# sessions. A concurrent devloop_status ack and this CLI ack must not interleave into a
+# lost booking. Fixture: the lock is PLANTED (held by "another writer"). The ack must
+# write NOTHING while it is held, book once it clears (bounded retries), and release
+# its own lock. Pre-fix the ack ignored the lock and booked instantly.
+lvfresh
+mkstate idle 1000 0 0
+plant_report_entry 67 implementer "done"
+printf '999999\n' >"$lvstate/reconcile-seen.json.lock"
+(cd "$work/project" && env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-ack.sh" 67) >"$work/.acklock.out" 2>&1 &
+acklock_bg=$!
+sleep 0.5
+expect "acklock(#252): the ack writes nothing while another writer holds the lock" "0" "$([ -f "$lvstate/reconcile-seen.json" ] && echo 1 || echo 0)"
+rm -f "$lvstate/reconcile-seen.json.lock"
+wait "$acklock_bg"; acklock_rc=$?
+expect "acklock(#252): the ack books once the lock clears (bounded retries)" "0" "$acklock_rc"
+expect "acklock(#252): the booked generation is on the ledger" "999999000000" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$lvstate/reconcile-seen.json" 67)"
+expect "acklock(#252): the ack released its own lock (the next ack is not wedged)" "0" "$([ -f "$lvstate/reconcile-seen.json.lock" ] && echo 1 || echo 0)"
+# Exhaustion: the lock stays held past the 10 s window — the ack dies rc 2 (the
+# unbookable family; nothing half-written) and never deletes a lock it does not hold.
+# The 30 s timeout is the hang guard: a broken retry loop fails rc 124, it never wedges.
+printf '999999\n' >"$lvstate/reconcile-seen.json.lock"
+rm -f "$lvstate/reconcile-seen.json"
+acklock_line=$(cd "$work/project" && env MULTIPI_HOME="$lvhome" timeout 30 bash "$plugin/scripts/multipi-ack.sh" 67 2>&1); acklock_ex=$?
+expect "acklock(#252): a lock held past the window refuses (rc 2 — unbookable, bounded)" "2" "$acklock_ex"
+expect "acklock(#252): the refusal wrote no ledger" "0" "$([ -f "$lvstate/reconcile-seen.json" ] && echo 1 || echo 0)"
+expect "acklock(#252): the held lock survives the refusal (it is not ours to delete)" "1" "$([ -f "$lvstate/reconcile-seen.json.lock" ] && echo 1 || echo 0)"
+echo "$acklock_line" | grep -qiF "lock" && pass "acklock(#252): the refusal names the lock" || fail "acklock lock line: $acklock_line"
+rm -f "$lvstate/reconcile-seen.json.lock"
+lvfresh
+# (c-r parity, ticket #252 fold): the reader-parity matrix. report_scan has TWO
+# implementations — jq, and the python3 fallback that MULTIPI_NO_JQ=1 forces (the documented
+# seam) — and they must agree cell for cell:
+#   (1) healthy integer state — the ledger books the entry's generation: a healthy no-op;
+#   (2) the r1 float fixture — endedAt 999999000000.7 booked by the ack as 999999000000.
+#       Pre-fix the python reader compared the RAW value: the booked generation stayed
+#       invisible and the echo survived under MULTIPI_NO_JQ=1 (r1 SHOULD FIX 1);
+#   (3) the r1 corrupt-ledger fixture — pre-fix the python path woke EVERY terminal while
+#       the jq path read silent, inverting the ticket's goal on jq-less boxes (SHOULD FIX 2);
+#   (4) a genuinely unbooked NEW generation — the ledger holds an OLDER generation; the
+#       newer round must still wake once, on the integer marker, on BOTH readers: the
+#       parity fix must never swallow a real echo;
+#   (5) the r2 null-endedAt fixture — endedAt PRESENT BUT NULL, startedAt booked. jq's //
+#       chain falls back to startedAt; pre-fix the python reader scored present-but-null
+#       as 0 and woke EVERY tick — no ack could ever suppress it (r2 SHOULD FIX 1).
+# Structure: one fixture block per reader (jq, then MULTIPI_NO_JQ=1), six expects each.
+lvwatch_rd() { # lvwatch_rd READER — one watch tick on the named reader (jq|py)
+  if [ "$1" = py ]; then lvwatch MULTIPI_NO_JQ=1; else lvwatch; fi
+}
+for rd in jq py; do
+  # (1) healthy integer state: the booked generation matches the scan — no wake.
+  lvfresh
+  mkstate idle 1000 0 0
+  plant_report_entry 61 implementer "done"
+  printf '{"61":999999000000}\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): a booked integer generation is a healthy no-op" "0" "$(wk_kind_n report)"
+  # (2) the float generation booked by the ack: floor first, then compare — no echo.
+  lvfresh
+  mkstate idle 1000 0 0
+  printf '{"52":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999900000000,"status":"done","endedAt":999999000000.7,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+  printf '{"52":999999000000}\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): the acked FLOAT generation stays invisible (no echo)" "0" "$(wk_kind_n report)"
+  # (3) the corrupt ledger: BOTH readers read NO REPORTS — never every terminal at once.
+  lvfresh
+  mkstate idle 1000 0 0
+  plant_report_entry 63 implementer "done"
+  printf 'not json\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): a corrupt ledger reads NO REPORTS (healthy, not an inversion)" "0" "$(wk_kind_n report)"
+  # (4) the unbooked NEW generation: still wakes, once, on the integer marker.
+  lvfresh
+  mkstate idle 1000 0 0
+  printf '{"64":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999000000,"status":"done","endedAt":999999940000,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+  printf '{"64":999999000000}\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): the unbooked NEW generation still wakes once" "1" "$(wk_kind_n report)"
+  expect "parity($rd): the wake carries the integer generation marker" "1" "$(awk '$2 == "REPORT" && $3 == "n=64" && $4 == "t=999999940000"' "$wl" 2>/dev/null | wc -l)"
+  # (5) the r2 null-endedAt fixture: the booked startedAt generation stays invisible.
+  lvfresh
+  mkstate idle 1000 0 0
+  printf '{"65":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999000000,"status":"done","endedAt":null,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+  printf '{"65":999999000000}\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): a NULL endedAt with the startedAt booked stays invisible (no echo)" "0" "$(wk_kind_n report)"
+done
+rm -f "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
+lvfresh
 # Wall axis: a WAKE within the last 3600 s suppresses a due report wake (one wake per hour, the
 # safety wakes' own axis — a report is surfaced at the next stop-gate turn if the wall holds).
 lvfresh
@@ -6879,7 +7095,7 @@ lvfresh
 # the per-pty capture pins of the paste era (which pinned a channel that could never
 # deliver) are deleted. Targets are LIVE PROCESSES now: plain sleeps stand in for
 # sessions; no pty, no stty, no typescripts.
-R71="REPORT LANDED [seq=<seq>] (multipi-watch): #71 implementer -> done — run devloop_status to collect it (act in this turn)."
+R71="REPORT LANDED [seq=<seq>] (multipi-watch): #71 implementer -> done (landed 16m ago) — run devloop_status to collect it (act in this turn)."
 sleep 20 & PA_PID=$!; sleep 20 & PB_PID=$!
 sleep 0.3
 lvfresh

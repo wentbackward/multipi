@@ -97,8 +97,12 @@
 #   • Report-landing wake (ticket #133, fire-and-poll dispatch): a child entry that turned
 #     terminal (done/crashed/no-status/interrupted) in <state>/dispatch.json whose generation is NOT in
 #     the ack ledger (<state>/reconcile-seen.json) → one wake intent PER uncollected report:
-#     REPORT LANDED [seq=<seq>] (multipi-watch): #<key> <role> -> <status> — run devloop_status to collect it (act in this turn).
+#     REPORT LANDED [seq=<seq>] (multipi-watch): #<key> <role> -> <status> (landed <age> ago) — run devloop_status to collect it (act in this turn).
 #     (non-numeric keys — review-/analyst-/verifier- — name plainly, the late-report surface's rule).
+#     The landed-age token names the generation's age at compose time (ticket #252). A
+#     wall-axis-deferred wake can land after the orchestrator already collected the report
+#     by direct read. The age lets that receiver name the echo from the text alone. A report
+#     collected outside devloop_status books its generation with `scripts/multipi-ack.sh <key>`.
 #     Priority: the WEDGE and the tool WAKE outrank it (a report stays due — unacked — until
 #     collected, so losing the race only delays it a tick). Dedupe is a SEPARATE axis:
 #     per report (per key+generation, ledgered by `REPORT n=<key> t=<t>` lines in the watch
@@ -589,7 +593,10 @@ core_check() {
 # UNCOLLECTED when its generation is absent from the ack ledger (reconcile-seen.json) —
 # the same rule as the status surface's unseenTerminals. Missing or corrupt state reads
 # as NO REPORTS (soft read, the state surface's "history is lossy" stance — never a
-# spurious wake, never a crash). jq first, python3 second (the common.sh rule).
+# spurious wake, never a crash). The ledger stance is the same on BOTH readers. A missing
+# ledger books nothing — every terminal is due. A ledger present but unreadable or
+# unparseable reads as NO REPORTS, never every terminal at once (the #252 parity fold).
+# jq first, python3 second (the common.sh rule).
 report_scan() {
   local st="$DL_STATE/dispatch.json" sn="$DL_STATE/reconcile-seen.json"
   [ -f "$st" ] || return 0
@@ -601,34 +608,58 @@ report_scan() {
           | select((.value | type) == "object"
                    and ((.value.status? | type) == "string")
                    and .value.status != "running")
-          | ((.value.endedAt? // .value.startedAt? // 0) | if type == "number" then . else 0 end) as $t
+          | ((.value.endedAt? // .value.startedAt? // 0) | if type == "number" then floor else 0 end) as $t
           | select((($sn[.key]) // -1) != $t)
           | [.key, (.value.role? // "?"), .value.status, ($t | tostring)] | @tsv
         ]
       | .[]' 2>/dev/null || true
   else
     python3 -I - "$st" "$sn" <<'PY' 2>/dev/null || true
-import json, sys
-def load(p):
+import json, math, sys
+def load_state(p):
+    # Missing or corrupt state reads as {} — no entries, no reports (soft read).
     try:
         with open(p) as f:
             d = json.load(f)
         return d if isinstance(d, dict) else {}
     except Exception:
         return {}
-st, sn = load(sys.argv[1]), load(sys.argv[2])
+def load_ledger(p):
+    # The ledger stance mirrors the jq reader. A MISSING ledger reads as {}: every
+    # terminal is due. A ledger present but unreadable or unparseable yields None:
+    # the scan reports NOTHING (the jq path fails silent on the same input) — never
+    # every terminal at once.
+    try:
+        with open(p) as f:
+            d = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return None
+    return d if isinstance(d, dict) else {}
+st = load_state(sys.argv[1])
+sn = load_ledger(sys.argv[2])
+if sn is None:
+    sys.exit(0)
 for k, v in st.items():
     if not isinstance(v, dict):
         continue
     status = v.get("status")
     if not isinstance(status, str) or status == "running":
         continue
-    t = v.get("endedAt", v.get("startedAt", 0))
+    t = v.get("endedAt")
+    # Present-but-null falls back like jq's // chain: only a MISSING or NULL endedAt
+    # defers to startedAt (the legacy terminalTime rule). A .get default would miss the
+    # null key and score 0 — an echo no ack could ever suppress (ticket #252 r2).
+    if t is None:
+        t = v.get("startedAt", 0)
     if isinstance(t, bool) or not isinstance(t, (int, float)):
         t = 0
+    else:
+        t = math.floor(t)  # the integer-ms generation contract — the jq reader floors
     if sn.get(k, -1) == t:
         continue
-    print("\t".join([str(k), str(v.get("role", "?")), status, str(int(t))]))
+    print("\t".join([str(k), str(v.get("role", "?")), status, str(t)]))
 PY
   fi
   return 0
@@ -748,7 +779,7 @@ stall_write() {
 # the existing row, with the kill-and-resume fallback printed).
 report_check() {
   local now=$1 pid=$2 reports=$3
-  local rk rr rs rt rid last lw ok ntt msg newlines due_keys tab=$'\t'
+  local rk rr rs rt rid last lw ok ntt msg newlines due_keys rta landed tab=$'\t'
   # Wall axis: a safety wake within the last 3600 s suppresses report wakes for the tick.
   lw=$(lv_last_wake_ts "$log")
   if [ "$lw" -gt 0 ] && [ $((now - lw)) -lt "$WAKE_DEDUPE_WALL_MS" ]; then
@@ -787,7 +818,11 @@ report_check() {
   while IFS=$'\t' read -r rk rr rs rt; do
     [ -n "$rk" ] || continue
     case "$rk" in '' | *[!0-9]*) rid="$rk" ;; *) rid="#$rk" ;; esac
-    msg="REPORT LANDED [seq=__SEQ__] (multipi-watch): ${rid} ${rr} -> ${rs} — run devloop_status to collect it (act in this turn)."
+    # The landed-age token (ticket #252): the generation's age at compose time. The scan
+    # pins t to an integer-ms generation on both readers, so the arithmetic is safe.
+    rta=$((now - rt)); [ "$rta" -lt 0 ] && rta=0
+    landed=" (landed $(lv_human_dur "$rta") ago)"
+    msg="REPORT LANDED [seq=__SEQ__] (multipi-watch): ${rid} ${rr} -> ${rs}${landed} — run devloop_status to collect it (act in this turn)."
     # One intent per report: the inbox holds them independently (multiple reports queue,
     # one intent each), so no append-ordering hazard exists on this channel.
     if lv_write_intent report "$msg" >/dev/null; then

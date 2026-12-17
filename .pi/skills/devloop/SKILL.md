@@ -397,6 +397,9 @@ and where, and stop ONLY then.
   the next `devloop_status` (dead pid → `crashed` with `endedAt`; a finished child is listed
   under "Late reports" with its report tail, once), the watchdog wakes the session when a report
   lands, and the stop-gate refuses to settle while a delivered branch still awaits its reviewer.
+  A report you collect OUTSIDE `devloop_status` — read directly — books its generation with
+  `scripts/multipi-ack.sh <key>`. The watchdog then sees it collected, and a deferred wake
+  never re-fires for it.
 - `devloop_cancel {ticket}` kills one child (its worktree and branch are kept; a re-dispatch resumes).
   Ctrl+C kills everything — after it, recover via step 0.
 - **Pausing:** when the user asks to pause, stop, or checkpoint the loop, call `devloop_pause`:

@@ -918,6 +918,16 @@ own rc 2. The named scripts remain fully standalone.
   extension delivers it via `pi.sendUserMessage`. rc 0 queued · 4 usage · 5 no live session
   (no sidecar, or state not active|idle) · 6 no live session to target (the kill-and-resume
   fallback is printed — a dead orchestrator has no inbox reader).
+- `multipi-ack.sh <key>` — the orchestrator-side report ack (ticket #252). Books one
+  dispatch entry's current terminal generation into the seen ledger
+  (`<state>/reconcile-seen.json`), the cursor `devloop_status` books on collection. A
+  report collected OUTSIDE `devloop_status` — read directly — acks here, so the
+  watchdog's wake condition sees it collected and a deferred wake never re-fires for it.
+  The report wake names the generation's landed age: `(landed <age> ago)`; a deferred wake
+  for an already-collected report self-identifies as stale from the text alone.
+  A running entry, an unknown key, missing state or a corrupt ledger refuse (rc 2,
+  nothing half-written). A corrupt ledger is never rewritten — the other bookings would be
+  lost; the write is atomic and write-only-on-change.
 - **The wake inbox** (ticket #163) is the delivery channel between the watchdog, the
   interrupt surface and any live orchestrator session: `<state>/wake-inbox/<seq>-<kind>.json`
   (`{seq, kind, message, createAt, daemonStamp}`, written atomically, ledgred
@@ -1104,6 +1114,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/multipi-status.sh` | 0 live · 1 idle · 2 STALE/wedge · 3 dead · 4 bad usage / unreadable sidecar |
 | `scripts/multipi-interrupt.sh` | 0 intent queued · 4 bad usage · 5 no live session · 6 no live session to target (kill-and-resume fallback printed) |
 | `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red, over-bound child, or wake-inbox intent past grace · 4 bad usage / unreadable state |
+| `scripts/multipi-ack.sh` | 0 booked (or already booked — idempotent; write-only-on-change) · 2 usage or unbookable (no key, unknown key, still running, missing/unreadable dispatch state, corrupt seen ledger — nothing half-written) |
 | `scripts/policy-shims/{git,gh}` | 126 denied, asked without a live approval token, or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable). Anything else is the real binary's own exit — an ask WITH a live token execs it (ticket #225) |
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or `prose: false` — the off-switch checks nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
