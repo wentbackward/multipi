@@ -19,6 +19,35 @@ export interface IssueInfo {
 	reviewRunning?: boolean;
 }
 
+/** The tracker facts the shared issue builder reads (issues.ts's Issue fits). */
+export interface IssueFacts {
+	number: number;
+	labels?: string[];
+}
+
+/** The dispatch-state facts the shared issue builder reads (state.ts's DispatchEntry fits). */
+export type DispatchFacts = Record<string, { role?: string; status?: IssueInfo["implementer"] } | undefined>;
+
+/**
+ * Build the gate's issue facts from the tracker issues and the dispatch state — the ONE
+ * mapping the settle gate and devloop_status share (ticket #317). Both read the same issue
+ * shape. A divergent edit cannot make the status attribute the quiet gate clause to a fill
+ * the gate never applies. Pure: the caller supplies the dependency reader.
+ */
+export function buildIssueInfos<T extends IssueFacts>(issues: T[], state: DispatchFacts, depsOf: (issue: T) => number[]): IssueInfo[] {
+	return issues.map((i) => {
+		const impl = state[String(i.number)];
+		return {
+			number: i.number,
+			blocked: (i.labels ?? []).includes("dl/blocked"),
+			deps: depsOf(i),
+			labels: i.labels,
+			implementer: impl?.role === "implementer" ? impl.status : undefined,
+			reviewRunning: state[`review-${i.number}`]?.status === "running",
+		};
+	});
+}
+
 export interface StopGateInputs {
 	/** false when the fast check failed (or timed out / errored). */
 	fastCheckPassed: boolean;
@@ -341,6 +370,47 @@ export function readLoopHolds(stateDir: string): LoopHold[] {
 }
 
 /**
+ * The #164 hold-expiry facts from the dispatch state: every TICKET whose entry exists and
+ * is not running (done/crashed/interrupted/blocked/no-status). Review and ad-hoc keys
+ * (`review-<n>`, `<role>-<ts>`) are not ticket keys and never count. Shared by the settle
+ * gate and the status fill line (ticket #317).
+ */
+export function terminalBlockersFrom(state: Record<string, { status?: string }>): number[] {
+	return Object.keys(state)
+		.filter((k) => /^\d+$/.test(k) && state[k].status !== "running")
+		.map(Number);
+}
+
+/**
+ * The active-hold view (tickets #164/#184): expiry runs FIRST. A hold whose blocker is
+ * closed has expired. A plain #164 hold has ALSO expired when its blocker's dispatch entry
+ * is terminal; an until-"closed" hold has not. `holds` = the surviving declarations;
+ * `dispatch` = the tickets every active hold withholds from the DISPATCH clause;
+ * `all` = the tickets the until-"closed" holds withhold from EVERY clause. The settle gate
+ * and the status fill line share this one step (ticket #317): neither surface can show a
+ * fill the other withholds.
+ */
+export function resolveActiveHolds(
+	holds: LoopHold[] | undefined,
+	closed: number[],
+	terminalBlockers: number[] | undefined,
+): { holds: LoopHold[]; dispatch: Set<number>; all: Set<number> } {
+	const term = new Set(terminalBlockers ?? []);
+	const active = (holds ?? []).filter(
+		(h) => !closed.includes(h.blocker) && (h.until === "closed" || !term.has(h.blocker)),
+	);
+	const dispatch = new Set<number>();
+	const all = new Set<number>();
+	for (const h of active) {
+		for (const t of h.tickets) {
+			dispatch.add(t);
+			if (h.until === "closed") all.add(t);
+		}
+	}
+	return { holds: active, dispatch, all };
+}
+
+/**
  * The ticket number a loop branch carries, or null: the loop's branch vocabulary is
  * `feat/<n>` / `feat/<n>-<slug>` (tools.ts builds exactly those); anything else maps to no
  * ticket and drops out of the pipeline set.
@@ -489,18 +559,10 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	// clause only. A hold `until: "closed"` (#184) expires only when the blocker closed, and
 	// withholds from every clause — the terminal-entry rule does not fit a ticket that is
 	// past dispatch (its blocker's child is usually terminal already).
-	const termBlockers = new Set(i.holdBlockersTerminal ?? []);
-	const activeHolds = (i.holds ?? []).filter(
-		(h) => !i.closed.includes(h.blocker) && (h.until === "closed" || !termBlockers.has(h.blocker)),
-	);
-	const heldDispatch = new Set<number>();
-	const heldAll = new Set<number>();
-	for (const h of activeHolds) {
-		for (const t of h.tickets) {
-			heldDispatch.add(t);
-			if (h.until === "closed") heldAll.add(t);
-		}
-	}
+	const holdView = resolveActiveHolds(i.holds, i.closed, i.holdBlockersTerminal);
+	const activeHolds = holdView.holds;
+	const heldDispatch = holdView.dispatch;
+	const heldAll = holdView.all;
 	// The gate pipeline (ticket #176): train-record riders and APPROVE'd reviews leave the
 	// REVIEW class only — the dispatch clause (red-train fix work) and the label-owned
 	// clauses stay untouched, so a pipeline fact can never mask work that still needs a hand.

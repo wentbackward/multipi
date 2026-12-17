@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, clauseKey, parseLoopHolds, areRelated, renderTrainFills, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
+import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, clauseKey, parseLoopHolds, areRelated, renderTrainFills, buildIssueInfos, resolveActiveHolds, terminalBlockersFrom, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
 import { DEFAULT_TRAIN_MAX } from "../../extension/src/config.ts";
 import type { IssueInfo, LoopHold } from "../../extension/src/stopgate.ts";
 
@@ -843,6 +843,75 @@ test("#317 a bare `dl/area/` label (no area name) relates nothing; a dependency 
 test("#317 renderTrainFills([]) renders empty, never a bare `train: `", () => {
 	assert.equal(renderTrainFills([]), "");
 	assert.equal(renderTrainFills([{ ticket: 1, waitingOn: 2 }]), "train: filling #1 (waiting on review of #2)");
+});
+
+// --- Ticket #317: one shared issue builder, and a hold-aware fill set ---------------------
+//
+// The settle gate and devloop_status must never disagree on WHAT the fill is: both build
+// their issue facts with buildIssueInfos and resolve declared holds with resolveActiveHolds.
+// The regressions these tests guard: a divergent mapping drifting the status away from the
+// nudge, and a held approved ticket still shown as filling while the gate withholds it.
+
+test("#317 buildIssueInfos maps the shared facts: blocked, deps, the implementer status and a running review", () => {
+	const issues = [
+		{ number: 1, labels: ["dl/approved", "dl/blocked"] },
+		{ number: 2, labels: ["dl/in-review"] },
+		{ number: 3, labels: [] },
+	];
+	const state = {
+		"1": { role: "implementer", status: "done" as const },
+		"review-2": { role: "code-reviewer", status: "running" as const },
+		"3": { role: "analyst", status: "running" as const },
+	};
+	const built = buildIssueInfos(issues, state, (i) => (i.number === 2 ? [1] : []));
+	assert.deepEqual(built, [
+		{ number: 1, blocked: true, deps: [], labels: ["dl/approved", "dl/blocked"], implementer: "done", reviewRunning: false },
+		{ number: 2, blocked: false, deps: [1], labels: ["dl/in-review"], implementer: undefined, reviewRunning: true },
+		{ number: 3, blocked: false, deps: [], labels: [], implementer: undefined, reviewRunning: false },
+	]);
+});
+
+test("#317 terminalBlockersFrom: numeric non-running entries are the expiry facts; review and ad-hoc keys never are", () => {
+	const state = {
+		"1": { status: "done" },
+		"2": { status: "running" },
+		"review-1": { status: "running" },
+		"verifier-99": { status: "done" },
+	};
+	assert.deepEqual(terminalBlockersFrom(state), [1]);
+});
+
+test("#317 resolveActiveHolds: expiry runs first — a closed blocker ends any hold, a terminal blocker ends only a plain #164 hold", () => {
+	const h = (until?: "closed"): LoopHold => ({ tickets: [41], reason: "r", heldAt: 1, blocker: 9, ...(until ? { until } : {}) });
+	const both = resolveActiveHolds([h(), h("closed")], [], []);
+	assert.equal(both.holds.length, 2);
+	assert.deepEqual([...both.dispatch], [41]);
+	assert.deepEqual([...both.all], [41]);
+	// A terminal blocker expires the plain hold only; the until-closed hold survives.
+	const term = resolveActiveHolds([h(), h("closed")], [], [9]);
+	assert.deepEqual(term.holds.map((x) => x.until ?? "plain"), ["closed"]);
+	assert.deepEqual([...term.all], [41]);
+	// A closed blocker ends both.
+	const closed = resolveActiveHolds([h(), h("closed")], [9], [9]);
+	assert.deepEqual(closed.holds, []);
+	assert.equal(closed.all.size, 0);
+});
+
+test("#317 an active until-closed hold drops the held approved ticket from the fill set; a plain hold does not", () => {
+	const issues = [
+		tk(1, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+		tk(2, ["dl/in-review", "dl/area/x"], { implementer: "done", reviewRunning: true }),
+	];
+	// An until-closed hold withholds #1 from EVERY clause: the gate never fills it, so the
+	// audit names the hold instead — never a fill the gate does not apply.
+	const held = evaluateStopGate({ ...base, issues, holds: [{ tickets: [1], reason: "operator hold", heldAt: 1, blocker: 7, until: "closed" }] });
+	assert.equal(held.action, "pass");
+	assert.doesNotMatch(held.audit ?? "", /filling/);
+	assert.match(held.audit ?? "", /held: #1 — operator hold/);
+	// A plain #164 hold withholds from the DISPATCH clause only: the fill line stands.
+	const plain = evaluateStopGate({ ...base, issues, holds: [{ tickets: [1], reason: "same-hot-file", heldAt: 1, blocker: 7 }] });
+	assert.equal(plain.action, "pass");
+	assert.match(plain.audit ?? "", /train: filling #1 \(waiting on review of #2\)/);
 });
 
 test("#286 the gate clause holds an approved branch while a related review runs; the settle names the fill", () => {

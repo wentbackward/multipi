@@ -700,6 +700,32 @@ test("#286 devloop_status shows the train fill state while a related review runs
 	} finally { fx.cleanup(); }
 });
 
+test("#317 devloop_status drops a held approved ticket from the fill line: the hold-aware fill set agrees with the gate", async () => {
+	// Regression guard (#286/#317): the fill line is the gate's view. An approved branch an
+	// active until-closed hold withholds never shows as filling — the gate clause is quiet
+	// because of the HOLD, and the status must attribute it that way, not to a fill.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", gate: { train_max: 3 } }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const a = createIssue(fx, "Fill A");
+		const b = createIssue(fx, "Fill B");
+		const c = createIssue(fx, "Hold blocker");
+		const labels: Array<[number, string[]]> = [[a, ["dl/approved", "dl/area/x"]], [b, ["dl/in-review", "dl/area/x"]]];
+		for (const [n, ls] of labels) for (const l of ls) execFileSync("gh", ["issue", "edit", String(n), "--add-label", l], { cwd: fx.repo, stdio: "pipe" });
+		// Control: without a hold the fill line stands (the #286 shape).
+		const before = await call(ctx, "devloop_status", {});
+		assert.equal(before.isError ?? false, false, textOf(before));
+		assert.match(textOf(before), new RegExp(`train: filling #${a} \\(waiting on review of #${b}\\)`));
+		// An active until-closed hold withholds #a: the gate drops it from the fill set, so
+		// the status must not show it filling either.
+		writeFileSync(path.join(ctx.stateDir, "loop-holds.json"), JSON.stringify([{ tickets: [a], reason: "operator hold", heldAt: 1, blocker: c, until: "closed" }]));
+		const held = await call(ctx, "devloop_status", {});
+		assert.equal(held.isError ?? false, false, textOf(held));
+		assert.doesNotMatch(textOf(held), new RegExp(`filling #${a}`));
+	} finally { fx.cleanup(); }
+});
+
 test("gate and merge tools drive the trains through the real scripts", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], fast_check: "true" }));
 	setupEnv(fx);

@@ -185,14 +185,19 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   missing/corrupt artifacts contribute nothing to the pipeline set (a broken file may not
   suppress a nudge). A broken gate never wedges the session: it
   fails open, reporting the error.
-- **Train fill** (ticket #286): a ticket is related when it shares a `dl/area/*` label or a
-  dependency edge with another ticket. While a related ticket is `dl/in-review`, the gate
-  clause holds the approved branch it would name. The hold lifts at `gate.train_max`
+- **Train fill** (ticket #286, #317): a ticket is related when it shares a NAMED `dl/area/*`
+  label or a dependency edge with another ticket (a bare `dl/area/` with no area name relates
+  nothing). While a related ticket is `dl/in-review`, the gate clause holds the approved branch
+  it would name. The hold lifts at `gate.train_max`
   (default 3) waiting branches; a full train never waits. When the related review ends the
   clause nudges again: both branches when both are approved, the approved one alone otherwise.
   A related ticket back in `dl/in-progress`, or blocked, never holds the train.
   `devloop_status` shows the fill as `train: filling #a (waiting on review of #b)`; the
   settle line names it too, and the orchestrator may still gate at once with a stated reason.
+  Both surfaces build their issue facts through ONE shared builder and resolve declared holds
+  through ONE shared step. A ticket an active `until: "closed"` hold withholds never enters
+  the fill set. The status cannot attribute the quiet gate clause to a fill the gate never
+  applies. A plain #164 hold withholds from the dispatch clause only; the fill line stands.
 - **Format-on-edit** (`tool_result`): after a successful write/edit, if `format` is configured
   and the file matches `format_extensions` (plain suffix matching — list every distinct
   extension), run the format command with `{file}` substituted.
