@@ -7,9 +7,9 @@
 # (numeric-prefix) order. Every part is a heavy job, so each runs through scripts/heavy.sh
 # on a RUNNER-PRIVATE outer pool (MULTIPI_LOCK_DIR=$pool/outer and MULTIPI_HEAVY_SLOTS=
 # part count, set on the wrapper only). Those knobs never reach the part body: the wrapper
-# strips MULTIPI_HEAVY_SLOTS and hands the part a dedicated inner lock dir, so a part's
-# own heavy.sh calls draw the CONFIG slot count from the part's own pool — the pool world
-# the monolith's single suite gave them — and a part nested inside a heavy call can never
+# strips MULTIPI_HEAVY_SLOTS, MULTIPI_SLOT and MULTIPI_LOCK_DIR, and smoke_part_init gives
+# the part its OWN pool ($work/locks) at the CONFIG slot count — the pool world the
+# monolith's single suite gave it — and a part nested inside a heavy call can never
 # deadlock the pool it holds.
 #
 # Every part gets its own scratch root, its own counters and its own process group; the
@@ -85,22 +85,26 @@ trap 'runner_stop; exit 143' INT TERM HUP
 
 # Launch: each part in its OWN process group (job control), wrapped in heavy.sh on the
 # private OUTER pool sized to the part count — every part takes its slot at once. The
-# part's INTERNAL heavy.sh calls are cut loose from that pool (MULTIPI_HEAVY_SLOTS
-# stripped, own lock dir): they draw the config slot count from the part's own pool, so a
-# part's fixtures see the same pool world the monolith gave them. The wrapper records the
-# part's exit code in the rc file; its existence is the completion signal.
+# wrapper strips every runner knob from the part's environment: MULTIPI_HEAVY_SLOTS, then
+# MULTIPI_SLOT (heavy.sh's outer slot number — not the part's), then MULTIPI_LOCK_DIR (the
+# outer pool dir). smoke_part_init then builds the part's OWN pool ($work/locks) at the
+# CONFIG slot count. The part's INTERNAL heavy.sh calls draw from that pool, so a part's
+# fixtures see the same pool world the monolith gave them, and a nested heavy call can
+# never deadlock the pool it holds. The wrapper records the part's exit code in the rc
+# file; its existence is the completion signal.
 set -m
 for ((i = 0; i < n; i++)); do
   name=${part_names[i]}
   {
     # TWO pools, two levels. OUTER: the part is one heavy job on the runner-private pool
     # (n slots, every part takes a slot at once). INNER: the part's own heavy.sh calls
-    # draw from the part's scratch pool with the CONFIG slot count — MULTIPI_HEAVY_SLOTS
-    # is STRIPPED, because the runner's part count must never leak into a part's fixture
-    # pool (trial run 2: a 2-slot queueing fixture ran on 12 slots and its legs reddened).
+    # draw from the pool smoke_part_init builds ($work/locks) at the CONFIG slot count.
+    # Every runner knob is STRIPPED for the part (MULTIPI_HEAVY_SLOTS, MULTIPI_SLOT,
+    # MULTIPI_LOCK_DIR) — the runner's slot world must never leak into a part's fixtures
+    # (trial run 2: a 2-slot queueing fixture ran on 12 slots and its legs reddened).
     MULTIPI_LOCK_DIR="$pool/outer" MULTIPI_HEAVY_SLOTS="$n" \
       bash "$plugin/scripts/heavy.sh" \
-      env -u MULTIPI_HEAVY_SLOTS MULTIPI_LOCK_DIR="$pool/inner-$name" \
+      env -u MULTIPI_HEAVY_SLOTS -u MULTIPI_SLOT -u MULTIPI_LOCK_DIR \
       bash "$parts_dir/$name.sh" \
       >"$run_root/log-$name" 2>&1
     printf '%s' "$?" >"$run_root/rc-$name"
