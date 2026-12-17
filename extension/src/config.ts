@@ -139,6 +139,7 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"docs",
 	"docs.prd",
 	"docs.ledger",
+	"docs.decisions",
 	"prose",
 	"prose.max_sentence_words",
 	"prose.max_paragraph_sentences",
@@ -243,14 +244,21 @@ export interface DevloopConfig {
 /** The docs keys (spec 2026-12-12-spec-ledger §1, ticket #187): the spec-ledger feature.
  * `prd` names the PRD file(s) — the intent, read-only to the loop; unset leaves the whole
  * feature dormant (spec §1: off by default). `ledger` names the ledger file; the default
- * `docs/PROGRESS.md` applies ONLY when `prd` is set. Both expand `{{name}}` variables. */
+ * `docs/PROGRESS.md` applies ONLY when `prd` is set. `decisions` names the decisions
+ * journal (ticket #274): its default applies ALWAYS — the journal has no dormancy. All
+ * three expand `{{name}}` variables. */
 export interface DocsConfig {
 	prd?: string[];
 	ledger?: string;
+	decisions?: string;
 }
 
 /** The default ledger path, applied only when `docs.prd` is set (spec ledger §1). */
 export const LEDGER_DEFAULT = "docs/PROGRESS.md";
+
+/** The default decisions-journal path (ticket #274): applied ALWAYS — the journal exists
+ * in every installation, with or without `docs.prd`, unlike the ledger default. */
+export const DECISIONS_DEFAULT = "docs/DECISIONS.md";
 
 /** The prose lint knobs (plain-language spec §2/§7.4, ticket #204): the `prose` block of
  * .devloop.json. `false` (the only off-switch) turns every part of the spec off; an
@@ -367,7 +375,7 @@ export function parseProseBlock(raw: unknown, warn: (m: string) => void, varValu
 
 /** Parse the `docs` block. Config-layer discipline: a malformed block coerces to `{}`;
  * `prd` accepts a single path or an array of paths (empty/non-string entries drop);
- * a non-string `ledger` reads as unset. */
+ * a non-string `ledger` or `decisions` reads as unset. */
 export function parseDocsBlock(raw: unknown): DocsConfig {
 	const o = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
 	const prdRaw = o.prd;
@@ -381,6 +389,8 @@ export function parseDocsBlock(raw: unknown): DocsConfig {
 	if (prd && prd.length > 0) out.prd = prd;
 	const ledger = str(o.ledger);
 	if (ledger) out.ledger = ledger;
+	const decisions = str(o.decisions);
+	if (decisions) out.decisions = decisions;
 	return out;
 }
 
@@ -391,6 +401,14 @@ export type DocsResolution =
 	| { status: "off" }
 	| { status: "ok"; prd: string[]; ledger: string }
 	| { status: "error"; error: string };
+
+/** The shared error of an unresolved placeholder in a docs key — the §6 wording
+ * (`docs/SPEC.md`: "cannot resolve `{{name}}`"), shared by both resolvers (ticket #187/#274). */
+function docsUnresolvedError(key: string, text: string, values: VarValues): string | null {
+	const missing = expand(text, values).missing;
+	if (missing.length === 0) return null;
+	return `${key}: cannot resolve \`{{${missing[0]}}}\` — the variable has no value (a config error: fix .devloop.json or the variable's file)`;
+}
 
 /**
  * The ONE resolver of the docs keys (spec ledger §1, ticket #187 — the gate ledger check
@@ -405,20 +423,33 @@ export function resolveDocsPaths(cfg: DevloopConfig, stamp?: VarValues | null): 
 	const prd = cfg.docs.prd;
 	if (!prd || prd.length === 0) return { status: "off" };
 	const values = stamp ?? resolveVars(cfg).values;
-	const unresolved = (key: string, text: string): string | null => {
-		const missing = expand(text, values).missing;
-		if (missing.length === 0) return null;
-		return `${key}: cannot resolve \`{{${missing[0]}}}\` — the variable has no value (a config error: fix .devloop.json or the variable's file)`;
-	};
 	for (const p of prd) {
-		const e = unresolved("docs.prd", p);
+		const e = docsUnresolvedError("docs.prd", p, values);
 		if (e) return { status: "error", error: e };
 	}
 	const ledgerRaw = cfg.docs.ledger ?? LEDGER_DEFAULT;
-	const el = unresolved("docs.ledger", ledgerRaw);
+	const el = docsUnresolvedError("docs.ledger", ledgerRaw, values);
 	if (el) return { status: "error", error: el };
 	const abs = (p: string): string => (p.startsWith("/") ? p : path.resolve(cfg.root, p));
 	return { status: "ok", prd: prd.map((p) => abs(expand(p, values).text)), ledger: abs(expand(ledgerRaw, values).text) };
+}
+
+/** The resolved decisions-journal path (ticket #274): `ok` with the ABSOLUTE path, or
+ * `error` naming the key and the variable. Unlike the ledger surface there is NO dormant
+ * state: `docs.decisions` unset applies DECISIONS_DEFAULT unconditionally — every
+ * installation carries the journal. Stamp-first with the same values and the same error
+ * wording as resolveDocsPaths (one grammar, TS and shell). */
+export type DecisionsResolution =
+	| { status: "ok"; path: string }
+	| { status: "error"; error: string };
+
+export function resolveDecisionsPath(cfg: DevloopConfig, stamp?: VarValues | null): DecisionsResolution {
+	const values = stamp ?? resolveVars(cfg).values;
+	const raw = cfg.docs.decisions ?? DECISIONS_DEFAULT;
+	const err = docsUnresolvedError("docs.decisions", raw, values);
+	if (err) return { status: "error", error: err };
+	const p = expand(raw, values).text;
+	return { status: "ok", path: p.startsWith("/") ? p : path.resolve(cfg.root, p) };
 }
 
 export interface Paths {

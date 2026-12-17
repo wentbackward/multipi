@@ -1,11 +1,14 @@
 /**
  * The shell's entry to the append-only decisions journal (spec 2026-12-13-plain-language
- * §7.1, ticket #211): `node decision-cli.ts add --ticket <n> "<text>"` validates ONE
- * entry and appends it at the end of <repo-root>/docs/DECISIONS.md — the journal is
- * append-only, so this writer never touches an old line. The date is today, or
- * MULTIPI_DECISION_NOW when that seam is set (a YYYY-MM-DD calendar date; malformed —
- * bad shape OR a date the calendar does not hold — is a usage error, a bad date would
- * poison the journal's order — empty counts as unset).
+ * §7.1, ticket #211; resolved path, ticket #274): `node decision-cli.ts add --ticket <n> "<text>"`
+ * validates ONE entry and appends it at the end of the RESOLVED journal — `docs.decisions`
+ * when the config sets one, else <repo-root>/docs/DECISIONS.md (resolveDecisionsPath,
+ * config.ts; an in-repo journal maps into the CURRENT checkout — the ledger's tick
+ * precedent — so the entry rides the child's branch) — the journal is append-only, so
+ * this writer never touches an old line. The date is today, or MULTIPI_DECISION_NOW when
+ * that seam is set (a YYYY-MM-DD calendar date; malformed — bad shape OR a date the
+ * calendar does not hold — is a usage error, a bad date would poison the journal's order
+ * — empty counts as unset).
  *
  * The verdict rides the ONE engine (decision.ts → prose.ts): an entry over
  * `prose.decision_words` words or with a prose-lint finding is refused (rc 1) with
@@ -14,13 +17,14 @@
  *
  * rc: 0 appended · 1 refused (findings printed) · 2 usage, config or write failure —
  * bad arguments, missing --ticket, empty text, not inside a repository, no .devloop.json,
+ * an unresolvable docs.decisions placeholder (the error names the key and the variable),
  * a malformed MULTIPI_DECISION_NOW, no node/engine (the script wrapper answers that last
  * one), or a journal that cannot be read or written (IO failure — never a content refusal).
  */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { loadConfig, proseRules } from "./config.ts";
+import { loadConfig, proseRules, resolveDecisionsPath } from "./config.ts";
 import { buildDecisionEntry, checkDecisionEntry } from "./decision.ts";
 import { renderFindingLines } from "./prose.ts";
 
@@ -82,6 +86,26 @@ const repoRoot = root.stdout.trim();
 const cfg = loadConfig(repoRoot);
 if (!cfg) usage(`no .devloop.json found at or above ${repoRoot}`);
 
+// The journal path is RESOLVED (docs.decisions, ticket #274) — an unresolved placeholder
+// is a config failure (rc 2) naming the key and the variable, never a literal path.
+const journal = resolveDecisionsPath(cfg);
+if (journal.status === "error") usage(journal.error);
+// The resolved path anchors at cfg.root — the MAIN worktree (loadConfig's mainRoot).
+// The writer runs in the CURRENT checkout, so the path maps into it the way the
+// ledger's tick does (scripts/ledger.sh). An implementer writes its OWN worktree's
+// journal, never the main root's copy. The entry rides the child's branch, the gate
+// sees it, and the main tree stays clean. A journal configured outside the repository
+// has no per-worktree form: it is written as is.
+let file = journal.path;
+const relToMain = path.relative(cfg.root, file);
+if (relToMain !== "" && !relToMain.startsWith("..") && !path.isAbsolute(relToMain)) {
+	file = path.join(repoRoot, relToMain);
+}
+// The failure message names the journal the way the repo sees it: repo-relative inside
+// the repository (today's wording for the default path), absolute outside it.
+const relJournal = path.relative(repoRoot, file);
+const shownJournal = relJournal !== "" && !relJournal.startsWith("..") ? relJournal : file;
+
 const entry = buildDecisionEntry(date, ticket, text);
 if (cfg.prose !== false) {
 	const rules = proseRules(cfg.prose);
@@ -96,7 +120,6 @@ if (cfg.prose !== false) {
 	}
 }
 
-const file = path.join(repoRoot, "docs", "DECISIONS.md");
 let prefix = "";
 // Every touch of the journal is wrapped: an IO failure (read-only fs, bad permissions,
 // the path is not a plain file) is rc 2 like any other refusal-to-run. rc 1 stays
@@ -112,7 +135,7 @@ try {
 	appendFileSync(file, prefix + entry + "\n");
 } catch (err) {
 	const msg = err instanceof Error ? err.message : String(err);
-	console.error(`decision: could not read or write docs/DECISIONS.md — ${msg}`);
+	console.error(`decision: could not read or write ${shownJournal} — ${msg}`);
 	process.exit(2);
 }
 console.log(entry);

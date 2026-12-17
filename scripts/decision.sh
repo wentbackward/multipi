@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # decision.sh — the append-only decisions journal writer (spec 2026-12-13-plain-language
-# §7.1, ticket #211).
+# §7.1, ticket #211; resolved journal path, ticket #274).
 #
-# Appends ONE entry at the end of <repo-root>/docs/DECISIONS.md, in the journal's
-# grammar: `- YYYY-MM-DD — #<n> <text>`. The date is today, or MULTIPI_DECISION_NOW
-# when that seam is set (a YYYY-MM-DD date — tests pin the journal date without a day
-# wait; malformed is a usage error, empty counts as unset).
+# Appends ONE entry at the end of the RESOLVED journal — `docs.decisions` when the config
+# sets one, else <repo-root>/docs/DECISIONS.md — in the journal's grammar:
+# `- YYYY-MM-DD — #<n> <text>`. In a linked worktree the entry lands in the CHECKOUT's
+# copy of the journal — the ledger's tick precedent — so it rides the child's branch. The
+# date is today, or MULTIPI_DECISION_NOW when that seam is set (a YYYY-MM-DD date — tests
+# pin the journal date without a day wait; malformed is a usage error, empty counts as
+# unset).
 #
 # The journal is append-only: old entries are never edited. A correction appends a new
 # entry that starts `Supersedes <date> #<n>:`; the gate's built-in `decisions` check
@@ -20,13 +23,14 @@
 # Usage: decision.sh add --ticket <n> "<text>"
 #
 # Exit codes (pinned — docs/SPEC.md §12 carries the same table):
-#   0 appended — one entry at the end of docs/DECISIONS.md
+#   0 appended — one entry at the end of the resolved journal
 #   1 refused  — over prose.decision_words words or a prose-lint finding (the findings
 #                printed; the file byte-unchanged)
 #   2 usage, config or write failure — bad arguments; missing --ticket; empty text; a
 #     text that is not one line; a malformed MULTIPI_DECISION_NOW; not inside a git
-#     repository; no .devloop.json; no node or no engine; a journal that cannot be read
-#     or written (an IO failure — rc 1 stays exclusively a content refusal)
+#     repository; no .devloop.json; no node or no engine; an unresolvable docs.decisions
+#     placeholder (the error names the key and the variable); a journal that cannot be
+#     read or written (an IO failure — rc 1 stays exclusively a content refusal)
 set -u
 
 die() { echo "decision: $1" >&2; exit 2; }

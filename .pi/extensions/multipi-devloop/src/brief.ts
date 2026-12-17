@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { DECISIONS_DEFAULT } from "./config.ts";
 import type { HeavyConfig, ProseConfig } from "./config.ts";
 
 // ---- the plain-language style block (spec 2026-12-13 §5, ticket #207) ------
@@ -77,6 +78,10 @@ export interface ImplementerBriefInput {
 	 * on the base (ticket #193): the brief then carries the tick-before-final-commit rule.
 	 * Omitted when the feature is dormant or the base has no ledger (the phase-0 state). */
 	ledger?: string;
+	/** The resolved decisions-journal path (repo-relative, ticket #274): the brief names it
+	 * wherever it names the journal. Omitted when the path cannot resolve (the brief then
+	 * names the default — the writer answers a misconfigured path with its own named rc 2). */
+	decisions?: string;
 	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
 	style?: string;
 }
@@ -112,12 +117,15 @@ export function parseReviewVerdict(report: string): string | null {
 
 export function assembleImplementerBrief(i: ImplementerBriefInput): string {
 	const base = i.stackOn ? `${i.remote}/${i.stackOn}` : `${i.remote}/${i.baseBranch}`;
+	// The decisions journal the child writes (ticket #274): the resolved docs.decisions path
+	// when given, else the default — the child never learns WHICH config produced the name.
+	const journal = i.decisions ?? DECISIONS_DEFAULT;
 	const resume = i.resumed
 		? `
 ## Resume: there is work in progress in this worktree
 A previous run was interrupted. Before anything else: \`git status && git log --oneline -5\` to see what
 exists, re-read the ticket (it may have changed), and either finish or discard invalidated work
-(decision to docs/DECISIONS.md). Do not blindly redo committed work.
+(decision to ${journal}). Do not blindly redo committed work.
 `
 		: "";
 	const review = i.reviewNote
@@ -194,8 +202,8 @@ ${resume}
 4. Implement the smallest change that meets the criteria. Commit at every green step: small Conventional
    Commits (feat/fix/refactor/chore/docs), each ending "Refs #${i.ticket}".
 5. Where the spec is silent: choose the simplest option that fits. Append one entry to
-   docs/DECISIONS.md through \`scripts/decision.sh add --ticket <n> "<text>"\` (date, decision,
-   reason, alternatives), and continue. Never use the edit or write tool on docs/DECISIONS.md;
+   ${journal} through \`scripts/decision.sh add --ticket <n> "<text>"\` (date, decision,
+   reason, alternatives), and continue. Never use the edit or write tool on ${journal};
    amend by appending an entry that starts \`Supersedes <date> #<n>:\`. Stop and report only for
    the project's stop conditions.
 6. Self-review \`git diff ${base}...HEAD\` against the acceptance criteria and AGENTS.md: every criterion

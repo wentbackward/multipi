@@ -327,6 +327,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `docs` | object | `{}` | the spec-ledger feature (spec 2026-12-12 §1): the PRD file(s) and the ledger file |
 | `docs.prd` | path \| path[] | (unset) | the PRD or spec files — the intent; read-only to the loop; expands variables; unset leaves the whole feature dormant ("The docs keys" below) |
 | `docs.ledger` | path | `docs/PROGRESS.md` when `docs.prd` is set | the ledger file — one markdown row per requirement; expands variables; the default applies only when `docs.prd` is set |
+| `docs.decisions` | path | `docs/DECISIONS.md` | the decisions journal — the append-only log of spec-silent choices (§14). Expands variables. The default applies ALWAYS — the journal has no dormancy, unlike the ledger (ticket #274) |
 | `prose` | object \| false | on, with the defaults | the STE-lite prose lint (plain-language spec 2026-12-13 §2): `false` is the only off-switch — it turns every part of the spec off; an absent block is ON with the defaults |
 | `prose.max_sentence_words` | number | `25` | rule 1: the sentence word ceiling |
 | `prose.max_paragraph_sentences` | number | `6` | rule 2: the paragraph sentence ceiling |
@@ -352,20 +353,21 @@ matching `[a-z][a-z0-9_]*`; a single-brace glob (`*.{html,css}`) and `${name}` a
   file, and a file outside the repo leave the variable UNSET, with a console warning that
   names the variable and never the value. A variable is never the output of a command.
 - **Keys that expand** (a closed list): `plan.design_direction`, `docs.prd`, `docs.ledger`,
-  `prose.paths`, `stages[].paths`,
+  `docs.decisions`, `prose.paths`, `stages[].paths`,
   `stages[].trusted_paths`. `stages[].prepare` is NOT rewritten: each value is exported to
   the command as `MULTIPI_VAR_<NAME>` (§13). Every other key is literal. No gate key expands
   variables (`checks`, `gate_setup`, `scenarios.*`, `policy.*`, `heavy.*`, `merge.*`,
   `worktree_dir`, `logs_dir`, `gate_worktree`): a ticket's values can select paths, never
   change the checks or the policy. `notes_dir` and `reports_dir` expand project variables
   with a SESSION value, never a ticket's ("Session folders" below).
-- **Unresolved placeholder** = misconfigured, never an empty string: for
-  `plan.design_direction` the plan lint fails with "cannot resolve `{{name}}`" and no brief
-  names a design path; for `paths` / `trusted_paths` the stage dispatch is an error result
-  that names the stage and the variable, and the stage stays unsatisfied (the gate refuses
-  with `stage-pending`); for `docs.prd` / `docs.ledger` every resolving surface (the
-  `vars-cli.ts path` entry, the doctor, the later gate ledger check) fails naming the key
-  and the variable; for `prepare` the variable is not exported.
+- **Unresolved placeholder** = misconfigured, never an empty string. For
+  `plan.design_direction` the plan lint fails with "cannot resolve `{{name}}`" and no
+  brief names a design path. For `paths` / `trusted_paths` the stage dispatch is an error
+  result naming the stage and the variable; the stage stays unsatisfied (the gate refuses
+  with `stage-pending`). For `docs.prd` / `docs.ledger` / `docs.decisions` every resolving
+  surface fails naming the key and the variable. The surfaces: the `vars-cli.ts path`
+  entry, the doctor, the gate's ledger and decisions checks, the journal writer, the
+  compaction carrier. For `prepare` the variable is not exported.
 - **Resolve once, stamp on the ticket.** On an analyst dispatch the tool resolves every
   variable and puts one line in the brief, which every ticket of the plan must carry
   verbatim: `<!-- multipi:vars sandbox=inkling-2-mini-r2 spec=2048 -->` (names in
@@ -383,32 +385,69 @@ matching `[a-z][a-z0-9_]*`; a single-brace glob (`*.{html,css}`) and `${name}` a
 
 **The docs keys** (spec 2026-12-12-spec-ledger §1–§2, ticket #187). `docs.prd` names the
 PRD file(s) — the intent, read-only to the loop; enhancements go into the ledger, never the
-PRD. `docs.ledger` names the ledger: one markdown file listing every PRD requirement with
-its state — the PRD's `##`/`###` sections, one row per requirement (`- [ ] <requirement>`
-the gap, `- [ ] <requirement> — #<n>` ticketed, `- [x] <requirement> — #<n>` merged), plus a
-`## Out of scope` section of plain bullets; an enhancement row starts with `(new)`. The
-format is parsed IDENTICALLY by `parseLedger` (`extension/src/ledger.ts`) and
-`dl_ledger_parse` (`scripts/lib/common.sh` — the gate and the doctor read through it); one
-fixture (`tests/fixtures/ledger-example.md`, the spec §2 example verbatim plus one `###`
-subsection) pins the two sides, the agreement rule `depsFromBody` / `dl_deps_from_text`
-follow. Both parsers strip every U+FEFF (BOM) before classification — a hand-edited ledger
-saved with a BOM parses exactly like the same file without one — and a row's ticket is the
-digit string AS WRITTEN (`#012` stays `012`, an oversized id keeps every digit): neither
-side coerces numerically, so the two parsers cannot disagree on the number. The TS resolver
-is `resolveDocsPaths` (`extension/src/config.ts`): stamp-first where
-a ticket context exists (the ticket's `multipi:vars` values win; the current project values
-are the unstamped fallback — never merged), current project values otherwise; relative
-paths resolve against the repo root and print absolute. The shell side is
-`node <extension src>/vars-cli.ts path docs.prd|docs.ledger`: one resolved path per line
-(array order for a multi-entry `docs.prd`), nothing when `docs.prd` is unset (dormant — an
-explicit `docs.ledger` without `docs.prd` stays undefined too), rc 2 naming the key and the
-variable on an unresolved placeholder; no session-record semantics (the `paths` subcommand
-is unchanged). The doctor checks the docs surface only when `docs.prd` is set: a missing
-PRD file is a PROBLEM naming the file, an unparseable ledger a PROBLEM naming the line, and
-an absent ledger the note "ledger not seeded yet" (the normal phase-0 state), never a
-PROBLEM. A resolver that cannot run at all — any failure other than its named rc 2 (a broken
-extension copy, a node crash) — is a note carrying the reason, the factory posture, never a
-PROBLEM, and a dormant config stays silent even then. The writers (`scripts/ledger.sh`:
+PRD.
+
+`docs.ledger` names the ledger: one markdown file listing every PRD requirement with its
+state. The state comes from the PRD's `##`/`###` sections, one row per requirement. A
+`- [ ] <requirement>` row is the gap, `- [ ] <requirement> — #<n>` ticketed,
+`- [x] <requirement> — #<n>` merged. A `## Out of scope` section holds plain bullets; an
+enhancement row starts with `(new)`.
+
+The format is parsed IDENTICALLY by `parseLedger` (`extension/src/ledger.ts`) and
+`dl_ledger_parse` (`scripts/lib/common.sh`). The gate and the doctor read through the shell
+side. One fixture pins the two sides: `tests/fixtures/ledger-example.md`, the spec §2
+example verbatim plus one `###` subsection. The agreement rule `depsFromBody` /
+`dl_deps_from_text` follows it.
+
+Both parsers strip every U+FEFF (BOM) before classification. A hand-edited ledger saved
+with a BOM parses exactly like the same file without one. A row's ticket is the digit
+string AS WRITTEN (`#012` stays `012`, an oversized id keeps every digit). Neither side
+coerces numerically, so the two parsers cannot disagree on the number.
+
+The TS resolvers are `resolveDocsPaths` (`extension/src/config.ts`) for
+`docs.prd`/`docs.ledger` and `resolveDecisionsPath` for `docs.decisions`. Both are
+stamp-first where a ticket context exists: the ticket's `multipi:vars` values win, the
+current project values are the unstamped fallback — never merged. Otherwise the current
+project values apply. Relative paths resolve against the repo root and print absolute.
+
+The shell side is
+`node <extension src>/vars-cli.ts path docs.prd|docs.ledger|docs.decisions`. It prints one
+resolved path per line (array order for a multi-entry `docs.prd`). Nothing prints when
+`docs.prd` is unset — dormant; an explicit `docs.ledger` without `docs.prd` stays undefined
+too. An unresolved placeholder answers rc 2 naming the key and the variable. No
+session-record semantics: the `paths` subcommand is unchanged.
+
+The journal has no dormancy: `path docs.decisions` always resolves to a path.
+The default `docs/DECISIONS.md` applies with or without `docs.prd` (ticket #274).
+Every journal consumer reads that resolved path. The consumers: `scripts/decision.sh`
+(the writer), the implementer brief, the gate's `decisions` check (§14), the
+`decisions: compact` lines of `devloop_status` and `scripts/doctor.sh`, and
+`scripts/docs-archive.sh journal`.
+
+The writer and the compaction carrier map an in-repo journal into the checkout
+they run in. A linked worktree's child writes and compacts its OWN copy — the
+ledger's tick precedent. The entry rides the child's branch; the main root stays
+clean. The gate check carries the `decisions-chronological-union` conflict rule
+and the compaction-archive leg. The archive directory derives from the journal
+path: `<journal-dir>/archive/DECISIONS-<from>--<to>.md` (`docs/archive/` with
+the default path). The gate and the compaction carrier refuse a `docs.decisions`
+value that resolves outside the repository — the journal must ride a branch
+inside it.
+
+The doctor checks the docs surface only when `docs.prd` is set. A missing PRD file is a
+PROBLEM naming the file. An unparseable ledger is a PROBLEM naming the line. An absent
+ledger is the note "ledger not seeded yet" (the normal phase-0 state), never a PROBLEM.
+There, a resolver that cannot run at all is a note carrying the reason — the factory
+posture, never a PROBLEM. That covers any failure other than the named rc 2 (a broken
+extension copy, a node crash), and a dormant config stays silent even then.
+
+The doctor's journal lines are the exception to the `docs.prd` gate. The existence line
+and the `decisions: compact` count read the resolved `docs.decisions` path in EVERY
+configuration. An unresolved placeholder there is a PROBLEM naming the key and the
+variable. A resolver that cannot run is a note carrying the reason — in every
+configuration, dormant or not.
+
+The writers (`scripts/ledger.sh`:
 seed/tickets/tick/add, ticket #188) and the gate surface (ticket #189) ship. The gate surface,
 on the stacked train whenever `docs.prd` is set: a built-in check named `ledger` — the train
 ledger parses (`dl_ledger_parse`) and PRESENCE IS FAIL-CLOSED (absent on base AND train, or
@@ -1119,7 +1158,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or `prose: false` — the off-switch checks nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
 | `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure. rc 1 is exclusively a content refusal; an IO error never impersonates it. |
-| `scripts/docs-archive.sh` | 0 done (dry run or `--apply`; idempotent — a within-budget journal moves nothing). 2 usage or config (bad arguments; not inside a repository; no .devloop.json; `prose: false`; a missing journal; a malformed `prose.decision_entries`; a newest-first journal). 3 verification failed (the byte-identity check reddened; nothing written) |
+| `scripts/docs-archive.sh` | 0 done (dry run or `--apply`; idempotent — a within-budget journal moves nothing). 2 usage or config (bad arguments; not inside a repository; no .devloop.json; `prose: false`; a missing journal; a malformed `prose.decision_entries`; a newest-first journal). `docs.decisions` cannot resolve: an unresolved placeholder names the key and the variable, a resolved path outside the repository is refused. 3 verification failed (the byte-identity check reddened; nothing written) |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
 
 **The `scripts/ledger.sh` exit codes in detail.** 0 written (seed/tickets: branch written · tick: row ticked · add: row queued). 1 nothing to write (seed: byte-identical to the base; tickets: every named row already numbered or ticked). Tick: no row for #n — the normal outcome for a ticket with no row — or the rows for #n already ticked. 2 usage or config: bad arguments. `docs.prd` unset on seed/tickets/tick, never on add.
@@ -1259,21 +1298,25 @@ lines land in `$logs/train-prose.log`. The check is not heavy and runs directly,
 `heavy.sh`; `prose: false` removes it entirely — no line, no log file. An undeterminable check
 goes red naming the cause — the ledger's fail-closed posture.
 
-Compaction-archive skip (ticket #213). The check skips every file under `docs/archive/`.
-`scripts/docs-archive.sh` moves the oldest journal entries there verbatim. The oldest
+Compaction-archive skip (ticket #213; derived archive dir, ticket #274). The check skips
+every file under the archive directory beside the journal (`docs/archive/` with the default
+path — `docs.decisions` moves with the journal). `scripts/docs-archive.sh` moves the oldest
+journal entries there verbatim. The oldest
 entries hold banned words and over-limit sentences — measured at the first compaction.
-The archive is old text, never new prose. The skip is pinned to `docs/archive/` — the
+The archive is old text, never new prose. The skip is pinned to that directory — the
 same text at any other path still reddens the check — and it is recorded through
 `scripts/decision.sh`.
 
 Whenever the `prose` block is not `false`, a built-in `decisions` check runs on the train top too
-(ticket #211, plain-language spec §7.1). The journal `docs/DECISIONS.md` is append-only: the check
-is green exactly when the train's change to it only adds lines at the end. A mid-file edit, a
+(ticket #211, plain-language spec §7.1). The journal is the resolved `docs.decisions` path
+— `docs/DECISIONS.md` by default (ticket #274). It is append-only: the check is green
+exactly when the train's change to it only adds lines at the end. A mid-file edit, a
 deletion or a reorder reddens the check, naming the first changed old line.
 
 Exception —
 verified compaction (ticket #212). A red append verdict turns green only when the train
-adds `docs/archive/DECISIONS-*.md` files. Their entries, put back in filename-date order
+adds archive files under the directory beside the journal (`docs/archive/DECISIONS-*.md`
+with the default path). Their entries, put back in filename-date order
 with the surviving entries of the train-top journal, must carry every base journal entry
 in order. Tail appends ride along as extras. Inserting the `## Standing decisions`
 section is tolerated — the entry grammar never counts its lines. A dropped or altered
@@ -1282,8 +1325,10 @@ old entry stays red.
 The reconstruction proves order, not fidelity: an altered old entry hides behind an archive
 copying the whole base — deliberate gaming only, never the script.
 
-A journal absent or empty on the base passes — every line is an append; an unreadable base
-reddens the check, fail-closed. The check shares the `prose`
+A journal absent or empty on the base passes — every line is an append. An unreadable base
+reddens the check, fail-closed; so does a `docs.decisions` path that cannot resolve. The
+error names the key and the variable — an undeterminable journal path is never a green
+light. The check shares the `prose`
 selector's on/off: `prose: false` removes it entirely — no line, no log file. Writers append
 through `scripts/decision.sh add` (§12); the old entries stay frozen.
 

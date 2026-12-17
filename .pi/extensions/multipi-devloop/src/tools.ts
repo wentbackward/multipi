@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { allStages, loadConfig, proseRules, resolveDocsPaths, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type ProseConfig, type StageSpec } from "./config.ts";
+import { allStages, loadConfig, proseRules, resolveDecisionsPath, resolveDocsPaths, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type ProseConfig, type StageSpec } from "./config.ts";
 import { decisionsCompact, journalEntries } from "./decision.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
@@ -1028,6 +1028,20 @@ function ledgerOnBase(ctx: ToolContext, values: VarValues): string | undefined {
 	}
 }
 
+/**
+ * The resolved decisions-journal path (REPO-RELATIVE) for the implementer brief (ticket
+ * #274): the brief names the journal the child actually writes. Undefined when the path
+ * cannot resolve — the brief then names the default, and a misconfigured path is answered
+ * by the writer's own named rc 2 (never a silent literal). Outside the repository the
+ * absolute path is named as-is: the child writes it through the filesystem, not git.
+ */
+function decisionsRel(ctx: ToolContext, values: VarValues): string | undefined {
+	const res = resolveDecisionsPath(ctx.cfg, values);
+	if (res.status !== "ok") return undefined;
+	const rel = path.relative(ctx.cfg.root, res.path);
+	return rel === "" || rel.startsWith("..") ? res.path : rel;
+}
+
 const readText = (p: string): string | null => {
 	try {
 		return readFileSync(p, "utf8");
@@ -1865,6 +1879,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		outstandingReview,
 		designDirection: designDirectionOnBase(ctx, ticketValues(ctx, issue.body)),
 		ledger: ledgerOnBase(ctx, ticketValues(ctx, issue.body)),
+		decisions: decisionsRel(ctx, ticketValues(ctx, issue.body)),
 		style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name),
 	});
 	persistEntry(ctx, key, entry);
@@ -2885,18 +2900,22 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				const overBudgetLine = [...overByRole.entries()].map(([r, c]) => (c === 1 ? `1 ${r}` : `${c} ${r}s`)).join(", ");
 				// (#212) decisions: compact — an informational line: the journal's live
 				// entries past prose.decision_entries name the compaction ticket the
-				// orchestrator raises (plain-language spec §7.2). Suppressed at
-				// prose: false, within budget, or when the journal cannot be read — a
-				// display line never fails the status.
+				// orchestrator raises (plain-language spec §7.2). The journal is the
+				// RESOLVED docs.decisions path (ticket #274). Suppressed at
+				// prose: false, within budget, when the path cannot resolve, or when the
+				// journal cannot be read — a display line never fails the status.
 				let compactNote: string | null = null;
 				if (ctx.cfg.prose !== false) {
-					try {
-						const entries = journalEntries(readFileSync(path.join(ctx.cfg.root, "docs", "DECISIONS.md"), "utf8"));
-						if (decisionsCompact(entries, ctx.cfg.prose.decisionEntries)) {
-							compactNote = `decisions: compact — ${entries.length} entries over the prose.decision_entries budget (${ctx.cfg.prose.decisionEntries}): raise one compaction ticket (scripts/docs-archive.sh journal)`;
+					const journal = resolveDecisionsPath(ctx.cfg);
+					if (journal.status === "ok") {
+						try {
+							const entries = journalEntries(readFileSync(journal.path, "utf8"));
+							if (decisionsCompact(entries, ctx.cfg.prose.decisionEntries)) {
+								compactNote = `decisions: compact — ${entries.length} entries over the prose.decision_entries budget (${ctx.cfg.prose.decisionEntries}): raise one compaction ticket (scripts/docs-archive.sh journal)`;
+							}
+						} catch {
+							/* no journal to measure — no line */
 						}
-					} catch {
-						/* no journal to measure — no line */
 					}
 				}
 				// (#186) Retry the pending merge follow-ups BEFORE rendering: the lines below

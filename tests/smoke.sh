@@ -1210,7 +1210,9 @@ EOF
 # runnable and dies inside the stage (exit 2); the symmetric probe degrades to
 # pre-stage behaviour and the train still gates green. The incomplete candidate ALSO
 # carries the modules the gate's BUILT-IN checks resolve (ticket #206: vars-cli.ts
-# anchors dl_ext_src; prose-gate.ts and its import closure feed the prose selector) —
+# anchors dl_ext_src; prose-gate.ts and its import closure feed the prose selector;
+# ticket #274: sessionpaths.ts and liveness.ts are the decisions resolver's import
+# closure behind vars-cli.ts) —
 # in the wild the extension source is always present, so the built-in checks find
 # their engine even while the stage probe degrades. What the candidate must NOT carry
 # is the stage's scenarios.ts / scenario-run.ts: those are what keep it incomplete.
@@ -1220,7 +1222,7 @@ git add -A && git commit -q -m "feat: store on, probe pin (Refs #11)" && git pus
 rm -rf "$work/scriptscopy" && cp -r "$plugin/scripts" "$work/scriptscopy"
 probe_ext="$work/project/.pi/extensions/multipi-devloop/src"
 mkdir -p "$probe_ext"
-for f in vars-cli.ts prose-gate.ts config.ts vars.ts prose.ts stages.ts state.ts; do
+for f in vars-cli.ts prose-gate.ts config.ts vars.ts prose.ts stages.ts state.ts sessionpaths.ts liveness.ts; do
   cp "$plugin/extension/src/$f" "$probe_ext/$f"
 done
 rm -f "$work/gjudge-ran" "$work/home/project/train-green.txt"
@@ -1682,6 +1684,156 @@ EOF
   # section performs: main checked out, no gated train record).
   git checkout -q main
   rm -f "$work/home/project/train-green.txt"
+fi
+
+# --- gate-train.sh x the built-in decisions check on a resolved journal (ticket #274) ---
+# docs.decisions (default docs/DECISIONS.md) resolves through the ONE resolver, and the
+# built-in decisions check reads the RESOLVED path: the journal is no longer pinned to
+# docs/DECISIONS.md. The legs run on the oneshot shape — "models/{{sandbox}}/docs/
+# DECISIONS.md" with a project variable — via the MULTIPI_CONFIG seam (the fixture main
+# keeps its default config; the journal FILE is the only main-side change): green on an
+# append naming the custom journal, red on a mid-file reword naming it, the conflict rule
+# covering the custom journal as a chronological union, and a verified compaction
+# accepted through the archive dir BESIDE the journal (the default path keeps
+# docs/archive/; a custom journal archives to <journal-dir>/archive/).
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP the resolved-decisions-path section (node not found; the resolver cannot run)"
+else
+  dec274_log="$work/home/project/logs/train-decisions.log"
+  dec274_cfg="$work/dec274.json"
+  cat >"$dec274_cfg" <<'EOF'
+{
+  "base_branch": "main",
+  "remote": "origin",
+  "fast_check": "test ! -e fast-fail",
+  "checks": [
+    {"name": "unit", "command": "./check.sh", "summary": "passed|failed"},
+    {"name": "lint", "command": "test -x check.sh", "heavy": false}
+  ],
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "vars": {"sandbox": "alpha"},
+  "docs": {"decisions": "models/{{sandbox}}/docs/DECISIONS.md"}
+}
+EOF
+  # The custom journal on main (the base blob the check reads): two clean entries.
+  git checkout -q main
+  mkdir -p models/alpha/docs
+  printf '# Decisions\n- 2026-01-01 — base entry one.\n- 2026-01-02 — base entry two.\n' >models/alpha/docs/DECISIONS.md
+  git add models/alpha/docs/DECISIONS.md && git commit -q -m "chore: the resolved-path decisions fixture (Refs #274)" && git push -q origin main
+
+  # Leg 1 — GREEN: an append at the end of the custom journal.
+  git checkout -q -B feat/274-append origin/main
+  printf -- '- 2026-01-03 — an appended entry under the resolved path.\n' >>models/alpha/docs/DECISIONS.md
+  git commit -qam "docs: an append under the resolved path (Refs #274)" && git push -q -u origin feat/274-append
+  rm -f "$dec274_log" "$work/home/project/gate-last.txt" "$work/home/project/train-green.txt"
+  out=$(MULTIPI_CONFIG="$dec274_cfg" bash "$plugin/scripts/gate-train.sh" feat/274-append 2>&1)
+  rc=$?
+  echo "$out"
+  expect "an append to the resolved journal is green" "0" "$rc"
+  echo "$out" | grep -qF "decisions ok (the train only appends to models/alpha/docs/DECISIONS.md)" &&
+    pass "the green verdict names the resolved journal" ||
+    fail "the green verdict does not name the resolved journal: $out"
+
+  # Leg 2 — RED: a mid-file reword of the custom journal, naming the path and the line.
+  git checkout -q -B feat/274-midfile origin/main
+  sed -i '2s/base entry one/base entry one reworked/' models/alpha/docs/DECISIONS.md
+  git commit -qam "docs: a mid-file reword under the resolved path (Refs #274)" && git push -q -u origin feat/274-midfile
+  rm -f "$dec274_log" "$work/home/project/gate-last.txt"
+  out=$(MULTIPI_CONFIG="$dec274_cfg" bash "$plugin/scripts/gate-train.sh" feat/274-midfile 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a mid-file reword of the resolved journal reddens the train" "1" "$rc"
+  echo "$out" | grep -qF "decisions: the train changed models/alpha/docs/DECISIONS.md at old line 2" &&
+    pass "the red names the resolved journal and the first changed old line" ||
+    fail "the red does not name the resolved journal or the line: $out"
+
+  # Leg 3 — the conflict rule rides the resolved path: two branches appending the custom
+  # journal auto-resolve as a chronological union (the default path's rule, #134).
+  git checkout -q -B feat/274-colA origin/main
+  printf -- '- 2026-01-05 — branch A entry\n' >>models/alpha/docs/DECISIONS.md
+  git commit -qam "docs: A entry (Refs #274)" && git push -q -u origin feat/274-colA
+  git checkout -q -B feat/274-colB origin/main
+  printf -- '- 2026-01-03 — branch B entry\n' >>models/alpha/docs/DECISIONS.md
+  git commit -qam "docs: B entry (Refs #274)" && git push -q -u origin feat/274-colB
+  rm -f "$work/home/project/gate-last.txt" "$work/home/project/train-green.txt"
+  out=$(MULTIPI_CONFIG="$dec274_cfg" bash "$plugin/scripts/gate-train.sh" feat/274-colA feat/274-colB 2>&1)
+  rc=$?
+  echo "$out"
+  expect "an appending collision on the resolved journal auto-resolves and the train proceeds" "0" "$rc"
+  echo "$out" | grep -qF "auto-resolved: decisions-chronological-union on models/alpha/docs/DECISIONS.md" &&
+    pass "the resolved journal is rule-covered by the chronological union" ||
+    fail "no auto-resolved line for the resolved journal: $out"
+
+  # Leg 4 — the compaction leg: budget 1, the oldest entries move to the archive dir
+  # BESIDE the journal, and the gate accepts the verified compaction.
+  dec274_lowcfg="$work/dec274-low.json"
+  cat >"$dec274_lowcfg" <<'EOF'
+{
+  "base_branch": "main",
+  "remote": "origin",
+  "fast_check": "test ! -e fast-fail",
+  "checks": [
+    {"name": "unit", "command": "./check.sh", "summary": "passed|failed"},
+    {"name": "lint", "command": "test -x check.sh", "heavy": false}
+  ],
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "vars": {"sandbox": "alpha"},
+  "docs": {"decisions": "models/{{sandbox}}/docs/DECISIONS.md"},
+  "prose": {"decision_entries": 1}
+}
+EOF
+  git checkout -q -B feat/274-compact origin/main
+  printf -- '- 2026-01-03 — a fresh entry after compaction.\n' >>models/alpha/docs/DECISIONS.md
+  MULTIPI_CONFIG="$dec274_lowcfg" bash "$plugin/scripts/docs-archive.sh" journal --apply
+  git add -A && git commit -q -m "docs: compact and append under the resolved path (Refs #274)" && git push -q -u origin feat/274-compact
+  rm -f "$dec274_log" "$work/home/project/gate-last.txt"
+  out=$(MULTIPI_CONFIG="$dec274_lowcfg" bash "$plugin/scripts/gate-train.sh" feat/274-compact 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a verified compaction of the resolved journal is accepted" "0" "$rc"
+  echo "$out" | grep -qF "decisions ok (the train compacted models/alpha/docs/DECISIONS.md" &&
+    pass "the compaction verdict names the resolved journal" ||
+    fail "the compaction verdict does not name the resolved journal: $out"
+
+  # Leg 5 — a config that WARNS (a fallback-able bad value: "009") must not poison the
+  # resolution: the resolver's stderr warning rides a SEPARATE stream, and the append
+  # on the resolved journal still gates green (the capture-pollution shape both the
+  # gate's decisions check and docs-archive.sh guard with the dec_err tempfile).
+  dec274_warncfg="$work/dec274-warn.json"
+  cat >"$dec274_warncfg" <<'EOF'
+{
+  "base_branch": "main",
+  "remote": "origin",
+  "fast_check": "test ! -e fast-fail",
+  "checks": [
+    {"name": "unit", "command": "./check.sh", "summary": "passed|failed"},
+    {"name": "lint", "command": "test -x check.sh", "heavy": false}
+  ],
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "vars": {"sandbox": "alpha"},
+  "docs": {"decisions": "models/{{sandbox}}/docs/DECISIONS.md"},
+  "prose": {"decision_entries": "009"}
+}
+EOF
+  git checkout -q -B feat/274-warn origin/main
+  printf -- '- 2026-01-04 — an append under a warning-riding config.\n' >>models/alpha/docs/DECISIONS.md
+  git commit -qam "docs: an append under a warning config (Refs #274)" && git push -q -u origin feat/274-warn
+  rm -f "$dec274_log" "$work/home/project/gate-last.txt" "$work/home/project/train-green.txt"
+  out=$(MULTIPI_CONFIG="$dec274_warncfg" bash "$plugin/scripts/gate-train.sh" feat/274-warn 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a warning-riding config still gates an append on the resolved journal green" "0" "$rc"
+  echo "$out" | grep -qF "decisions ok (the train only appends to models/alpha/docs/DECISIONS.md)" &&
+    pass "the warning-riding config's verdict names the resolved journal" ||
+    fail "the warning-riding config broke the verdict: $out"
+
+  # Leave the fixture as the sections below expect it: main checked out, the custom
+  # journal gone (the default-path fixture is untouched), no gated train record.
+  git checkout -q main
+  git rm -q models/alpha/docs/DECISIONS.md
+  git commit -q -m "chore: drop the resolved-path decisions fixture (Refs #274)" && git push -q origin main
+  rm -rf models
+  rm -f "$work/home/project/gate-last.txt" "$work/home/project/train-green.txt"
 fi
 
 # --- decisions journal compaction (ticket #212) ----------------------------------
@@ -2610,6 +2762,23 @@ out=$(MULTIPI_CONFIG="$work/docs-varnope-cfg.json" bash "$plugin/scripts/doctor.
 expect "an unresolved variable in the docs keys makes the doctor fail" "1" "$rc"
 echo "$out" | grep -qF '{{nope}}' &&
   pass "doctor names the unresolved variable" || fail "no variable named for the unresolved placeholder"
+# The resolved decisions journal (ticket #274): the doctor's existence line, the compact
+# line and the literal-key exemption follow docs.decisions — the journal is no longer
+# pinned to docs/DECISIONS.md, and a placeholder in docs.decisions is NOT literal text.
+docs_mkcfg "$work/docs-dec274-cfg.json" '{"vars":{"sandbox":"alpha"},"docs":{"decisions":"models/{{sandbox}}/docs/DECISIONS.md"},"prose":{"decision_entries":1}}'
+mkdir -p "$work/project/models/alpha/docs"
+printf '# Decisions\n- 2026-01-01 — one.\n- 2026-01-02 — two.\n' >"$work/project/models/alpha/docs/DECISIONS.md"
+out=$(MULTIPI_CONFIG="$work/docs-dec274-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+echo "$out" | grep -qF "ok      decisions journal models/alpha/docs/DECISIONS.md" &&
+  pass "the doctor names the resolved journal on the existence line" ||
+  fail "no existence line for the resolved journal: $(echo "$out" | grep -i decisions)"
+echo "$out" | grep -qF "info decisions: compact — 2 entries over the prose.decision_entries budget (1)" &&
+  pass "the doctor counts the resolved journal for the compact line" ||
+  fail "no compact line counting the resolved journal: $(echo "$out" | grep -i decisions)"
+echo "$out" | grep -qF "docs.decisions holds a {{name}} placeholder" &&
+  fail "docs.decisions drew the literal-placeholder note" ||
+  pass "docs.decisions is exempt from the literal-placeholder note"
+rm -f "$work/project/models/alpha/docs/DECISIONS.md"
 # A resolver that cannot RUN AT ALL (a broken extension copy under a foreign manifest —
 # the #37 incident shape: type:commonjs forces CJS parsing of the ESM .ts sources) is
 # the factory posture: a note carrying the reason, never a PROBLEM (the gate round's
