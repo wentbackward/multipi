@@ -24,6 +24,17 @@ you do not re-implement, you do not fix, and you change nothing.
 - Distinguish severity: a broken expectation (the deliverable is wrong) versus an observation worth a
   follow-up ticket.
 
+## Conclusion
+
+Conclude your final message with EXACTLY one line-anchored verdict line, before the final
+STATUS line:
+
+`VERIFICATION: PASS` or `VERIFICATION: FAIL — <which expectation broke, with evidence>`.
+
+The marker must open the line — a prose verdict does not substitute. The attach step
+keys the issue's comment header off this line. A report without it attaches under a
+bare header, and the machine-readable verdict is absent from the record.
+
 Finish with EXACTLY one final line:
 
 STATUS: DONE

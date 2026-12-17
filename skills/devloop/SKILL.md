@@ -375,6 +375,9 @@ or a spec doc under `docs/superpowers/specs/`.
   lands, attach it to the train: `scripts/verify-brief.sh report <ticket>… < report.md`
   (one "Post-merge verification" comment per ticket; the header verdict rides the report's
   own verdict line — the script never re-judges it).
+- The verifier role file carries the conclusion contract (#273): the verdict line opens
+  its own line, before the STATUS line. The attach step warns on stderr when the body
+  lacks it — naming the defect and the template contract — and still attaches (rc 0).
 
 Afterwards, when the spec section is done: mark its issues closed, summarise what shipped
 and where, and stop ONLY then.
