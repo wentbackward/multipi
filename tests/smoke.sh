@@ -6900,10 +6900,50 @@ printf 'not json\n' >"$lvstate/reconcile-seen.json"
 lvack 48
 expect "ack(#252): a corrupt seen ledger refuses (rc 2 — other bookings must not be lost)" "2" "$LV_RC"
 expect "ack(#252): the corrupt ledger is left untouched" "not json" "$(cat "$lvstate/reconcile-seen.json")"
+expect "ack(#252): the refusal releases the ledger lock (the next ack is not wedged)" "0" "$([ -f "$lvstate/reconcile-seen.json.lock" ] && echo 1 || echo 0)"
 rm -f "$lvstate/dispatch.json"
 lvack 48
 expect "ack(#252): a missing dispatch state refuses (rc 2)" "2" "$LV_RC"
 rm -f "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
+lvfresh
+# (c-r ack-null, ticket #252 fold 2): endedAt PRESENT BUT NULL. The jq reader's // chain
+# and the ack's own fallback both land on startedAt — the legacy terminalTime rule. The
+# ack must book startedAt, never 0: a 0 booking is an echo no ack can ever suppress.
+printf '{"66":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999000000,"status":"done","endedAt":null,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+lvack 66
+expect "ack(#252): a NULL endedAt books the startedAt generation (never 0)" "0" "$LV_RC"
+expect "ack(#252): the ledger holds the startedAt generation" "999999000000" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$lvstate/reconcile-seen.json" 66)"
+# (c-r acklock, ticket #252 fold 2): the ack's ledger merge takes the extension's OWN
+# lock — reconcile-seen.json.lock, the O_EXCL lock ackTerminals serialises through
+# (state.ts lockedJson). The threat model is the extension's own comment: parallel
+# sessions. A concurrent devloop_status ack and this CLI ack must not interleave into a
+# lost booking. Fixture: the lock is PLANTED (held by "another writer"). The ack must
+# write NOTHING while it is held, book once it clears (bounded retries), and release
+# its own lock. Pre-fix the ack ignored the lock and booked instantly.
+lvfresh
+mkstate idle 1000 0 0
+plant_report_entry 67 implementer "done"
+printf '999999\n' >"$lvstate/reconcile-seen.json.lock"
+(cd "$work/project" && env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-ack.sh" 67) >"$work/.acklock.out" 2>&1 &
+acklock_bg=$!
+sleep 0.5
+expect "acklock(#252): the ack writes nothing while another writer holds the lock" "0" "$([ -f "$lvstate/reconcile-seen.json" ] && echo 1 || echo 0)"
+rm -f "$lvstate/reconcile-seen.json.lock"
+wait "$acklock_bg"; acklock_rc=$?
+expect "acklock(#252): the ack books once the lock clears (bounded retries)" "0" "$acklock_rc"
+expect "acklock(#252): the booked generation is on the ledger" "999999000000" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$lvstate/reconcile-seen.json" 67)"
+expect "acklock(#252): the ack released its own lock (the next ack is not wedged)" "0" "$([ -f "$lvstate/reconcile-seen.json.lock" ] && echo 1 || echo 0)"
+# Exhaustion: the lock stays held past the 10 s window — the ack dies rc 2 (the
+# unbookable family; nothing half-written) and never deletes a lock it does not hold.
+# The 30 s timeout is the hang guard: a broken retry loop fails rc 124, it never wedges.
+printf '999999\n' >"$lvstate/reconcile-seen.json.lock"
+rm -f "$lvstate/reconcile-seen.json"
+acklock_line=$(cd "$work/project" && env MULTIPI_HOME="$lvhome" timeout 30 bash "$plugin/scripts/multipi-ack.sh" 67 2>&1); acklock_ex=$?
+expect "acklock(#252): a lock held past the window refuses (rc 2 — unbookable, bounded)" "2" "$acklock_ex"
+expect "acklock(#252): the refusal wrote no ledger" "0" "$([ -f "$lvstate/reconcile-seen.json" ] && echo 1 || echo 0)"
+expect "acklock(#252): the held lock survives the refusal (it is not ours to delete)" "1" "$([ -f "$lvstate/reconcile-seen.json.lock" ] && echo 1 || echo 0)"
+echo "$acklock_line" | grep -qiF "lock" && pass "acklock(#252): the refusal names the lock" || fail "acklock lock line: $acklock_line"
+rm -f "$lvstate/reconcile-seen.json.lock"
 lvfresh
 # (c-r parity, ticket #252 fold): the reader-parity matrix. report_scan has TWO
 # implementations — jq, and the python3 fallback that MULTIPI_NO_JQ=1 forces (the documented
@@ -6916,8 +6956,11 @@ lvfresh
 #       the jq path read silent, inverting the ticket's goal on jq-less boxes (SHOULD FIX 2);
 #   (4) a genuinely unbooked NEW generation — the ledger holds an OLDER generation; the
 #       newer round must still wake once, on the integer marker, on BOTH readers: the
-#       parity fix must never swallow a real echo.
-# Structure: one fixture block per reader (jq, then MULTIPI_NO_JQ=1), five expects each.
+#       parity fix must never swallow a real echo;
+#   (5) the r2 null-endedAt fixture — endedAt PRESENT BUT NULL, startedAt booked. jq's //
+#       chain falls back to startedAt; pre-fix the python reader scored present-but-null
+#       as 0 and woke EVERY tick — no ack could ever suppress it (r2 SHOULD FIX 1).
+# Structure: one fixture block per reader (jq, then MULTIPI_NO_JQ=1), six expects each.
 lvwatch_rd() { # lvwatch_rd READER — one watch tick on the named reader (jq|py)
   if [ "$1" = py ]; then lvwatch MULTIPI_NO_JQ=1; else lvwatch; fi
 }
@@ -6951,6 +6994,13 @@ for rd in jq py; do
   lvwatch_rd "$rd"
   expect "parity($rd): the unbooked NEW generation still wakes once" "1" "$(wk_kind_n report)"
   expect "parity($rd): the wake carries the integer generation marker" "1" "$(awk '$2 == "REPORT" && $3 == "n=64" && $4 == "t=999999940000"' "$wl" 2>/dev/null | wc -l)"
+  # (5) the r2 null-endedAt fixture: the booked startedAt generation stays invisible.
+  lvfresh
+  mkstate idle 1000 0 0
+  printf '{"65":{"pid":1,"role":"implementer","branch":"feat/9-x","worktree":"/wt","startedAt":999999000000,"status":"done","endedAt":null,"report":"STATUS: DONE"}}\n' >"$lvstate/dispatch.json"
+  printf '{"65":999999000000}\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): a NULL endedAt with the startedAt booked stays invisible (no echo)" "0" "$(wk_kind_n report)"
 done
 rm -f "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
 lvfresh
