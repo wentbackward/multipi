@@ -6959,8 +6959,16 @@ lvfresh
 #       parity fix must never swallow a real echo;
 #   (5) the r2 null-endedAt fixture — endedAt PRESENT BUT NULL, startedAt booked. jq's //
 #       chain falls back to startedAt; pre-fix the python reader scored present-but-null
-#       as 0 and woke EVERY tick — no ack could ever suppress it (r2 SHOULD FIX 1).
-# Structure: one fixture block per reader (jq, then MULTIPI_NO_JQ=1), six expects each.
+#       as 0 and woke EVERY tick — no ack could ever suppress it (r2 SHOULD FIX 1);
+#   (6) the #269 unreadable-ledger fixture — a BOOKED ledger chmod 000: present but
+#       cat-refused. Pre-fix the jq `|| printf '{}'` fallback read it as an EMPTY ledger
+#       and woke every terminal while python stayed silent. Post-fix BOTH read NO REPORTS
+#       (the jq pipe feeds jq empty stdin: rc 0, zero lines). The fixture chmods a
+#       SCRATCH ledger and restores its mode before cleanup;
+#   (7) the #269 parseable non-object fixture — a JSON-array ledger folds to {} on BOTH
+#       readers: every terminal is due. The fold is parity, not silence; the pin guards
+#       the documented stance.
+# Structure: one fixture block per reader (jq, then MULTIPI_NO_JQ=1), eight expects each.
 lvwatch_rd() { # lvwatch_rd READER — one watch tick on the named reader (jq|py)
   if [ "$1" = py ]; then lvwatch MULTIPI_NO_JQ=1; else lvwatch; fi
 }
@@ -7001,6 +7009,23 @@ for rd in jq py; do
   printf '{"65":999999000000}\n' >"$lvstate/reconcile-seen.json"
   lvwatch_rd "$rd"
   expect "parity($rd): a NULL endedAt with the startedAt booked stays invisible (no echo)" "0" "$(wk_kind_n report)"
+  # (6) the unreadable ledger: present but cat-refused (chmod 000) — NO REPORTS on both.
+  lvfresh
+  mkstate idle 1000 0 0
+  plant_report_entry 71 implementer "done"
+  printf '{"71":999999000000}\n' >"$lvstate/reconcile-seen.json"
+  chmod 000 "$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): a PRESENT-UNREADABLE ledger reads NO REPORTS (never every terminal)" "0" "$(wk_kind_n report)"
+  chmod 600 "$lvstate/reconcile-seen.json"
+  # (7) the parseable non-object ledger: a stray JSON array folds to {} — every terminal
+  # due, once, on both readers (the documented fold, pinned).
+  lvfresh
+  mkstate idle 1000 0 0
+  plant_report_entry 72 implementer "done"
+  printf '[1,2]\n' >"$lvstate/reconcile-seen.json"
+  lvwatch_rd "$rd"
+  expect "parity($rd): a parseable NON-OBJECT ledger folds to {} — every terminal due once" "1" "$(wk_kind_n report)"
 done
 rm -f "$lvstate/dispatch.json" "$lvstate/reconcile-seen.json"
 lvfresh
