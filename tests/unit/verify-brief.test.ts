@@ -76,6 +76,19 @@ test("the brief template separates step-mandated doctor lines from the FAIL bar"
 	}
 });
 
+test("the brief template names the install-dependencies prerequisite before make check", () => {
+	// #293: a fresh clone has no node_modules, so `make check` dies with
+	// `tsc: not found` (rc 127). Without the prerequisite named in the brief, every
+	// fresh-clone verifier pays the same discovery tax before the first real check.
+	for (const [needle, what] of [
+		["npm ci", "the install command for this repo"],
+		["tsc: not found", "the symptom a dep-less clone produces"],
+		["127", "the rc of that failure, so the verifier recognises it"],
+	] as const) {
+		assert.ok(TEMPLATE.includes(needle), `the brief template must carry: ${what} (${needle})`);
+	}
+});
+
 test("the brief template carries exactly the four per-train render placeholders", () => {
 	const found = [...TEMPLATE.matchAll(/\{\{[A-Z_]+\}\}/g)].map((m) => m[0]).sort();
 	assert.deepEqual(found, ["{{EXERCISE}}", "{{RANGE}}", "{{REPO_URL}}", "{{TOUCHED}}"]);
