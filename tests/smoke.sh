@@ -4537,6 +4537,224 @@ grep -q 'cleanup-worktrees.sh --apply' "$plugin/.pi/skills/devloop/SKILL.md" &&
 diff -q "$plugin/skills/devloop/SKILL.md" "$plugin/.pi/skills/devloop/SKILL.md" >/dev/null &&
   pass "the skill copies stay in sync" || fail "the skill copies diverged"
 
+# --- doctor.sh --fix (ticket #282): the repairs outside git -----------------------------
+# Four repairs, the dry run, the live-session refusal and the offline skip, on fake-gh.
+# The loop state lives under its OWN MULTIPI_HOME ($work/home282), isolated from the
+# shared fixture state. The repairs: a lifecycle label on a CLOSED ticket; a dispatch.json
+# entry (interrupted/crashed) whose ticket is CLOSED — a done entry is never touched;
+# a HANDOFF.md row whose ticket is CLOSED; a detached worktree outside the loop worktree
+# dir whose head is reachable from origin/<base> or a closed ticket's branch. The main
+# checkout, the configured gate worktree and the loop worktree dir are never touched.
+H282="$work/home282"
+H282_STATE="$H282/project"
+mkcfg '"gate_worktree": "'"$work"'/gate282"' # the configured gate lives OUTSIDE the worktree dir
+dfx() { (cd "$work/project" && env MULTIPI_HOME="$H282" bash "$plugin/scripts/doctor.sh" "$@" 2>&1); }
+new282() { gh issue create "$1" "body" | sed -nE 's#.*/issues/([0-9]+)$#\1#p'; }
+
+# Tracker fixtures: closed tickets (label / dispatch / branch-anchor / done-entry / offline)
+# and one OPEN ticket whose crashed entry must survive.
+a282=$(new282 "282 label ticket")
+b282=$(new282 "282 dispatch ticket")
+c282=$(new282 "282 branch ticket")
+f282=$(new282 "282 done-entry ticket")
+g282=$(new282 "282 offline ticket")
+o282=$(new282 "282 open ticket")
+gh issue edit "$a282" --add-label dl/in-review >/dev/null
+gh issue close "$a282" >/dev/null
+for n in "$b282" "$c282" "$f282"; do gh issue close "$n" >/dev/null; done
+# The closed ticket's branch: an anchor commit no origin ref holds (commit-tree: no checkout).
+anchor282=$(git commit-tree "HEAD^{tree}" -m "chore: anchor for #282")
+git branch -q "feat/$c282-anchor" "$anchor282"
+
+# Worktree fixtures: two reachable scratch worktrees (one dirty), one anchored on the
+# closed ticket's branch, one ORPHAN (head on no ref — must survive), one inside the
+# loop worktree dir, the configured gate, and the main checkout itself (detached).
+git worktree add -q --detach "$work/wt282-scratch" origin/main
+git worktree add -q --detach "$work/wt282-dirty" origin/main
+echo scratch >"$work/wt282-dirty/scratch.txt"
+git worktree add -q --detach "$work/wt282-merged" "feat/$c282-anchor"
+git worktree add -q --detach "$work/wt282-orphan" origin/main
+git -C "$work/wt282-orphan" commit -q --allow-empty -m "chore: orphan head, no ref holds it"
+mkdir -p "$H282_STATE/worktrees/project"
+git worktree add -q --detach "$H282_STATE/worktrees/project/issue-inside" origin/main
+git worktree add -q --detach "$work/gate282" origin/main
+git -C "$work/project" checkout -q --detach
+
+# State fixtures: the dispatch entries (two doomed, one done, one open, one keyless) and
+# the handoff rows (two closed-ticket rows, one open-ticket row).
+mkdir -p "$H282_STATE/notes"
+cat >"$H282_STATE/dispatch.json" <<EOF
+{
+  "$a282": {"pid": 999998, "role": "implementer", "branch": "feat/x", "worktree": "/wt", "startedAt": 1, "status": "interrupted"},
+  "$b282": {"pid": 999998, "role": "implementer", "branch": "feat/x", "worktree": "/wt", "startedAt": 1, "status": "crashed"},
+  "$f282": {"pid": 999998, "role": "implementer", "branch": "feat/x", "worktree": "/wt", "startedAt": 1, "status": "done"},
+  "$o282": {"pid": 999998, "role": "implementer", "branch": "feat/x", "worktree": "/wt", "startedAt": 1, "status": "crashed"},
+  "custom": {"pid": 999998, "role": "implementer", "worktree": "/wt", "startedAt": 1, "status": "crashed"}
+}
+EOF
+cat >"$H282_STATE/notes/HANDOFF.md" <<EOF
+# Devloop handoff — loop paused by operator
+
+Paused: 2026-12-17T00:00:00.000Z
+
+| ticket | role | branch | elapsed | note | HEAD | dirty |
+|---|---|---|---|---|---|---|
+| $a282 | implementer | feat/x | 1m | paused now | abc1234 | 0 |
+| $o282 | reviewer | feat/y | 2m | paused now | def5678 | 0 |
+
+## Board at pause time
+
+| # | title | labels |
+|---|---|---|
+| $a282 | 282 label ticket | dl/in-review |
+| $o282 | 282 open ticket | dl/in-progress |
+
+## Resume
+
+1. Start a fresh pi session in this repo and say "keep going".
+EOF
+
+disp_before=$(cat "$H282_STATE/dispatch.json")
+hand_before=$(cat "$H282_STATE/notes/HANDOFF.md")
+wts_before=$(git -C "$work/project" worktree list)
+
+# (1) The dry run: every repair listed one line each, nothing changed.
+out=$(dfx --fix); rc=$?
+expect "doctor --fix (dry run) exits 0" "0" "$rc"
+printf '%s\n' "$out" | grep -qF "FIX    remove label dl/in-review from closed #$a282" &&
+  pass "the dry run lists the stale label repair" || fail "no dry-run line for the closed ticket's label"
+printf '%s\n' "$out" | grep -qF "FIX    remove dispatch entry $a282 (interrupted) for closed #$a282" &&
+  pass "the dry run lists the interrupted dispatch repair" || fail "no dry-run line for the interrupted entry"
+printf '%s\n' "$out" | grep -qF "FIX    remove dispatch entry $b282 (crashed) for closed #$b282" &&
+  pass "the dry run lists the crashed dispatch repair" || fail "no dry-run line for the crashed entry"
+printf '%s\n' "$out" | grep -qE "FIX    remove dispatch entry ($f282|$o282|custom) " &&
+  fail "the dry run lists an entry it must never touch (done, open or keyless)" ||
+  pass "a done entry, an open ticket's entry and a keyless entry are never listed"
+[ "$(printf '%s\n' "$out" | grep -cF "FIX    remove HANDOFF.md row for closed #$a282")" = 2 ] &&
+  pass "both handoff rows of the closed ticket are listed (children and board table)" ||
+  fail "the handoff rows of the closed ticket are not both listed"
+printf '%s\n' "$out" | grep -qE "FIX    remove HANDOFF.md row for closed #$o282 " &&
+  fail "the dry run lists a handoff row of an OPEN ticket" || pass "an open ticket's handoff row is kept"
+for w in wt282-scratch wt282-dirty wt282-merged; do
+  printf '%s\n' "$out" | grep -qF "FIX    remove detached worktree $work/$w" &&
+    pass "the dry run lists the detached worktree $w" || fail "no dry-run line for $w"
+done
+printf '%s\n' "$out" | grep -qF "FIX    remove detached worktree" &&
+  printf '%s\n' "$out" | grep -c "FIX    remove detached worktree" | grep -q '^3$' &&
+  pass "exactly the three removable worktrees are listed" ||
+  fail "the detached-worktree candidate count is wrong"
+for keep in wt282-orphan gate282 issue-inside "$work/project"; do
+  printf '%s\n' "$out" | grep -qF "remove detached worktree" &&
+    printf '%s\n' "$out" | grep "FIX " | grep -qF "$keep" &&
+    fail "the dry run listed a never-touch worktree ($keep)" || pass "$keep is never a repair candidate"
+done
+[ "$(cat "$H282_STATE/dispatch.json")" = "$disp_before" ] &&
+  pass "the dry run leaves dispatch.json byte-identical" || fail "the dry run rewrote dispatch.json"
+[ "$(cat "$H282_STATE/notes/HANDOFF.md")" = "$hand_before" ] &&
+  pass "the dry run leaves HANDOFF.md byte-identical" || fail "the dry run rewrote HANDOFF.md"
+gh issue view "$a282" --json labels | grep -qF '"labels":[{"name":"dl/in-review"}]' &&
+  pass "the dry run leaves the label on the closed ticket" || fail "the dry run removed a label"
+[ "$wts_before" = "$(git -C "$work/project" worktree list)" ] &&
+  pass "the dry run leaves the worktree registry untouched" || fail "the dry run removed a worktree"
+
+# (2) The refusal: a live orchestrator session OTHER than this one holds the state.
+sleep 5 & live282=$!
+printf '{"schema":1,"sessions":{"s1":{"pid":%d,"startedAt":1}}}' "$live282" >"$H282_STATE/orchestrator-sessions.json"
+out=$(dfx --fix --apply); rc=$?
+expect "a live session refuses the fix with rc 3" "3" "$rc"
+printf '%s\n' "$out" | grep -qF "pid $live282" &&
+  pass "the refusal message names the live session's pid" || fail "the refusal does not name the pid: $out"
+[ "$(cat "$H282_STATE/dispatch.json")" = "$disp_before" ] &&
+  pass "the refusal changes nothing" || fail "the refused run still rewrote dispatch.json"
+kill "$live282" 2>/dev/null; wait "$live282" 2>/dev/null
+
+# (3) The self-session: the session running the fix is its OWN ancestor — not a refusal.
+# (The devloop skill §0 runs --fix --apply at its own session start.)
+out=$(cd "$work/project" && env MULTIPI_HOME="$H282" DOCTOR="$plugin/scripts/doctor.sh" bash -c '
+printf "{\"schema\":1,\"sessions\":{\"self\":{\"pid\":%d,\"startedAt\":2}}}" "$$" >"$MULTIPI_HOME/project/orchestrator-sessions.json"
+exec bash "$DOCTOR" --fix'); rc=$?
+expect "the session repairing itself is not refused" "0" "$rc"
+printf '%s\n' "$out" | grep -q "refusing" &&
+  fail "the fix refused its own session: $out" || pass "the ancestor session runs its own repair"
+
+# (4) A dead registry pid and a corrupt registry both read as "no live session".
+sleep 0.1 & dead282=$!; wait "$dead282" 2>/dev/null
+printf '{"schema":1,"sessions":{"dead":{"pid":%d,"startedAt":3}}}' "$dead282" >"$H282_STATE/orchestrator-sessions.json"
+out=$(dfx --fix); rc=$?
+expect "a dead registry pid does not refuse" "0" "$rc"
+printf 'not json at all' >"$H282_STATE/orchestrator-sessions.json"
+out=$(dfx --fix); rc=$?
+expect "a corrupt registry reads as no live session" "0" "$rc"
+rm -f "$H282_STATE/orchestrator-sessions.json"
+
+# (5) The apply: every listed repair happens, the keep-list survives, nothing else moves.
+out=$(dfx --fix --apply); rc=$?
+expect "doctor --fix --apply exits 0" "0" "$rc"
+printf '%s\n' "$out" | grep -qE "^FAIL " &&
+  fail "the apply reported a failed repair: $out" || pass "the apply reports no failure"
+[ "$(gh issue view "$a282" --json labels | grep -c 'dl/in-review')" = 0 ] &&
+  pass "the apply removes the lifecycle label from the closed ticket" ||
+  fail "the closed ticket still carries dl/in-review"
+left_ok=$(jq -e --arg f "$f282" --arg o "$o282" 'length == 3 and has($f) and has($o) and has("custom")' "$H282_STATE/dispatch.json" 2>/dev/null && echo yes || echo no)
+expect "the apply removes only the doomed dispatch entries" "yes" "$left_ok"
+hand_after=$(cat "$H282_STATE/notes/HANDOFF.md")
+printf '%s\n' "$hand_after" | grep -qE "^[[:space:]]*\|[[:space:]]*$a282 " &&
+  fail "the apply left a closed-ticket handoff row" || pass "the apply removes both closed-ticket handoff rows"
+printf '%s\n' "$hand_after" | grep -qE "^[[:space:]]*\|[[:space:]]*$o282 " &&
+  pass "the apply keeps the open ticket's handoff rows" || fail "the apply removed an open row"
+printf '%s\n' "$hand_after" | grep -q '^## Resume' &&
+  pass "the apply keeps the rest of the handoff document" || fail "the apply damaged the handoff document"
+for w in wt282-scratch wt282-dirty wt282-merged; do
+  [ ! -d "$work/$w" ] && pass "the apply removes $w" || fail "$w survived the apply"
+done
+wts_after=$(git -C "$work/project" worktree list)
+for keep in wt282-orphan gate282 issue-inside; do
+  printf '%s\n' "$wts_after" | grep -qF "$keep" &&
+    pass "the apply keeps $keep" || fail "$keep was removed by the apply"
+done
+printf '%s\n' "$wts_after" | grep -qE "^$work/project[[:space:]]" &&
+  pass "the main checkout (detached) survives the apply" || fail "the apply removed the main checkout"
+for w in wt282-scratch wt282-dirty wt282-merged; do
+  printf '%s\n' "$wts_after" | grep -qF "$work/$w" &&
+    fail "$w is still registered after the apply" || pass "$w is deregistered after the apply"
+done
+
+# (6) Idempotent: a second apply finds nothing left to repair.
+out=$(dfx --fix --apply); rc=$?
+expect "the second apply exits 0" "0" "$rc"
+printf '%s\n' "$out" | grep -qF "nothing to repair" &&
+  pass "the second apply reports nothing to repair" || fail "the second apply still found repairs"
+
+# (7) The offline skip: the tracker is down, repairs 1-3 skip, repair 4 still runs.
+gh issue edit "$g282" --add-label dl/approved >/dev/null
+gh issue close "$g282" >/dev/null
+jq --arg n "$g282" '. + ($n | {($n): {pid: 999998, role: "implementer", worktree: "/wt", startedAt: 1, status: "interrupted"}})' \
+  "$H282_STATE/dispatch.json" >"$H282_STATE/dispatch.json.tmp" && mv "$H282_STATE/dispatch.json.tmp" "$H282_STATE/dispatch.json"
+git worktree add -q --detach "$work/wt282-offline" origin/main
+out=$(cd "$work/project" && env MULTIPI_HOME="$H282" FAKE_GH_FAIL_ISSUE_LIST=1 bash "$plugin/scripts/doctor.sh" --fix --apply 2>&1); rc=$?
+expect "the offline apply exits 0 (skips are not failures)" "0" "$rc"
+printf '%s\n' "$out" | grep -q "SKIP" && printf '%s\n' "$out" | grep -q "tracker" &&
+  pass "the offline run skips the tracker repairs with a message" || fail "no offline skip message: $out"
+[ "$(gh issue view "$g282" --json labels | grep -c 'dl/approved')" = 1 ] &&
+  pass "the offline run leaves the label alone (repair 1 skipped)" || fail "the offline run touched the label"
+jq -e --arg n "$g282" 'has($n)' "$H282_STATE/dispatch.json" >/dev/null &&
+  pass "the offline run leaves the dispatch entry alone (repair 2 skipped)" || fail "the offline run touched dispatch.json"
+[ ! -d "$work/wt282-offline" ] &&
+  pass "the offline run still removes the reachable detached worktree (repair 4)" ||
+  fail "the offline run did not run repair 4"
+
+# (8) Usage and the untouched plain mode.
+out=$(dfx --apply); rc=$?
+expect "--apply without --fix is a usage error" "2" "$rc"
+out=$(dfx --bogus); rc=$?
+expect "an unknown argument is a usage error" "2" "$rc"
+git -C "$work/project" checkout -q main # re-attach the main checkout
+mkcfg ''                                # restore the base fixture config
+out=$(bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "the plain doctor stays ready after all of this" "0" "$rc"
+printf '%s\n' "$out" | grep -q "doctor: ready" &&
+  pass "the plain doctor output is unchanged" || fail "the plain doctor output changed"
+
 # --- AGENTS.md + SKILL.md: the dark-factory documentation (ticket #16) ----------
 # The documented seams, config keys, the guard's honest limits and the runbook are
 # rg-asserted here: prose that decays silently is how loops lose their contracts.
