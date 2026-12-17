@@ -1210,7 +1210,9 @@ EOF
 # runnable and dies inside the stage (exit 2); the symmetric probe degrades to
 # pre-stage behaviour and the train still gates green. The incomplete candidate ALSO
 # carries the modules the gate's BUILT-IN checks resolve (ticket #206: vars-cli.ts
-# anchors dl_ext_src; prose-gate.ts and its import closure feed the prose selector) —
+# anchors dl_ext_src; prose-gate.ts and its import closure feed the prose selector;
+# ticket #274: sessionpaths.ts and liveness.ts are the decisions resolver's import
+# closure behind vars-cli.ts) —
 # in the wild the extension source is always present, so the built-in checks find
 # their engine even while the stage probe degrades. What the candidate must NOT carry
 # is the stage's scenarios.ts / scenario-run.ts: those are what keep it incomplete.
@@ -1220,7 +1222,7 @@ git add -A && git commit -q -m "feat: store on, probe pin (Refs #11)" && git pus
 rm -rf "$work/scriptscopy" && cp -r "$plugin/scripts" "$work/scriptscopy"
 probe_ext="$work/project/.pi/extensions/multipi-devloop/src"
 mkdir -p "$probe_ext"
-for f in vars-cli.ts prose-gate.ts config.ts vars.ts prose.ts stages.ts state.ts; do
+for f in vars-cli.ts prose-gate.ts config.ts vars.ts prose.ts stages.ts state.ts sessionpaths.ts liveness.ts; do
   cp "$plugin/extension/src/$f" "$probe_ext/$f"
 done
 rm -f "$work/gjudge-ran" "$work/home/project/train-green.txt"
@@ -1792,6 +1794,38 @@ EOF
   echo "$out" | grep -qF "decisions ok (the train compacted models/alpha/docs/DECISIONS.md" &&
     pass "the compaction verdict names the resolved journal" ||
     fail "the compaction verdict does not name the resolved journal: $out"
+
+  # Leg 5 — a config that WARNS (a fallback-able bad value: "009") must not poison the
+  # resolution: the resolver's stderr warning rides a SEPARATE stream, and the append
+  # on the resolved journal still gates green (the capture-pollution shape both the
+  # gate's decisions check and docs-archive.sh guard with the dec_err tempfile).
+  dec274_warncfg="$work/dec274-warn.json"
+  cat >"$dec274_warncfg" <<'EOF'
+{
+  "base_branch": "main",
+  "remote": "origin",
+  "fast_check": "test ! -e fast-fail",
+  "checks": [
+    {"name": "unit", "command": "./check.sh", "summary": "passed|failed"},
+    {"name": "lint", "command": "test -x check.sh", "heavy": false}
+  ],
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "vars": {"sandbox": "alpha"},
+  "docs": {"decisions": "models/{{sandbox}}/docs/DECISIONS.md"},
+  "prose": {"decision_entries": "009"}
+}
+EOF
+  git checkout -q -B feat/274-warn origin/main
+  printf -- '- 2026-01-04 — an append under a warning-riding config.\n' >>models/alpha/docs/DECISIONS.md
+  git commit -qam "docs: an append under a warning config (Refs #274)" && git push -q -u origin feat/274-warn
+  rm -f "$dec274_log" "$work/home/project/gate-last.txt" "$work/home/project/train-green.txt"
+  out=$(MULTIPI_CONFIG="$dec274_warncfg" bash "$plugin/scripts/gate-train.sh" feat/274-warn 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a warning-riding config still gates an append on the resolved journal green" "0" "$rc"
+  echo "$out" | grep -qF "decisions ok (the train only appends to models/alpha/docs/DECISIONS.md)" &&
+    pass "the warning-riding config's verdict names the resolved journal" ||
+    fail "the warning-riding config broke the verdict: $out"
 
   # Leave the fixture as the sections below expect it: main checked out, the custom
   # journal gone (the default-path fixture is untouched), no gated train record.
