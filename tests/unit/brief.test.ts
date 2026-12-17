@@ -543,7 +543,7 @@ test("prose false, a missing template or an empty template yield no block — di
 const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
 test("resolveChildContext reads the AGENTS.md of the directory the child runs in and hashes it", () => {
-	const dir = mkdtempSync(path.join(tmpdir(), "dl-cc-agents-"));
+	const dir = mkdtempSync(path.join(os.tmpdir(), "dl-cc-agents-"));
 	try {
 		writeFileSync(path.join(dir, "AGENTS.md"), "Repo rules.\nSecond line.\n");
 		const r = resolveChildContext(dir, undefined, dir);
@@ -557,7 +557,7 @@ test("resolveChildContext reads the AGENTS.md of the directory the child runs in
 });
 
 test("resolveChildContext includes a configured preamble and hashes it; a relative path resolves against the base dir", () => {
-	const dir = mkdtempSync(path.join(tmpdir(), "dl-cc-pre-"));
+	const dir = mkdtempSync(path.join(os.tmpdir(), "dl-cc-pre-"));
 	try {
 		// The preamble lives OUTSIDE the repository (the allowed shape) …
 		const outside = path.join(dir, "operator-preamble.md");
@@ -577,7 +577,7 @@ test("resolveChildContext includes a configured preamble and hashes it; a relati
 });
 
 test("resolveChildContext refuses a set preamble path that cannot be read, naming the path", () => {
-	const dir = mkdtempSync(path.join(tmpdir(), "dl-cc-bad-"));
+	const dir = mkdtempSync(path.join(os.tmpdir(), "dl-cc-bad-"));
 	try {
 		const missing = path.join(dir, "no-such-preamble.md");
 		const r = resolveChildContext(dir, missing, dir);
@@ -588,19 +588,19 @@ test("resolveChildContext refuses a set preamble path that cannot be read, namin
 });
 
 test("applyChildContext puts the preamble before the role brief, then the project rules; an empty context leaves the brief untouched", () => {
-	const dir = mkdtempSync(path.join(tmpdir(), "dl-cc-wrap-"));
+	const dir = mkdtempSync(path.join(os.tmpdir(), "dl-cc-wrap-"));
 	try {
 		writeFileSync(path.join(dir, "AGENTS.md"), "PROJECT RULES TEXT\n");
 		const full = resolveChildContext(dir, undefined, dir);
 		assert.equal(full.ok, true);
 		if (!full.ok) return;
 		const wrapped = applyChildContext("ROLE BRIEF BODY", dir, { ...full.context, preamble: "PREAMBLE TEXT", preambleSha: sha("PREAMBLE TEXT") });
-		assert.ok(wrapped.startsWith("PREAMBLE TEXT"), "the preamble comes first");
+		assert.ok(wrapped.startsWith("## Operator preamble"), "the preamble block comes first");
 		assert.ok(wrapped.indexOf("PREAMBLE TEXT") < wrapped.indexOf("PROJECT RULES TEXT"), "the preamble precedes the project rules");
 		assert.ok(wrapped.indexOf("PROJECT RULES TEXT") < wrapped.indexOf("ROLE BRIEF BODY"), "the rules precede the role brief");
 		assert.ok(wrapped.endsWith("ROLE BRIEF BODY"), "the role brief rides last, verbatim");
 		// A directory with no AGENTS.md and no preamble: the brief comes back untouched.
-		const bare = mkdtempSync(path.join(tmpdir(), "dl-cc-bare-"));
+		const bare = mkdtempSync(path.join(os.tmpdir(), "dl-cc-bare-"));
 		try {
 			const empty = resolveChildContext(bare, undefined, bare);
 			assert.equal(empty.ok, true);

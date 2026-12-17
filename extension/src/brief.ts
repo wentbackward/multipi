@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { DECISIONS_DEFAULT } from "./config.ts";
 import type { HeavyConfig, ProseConfig } from "./config.ts";
+import { sha256 } from "./plan.ts";
 
 // ---- the plain-language style block (spec 2026-12-13 §5, ticket #207) ------
 
@@ -27,6 +28,75 @@ export function resolveStyleBlock(root: string, prose: ProseConfig | false, role
 		? `\n\nYour report has a budget of ${words} words. Code blocks do not count.`
 		: "";
 	return body + budget;
+}
+
+// ---- child context (ticket #285): the explicit, recorded preamble ------------
+//
+// A child inherits nothing from the operator's global pi context: the project rules
+// ride the brief (the AGENTS.md of the directory the child runs in), and an operator
+// preamble (`children.preamble`) rides ahead of the role brief. Both texts are hashed,
+// so the dispatch entry can say exactly which text its child read.
+
+/** The texts a child reads around its role brief. Each hash pins its text exactly. */
+export interface ChildContext {
+	/** The preamble file's text (`children.preamble`); absent when the key is unset. */
+	preamble?: string;
+	/** sha256 (hex) of `preamble`; absent exactly when `preamble` is absent. */
+	preambleSha?: string;
+	/** The text of `<cwd>/AGENTS.md`; absent when the file is missing or unreadable. */
+	agents?: string;
+	/** sha256 (hex) of `agents`; absent exactly when `agents` is absent. */
+	agentsSha?: string;
+}
+
+export type ChildContextResolution = { ok: true; context: ChildContext } | { ok: false; error: string };
+
+/**
+ * Resolve what a child reads around its role brief. `preamblePath` is the configured
+ * `children.preamble` value — absolute, or relative to `baseDir` (the repo root). A set
+ * path that cannot be read is an ERROR result naming the path: the dispatch refuses, the
+ * child does not start. `agents` is `<cwd>/AGENTS.md` — the directory the child runs in —
+ * read from there when it exists; missing or unreadable is absence, never an error (the
+ * project rules are guidance, like the style block: a repo without one dispatches fine).
+ */
+export function resolveChildContext(cwd: string, preamblePath: string | undefined, baseDir: string): ChildContextResolution {
+	let preamble: string | undefined;
+	let preambleSha: string | undefined;
+	if (preamblePath !== undefined && preamblePath !== "") {
+		const p = path.isAbsolute(preamblePath) ? preamblePath : path.resolve(baseDir, preamblePath);
+		try {
+			preamble = readFileSync(p, "utf8");
+			preambleSha = sha256(preamble);
+		} catch (e) {
+			return { ok: false, error: `children.preamble cannot be read: ${p} (${e instanceof Error ? e.message : String(e)}). No child is dispatched — fix the path or unset children.preamble.` };
+		}
+	}
+	let agents: string | undefined;
+	let agentsSha: string | undefined;
+	try {
+		agents = readFileSync(path.join(cwd, "AGENTS.md"), "utf8");
+		agentsSha = sha256(agents);
+	} catch {
+		/* missing or unreadable: the child runs without project rules */
+	}
+	return { ok: true, context: { preamble, preambleSha, agents, agentsSha } };
+}
+
+/**
+ * Wrap a role brief with the child context: the preamble first (verbatim), then the
+ * project rules (the directory's AGENTS.md), a rule line, then the role brief itself.
+ * An empty context returns the brief untouched — nothing to add, nothing added.
+ */
+export function applyChildContext(brief: string, cwd: string, context: ChildContext): string {
+	const parts: string[] = [];
+	if (context.preamble !== undefined) {
+		parts.push(`## Operator preamble (children.preamble)\n${context.preamble}`);
+	}
+	if (context.agents !== undefined) {
+		parts.push(`## Project rules — the AGENTS.md of the directory you run in (${path.join(cwd, "AGENTS.md")})\nFollow these rules; they override the brief below where they differ.\n\n${context.agents}`);
+	}
+	if (parts.length === 0) return brief;
+	return `${parts.join("\n\n")}\n\n---\n\n${brief}`;
 }
 
 /** Lowercase [a-z0-9] runs, up to 3, joined with '-', capped at 24 chars. Deterministic. */

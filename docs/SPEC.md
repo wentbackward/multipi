@@ -280,6 +280,8 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `scenarios.min_satisfaction` | number | `0.9` | per-scenario average floor |
 | `scenarios.sealed` | number | `0.2` | sealed fraction (deterministic checksum rule hides some ids from the writer) |
 | `child_silence_minutes` | number | `30` | child stream-silence watchdog (wall time is not the metric) |
+| `children` | object | — | what every child reads around its role brief (ticket #285) |
+| `children.preamble` | path | (unset) | operator preamble text: the brief carries the file's text BEFORE the role brief; unset = no preamble; a set path that cannot be read is a dispatch error naming the path (no child starts); relative paths resolve against the repo root |
 | `notes_dir` | path | `<state_dir>/notes` | PR notes / handoff / plan files; expands project variables (§6 "Session folders") |
 | `reports_dir` | path | `<state_dir>/reports` | child report files (`<key>.md`); resolves like `notes_dir` (absolute, `~/`, or relative to the repo root); expands project variables (§6 "Session folders") |
 | `logs_dir` | path | `<state_dir>/logs` | gate and check logs |

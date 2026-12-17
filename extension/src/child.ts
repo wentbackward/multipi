@@ -174,8 +174,13 @@ export function parentModelArg(model: { provider: string; id: string } | null | 
  * is killed the same way (exitCode 124, errorMessage `WATCHDOG: …`).
  */
 export function spawnPi(opts: SpawnOpts): Promise<ChildResult> {
-	const args = ["-p", "--no-session", "--mode", "json"];
-	if (opts.appendSystemPrompt) args.push("--append-system-prompt", opts.appendSystemPrompt);
+	// #285: the child inherits NOTHING of the operator's global pi context. The flags are
+	// unconditional: --no-context-files stops AGENTS.md/CLAUDE.md discovery, and pi has no
+	// switch for APPEND_SYSTEM.md — but a CLI --append-system-prompt REPLACES that file's
+	// discovery (pi 1.10.0 resource-loader: CLI append sources win, the file is never
+	// discovered). So the flag always rides: the role prompt, or "" (empty text appends
+	// nothing) when the role gives none — every append source is multipi's.
+	const args = ["-p", "--no-session", "--mode", "json", "--no-context-files", "--append-system-prompt", opts.appendSystemPrompt ?? ""];
 	if (opts.tools?.length) args.push("--tools", opts.tools.join(","));
 	if (opts.model) args.push("--model", opts.model);
 	else if (opts.parentModel) args.push("--model", opts.parentModel);
