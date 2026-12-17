@@ -2,12 +2,15 @@
 # git policy shim (ticket #41; permission-policy spec §4-L2, §5, §7).
 #
 # A WRAPPER, not a reimplementation: on MUTATION subcommands (commit, am, reset, tag in
-# mutation form, push, checkout -B / switch -C — the ticket's list; read-only git, incl.
-# fetch/pull/merge, passes straight through) it resolves the ACTING repository from
+# mutation form, push, checkout -B / switch -C, init — the ticket's list plus #322; read-only
+# git, incl. fetch/pull/merge, passes straight through) it resolves the ACTING repository from
 # `rev-parse` ground truth, derives the refspec facts (force / base-branch destination /
 # tag refs) from the real argv, walks its own /proc ancestry for the §5 identity proof,
 # consults the shared evaluator (extension/src/policydriver.ts) and — only on ALLOW —
-# execs the real git with argv UNTOUCHED.
+# execs the real git with argv UNTOUCHED. `git init` is judged on its INIT TARGET (the first
+# positional, or the acting dir when absent) — the directory the repo is CREATED at, which
+# is usually not a repo yet, so rev-parse is not consulted; the verdict lands BEFORE any
+# exec, so a denied init leaves no repo behind (#322).
 #
 # Unresolvable acting repo or unknown push destination ⇒ deny (the oneshot rule, spec
 # §7.2: the fail direction is the 2026-11-09 failure mode itself). Every exec of the real
@@ -268,6 +271,50 @@ case "$sub" in
     fi
     exec_policy_check=1
     ;;
+  init)
+    # `git init [<directory>]` CREATES the repo AT <directory> (the acting dir when the
+    # positional is absent): the repo-scope rule applies to the INIT TARGET, never to the
+    # cwd (ticket #322 — pre-fix the subcommand fell through unconsulted and a foreign
+    # init left a valid repo). Scan the positional with init's CLOSED option grammar:
+    # the short set is {-q, -b <name>} (a cluster carrying `b` consumes a value), bare
+    # long flags (--quiet, --bare, --shared[=…]) swallow nothing, = forms are
+    # self-contained, and the value-consumers --initial-branch / --template /
+    # --object-format / --ref-format / --separate-git-dir eat the NEXT word (space form).
+    # The DANGEROUS direction is a flag eating the directory: the target would fall back
+    # to the acting dir (self) and a foreign repo would sail through — the grammar names
+    # every consumer, and a value-consumer at the END of argv stops the scan (no target
+    # ⇒ the acting dir, the fail-closed direction).
+    exec_policy_check=1
+    j=$((i + 1))
+    while [ "$j" -lt "${#args[@]}" ]; do
+      a="${args[$j]}"
+      case "$a" in
+        --)
+          # Separator: the next token, if any, is the target directory; scanning ends.
+          [ "$((j + 1))" -lt "${#args[@]}" ] && _SIM_INIT_DIR="${args[$((j + 1))]}"
+          break ;;
+        --initial-branch | --template | --object-format | --ref-format | --separate-git-dir)
+          [ "$((j + 1))" -lt "${#args[@]}" ] || break   # value consumer at the end: no positional
+          j=$((j + 2)) ;;
+        --*=*) j=$((j + 1)) ;;                          # = form: self-contained
+        --*) j=$((j + 1)) ;;                            # any other long flag: self-contained
+                                                       # (checked BEFORE the cluster arm — after
+                                                       # stripping one hyphen, `--bare` looks
+                                                       # like a cluster carrying `b` and would
+                                                       # eat the target: the push scanner's
+                                                       # round-6 lesson, same shape)
+        -?*)
+          # Short flag / cluster (init's shorts are q and b): a cluster carrying `b`
+          # consumes a value, `-qb main` ≙ `-q -b main` (git's parse-options grammar).
+          case "${a#-}" in
+            *b*) [ "$((j + 1))" -lt "${#args[@]}" ] || break; j=$((j + 2)) ;;
+            *) j=$((j + 1)) ;;
+          esac ;;
+        -*) j=$((j + 1)) ;;                             # any other flag shape: no value here
+        *) _SIM_INIT_DIR="$a"; break ;;                 # the first positional IS the target
+      esac
+    done
+    ;;
   *)
     _shim_exec_real "$REAL_GIT" "$@"                   # read-only / out-of-ticket-scope: straight through
     ;;
@@ -275,7 +322,25 @@ esac
 [ "${exec_policy_check:-0}" = 1 ] || _shim_exec_real "$REAL_GIT" "$@"
 
 # --- the mutation path: ground truth + shared evaluator ---------------------------------
-SIM_TARGET=$(shim_resolve_repo "$REAL_GIT" "$acting")
+# The init target (#322): the directory the repo is CREATED at — the first positional the
+# init arm scanned, or the acting dir when absent. Absolutised against the acting dir (the
+# evaluator resolves `..`/`.` lexically and realpaths whatever exists); a REV-PARSE of the
+# acting dir is deliberately NOT consulted — the target is usually not a repo yet. An
+# explicit empty positional (`git init ""`) stays empty ⇒ the unresolvable deny below
+# (fail closed: a declared target the shim cannot use is never guessed away).
+if [ "$sub" = "init" ]; then
+  if [ "${_SIM_INIT_DIR+set}" = set ]; then
+    init_target=$_SIM_INIT_DIR
+  else
+    init_target=$acting
+  fi
+  case "$init_target" in
+    /*) SIM_TARGET=$init_target ;;
+    *) SIM_TARGET="$acting/$init_target" ;;
+  esac
+else
+  SIM_TARGET=$(shim_resolve_repo "$REAL_GIT" "$acting")
+fi
 SIM_CMD=$*
 # Quoted argv does not round-trip through `$*`: that degrades only the STRING-rule view —
 # the structural facts above were parsed from the real argv (documented limit, DECISIONS
