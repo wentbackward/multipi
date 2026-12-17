@@ -1378,7 +1378,9 @@ journal entries there verbatim. The oldest
 entries hold banned words and over-limit sentences — measured at the first compaction.
 The archive is old text, never new prose. The skip is pinned to that directory — the
 same text at any other path still reddens the check — and it is recorded through
-`scripts/decision.sh`.
+`scripts/decision.sh`. When `docs.decisions` cannot resolve, the derived archive dir is
+undeterminable: the skip falls back to the DEFAULT dir, so verbatim archives are never
+linted; the train stays red through the `decisions` check anyway (ticket #294).
 
 Whenever the `prose` block is not `false`, a built-in `decisions` check runs on the train top too
 (ticket #211, plain-language spec §7.1). The journal is the resolved `docs.decisions` path

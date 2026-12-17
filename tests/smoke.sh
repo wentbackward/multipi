@@ -1746,10 +1746,10 @@ EOF
   echo "$out" | grep -q "decisions rc=1" &&
     pass "the decisions check reports its rc on the error-mode train" ||
     fail "no decisions rc=1 line on the error-mode train: $out"
-  echo "$out" | grep -qF "cannot resolve" &&
+  echo "$out" | grep -qF "decisions: docs.decisions: cannot resolve" &&
     pass "the decisions check names the resolver cause" ||
     fail "the decisions check did not name the resolver cause: $out"
-  echo "$out" | grep -qF "devloop config:" &&
+  echo "$out" | grep -qE "^decisions: .*falling back" &&
     fail "the config fallback warning masqueraded as the named cause: $out" ||
     pass "the named cause is the resolver error, never the fallback warning"
   echo "$out" | grep -q "prose rc=0" &&
@@ -1790,7 +1790,7 @@ EOF
   echo "$out" | grep -qF "ledger: docs.prd: cannot resolve" &&
     pass "the ledger check names the resolver cause" ||
     fail "the ledger check did not name the resolver cause: $out"
-  echo "$out" | grep -qF "falling back to 60" &&
+  echo "$out" | grep -qE "^ledger: .*falling back" &&
     fail "the config fallback warning masqueraded as the named cause: $out" ||
     pass "the named cause is the resolver error, never the fallback warning"
 

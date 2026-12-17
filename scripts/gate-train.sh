@@ -205,6 +205,14 @@ else
   fi
   if [ "$dec_err" != /dev/null ]; then rm -f "$dec_err"; fi
 fi
+# An undeterminable journal path leaves the archive dir undeterminable too (ticket #294):
+# fall back to the DEFAULT archive dir — the one location the loop can name without the
+# resolver — so verbatim archive text is never linted (the train stays red via the
+# decisions check, fail-closed). The skip stays pinned to THE directory: the same text at
+# any other path still reddens the check (the #206 section's leg 6).
+if [ "$DECISIONS_MODE" = error ] && [ -z "$DECISIONS_ARCH" ]; then
+  DECISIONS_ARCH="docs/archive"
+fi
 
 # The train's branch names in stacking order (ticket #176): filled BEFORE each branch stacks,
 # so a rebase-conflict record names the conflicting branch too — "the current/last train".
@@ -936,7 +944,9 @@ fi
 # words and over-limit sentences — they are the archive's content, never new prose.
 # Every file under that directory is dropped from the lint set BEFORE the lint runs.
 # The skip is pinned to the directory (the smoke's legs 5/6 of the #206 section):
-# the same text at any other path still reddens the check.
+# the same text at any other path still reddens the check. Under DECISIONS_MODE=error
+# the journal — and with it the derived archive dir — is unknown: DECISIONS_ARCH falls
+# back to the default dir at the resolution block above (ticket #294), and the skip holds.
 prose_skipped=0
 if [ "$prose_mode" = on ] && [ ${#prose_files[@]} -gt 0 ]; then
   prose_kept=()
