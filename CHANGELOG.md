@@ -234,3 +234,18 @@ worktree repair still runs. The exit codes are in the spec §12 table.
 
 **If your project runs this loop:** no action is required. `--fix` is opt-in, and skill §0
 runs it once at session start.
+
+### Duplicate check names are refused at load; check logs cannot collide (#309)
+
+Two checks sharing one name wrote one log at the same time. The parallel runner made the
+collision observable: lines interleaved, the summary extraction read mixed output, and the
+gate verdict could go wrong in either direction. Now the config loader and the gate both
+refuse duplicate names at load (rc 2), naming each duplicate and the positions of its
+checks. As a belt, each check's log name folds the check index in
+(`train-<index>-<name>.log`), so no two checks can share a log path. The stall guard's
+parser also accepts exponential notation: the JSON readers render a tiny `stall_minutes`
+exponentially (jq `1E-7`, python3 `1e-05`), and such a bound was dropped as malformed.
+
+- **If your project runs this loop:** nothing changes unless your config carries duplicate
+  check names — those configs were silently at risk and are now refused with a named error.
+  Re-run `scripts/install.sh <repo>` so the installed scripts gain the fix.

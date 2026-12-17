@@ -276,11 +276,11 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `format` | string \| null | (unset) | format command, `{file}` = path |
 | `format_extensions` | string[] | (unset) | plain suffixes (list every distinct extension) |
 | `checks` | array | `[]` | the gate's check set; required for the gate; read from the MAIN repo root (a gated branch cannot redefine the checks validating it) |
-| `checks[].name` | string | `check-<n>` | check label |
+| `checks[].name` | string | `check-<n>` | check label — unique across the config: a duplicate is refused at load (the config loader and the gate both, rc 2), naming the duplicate and the positions of its checks (#309) |
 | `checks[].command` | string | — | what to run (a plain-string entry sets only this) |
 | `checks[].heavy` | boolean | `true` | route through `heavy.sh` (machine-wide slots) |
 | `checks[].serial` | boolean | `false` | keeps the check out of the gate's parallel set — it runs alone, after the parallel set drains (for a check that cannot share the machine) |
-| `checks[].stall_minutes` | number | (unset) | stall guard. The check is stopped when its log goes quiet this many minutes; a fraction is allowed (0.05 = 3 s). The whole process group is killed and the check turns red (rc 124). 0, negative or malformed ⇒ no guard |
+| `checks[].stall_minutes` | number | (unset) | stall guard. The check is stopped when its log goes quiet this many minutes; a fraction is allowed (0.05 = 3 s). Exponential renderings are valid, not malformed — the JSON readers print a tiny bound exponentially (jq `1E-7`, python3 `1e-05`) (#309). The whole process group is killed and the check turns red (rc 124). 0, negative or malformed ⇒ no guard |
 | `checks[].summary` | string | — | regex that extracts the one-line summary from the check output |
 | `gate` | object | — | gate-train composition (ticket #286) |
 | `gate.train_max` | number | `3` | the most branches in one train. The stop-gate fill rule (§4) holds an approved branch for a related review while the train has room. Invalid values fall back to 3 with a warning |
@@ -1395,8 +1395,10 @@ check runs on the train top too (ticket #189, §6): a red ledger is a red check 
 
 The configured checks of a train run in parallel (ticket #288). Stacking comes first, then
 `gate_setup`, then the built-in `ledger`, `prose` and `decisions` steps. Every non-serial check
-then launches together, each with its own log. A heavy check still takes its slot through
-`heavy.sh`, so the machine-wide `heavy.slots` limit holds. Light checks run at once.
+then launches together, each with its own log. The log name folds the check's index in
+(`train-<index>-<sanitised-name>.log`), so no two checks can share a log path (#309). A heavy
+check still takes its slot through `heavy.sh`, so the machine-wide `heavy.slots` limit holds.
+Light checks run at once.
 
 Rebase stacking auto-resolves a conflict only when EVERY unmerged file is covered by a
 codified rule. The rules: `decisions-chronological-union` on the journal,
@@ -1413,7 +1415,9 @@ result is decided. The report lines keep the config order and the same shape as 
 runner: the first failing check in config order is named first.
 
 A check carrying `stall_minutes` is stopped when its log goes quiet for that long. A fraction
-is allowed: 0.05 means 3 seconds. The whole process group is killed and the check is red
+is allowed: 0.05 means 3 seconds. The bound accepts exponential notation — the JSON readers
+render a tiny value exponentially (jq `1E-7`, python3 `1e-05`) and the guard still arms (#309).
+The whole process group is killed and the check is red
 (rc 124). A stopped or failed check never stops the other checks. The quiet window starts at
 launch, so heavy queue time counts toward it.
 
