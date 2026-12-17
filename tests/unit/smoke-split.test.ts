@@ -8,11 +8,15 @@
 //   2. a leg lost or added between parts without the manifest noticing (the parity gate);
 //   3. the #308 bug class itself: a restore that writes nothing because its backup was
 //      consumed earlier — the entry config must come back after a mid-run dirty;
-//   4. a restore whose failure is silent — a missing snapshot must redden loudly.
+//   4. a restore whose failure is silent — a missing snapshot must redden loudly;
+//   5. the runner's own scratch root surviving the run — one leaked root per suite run
+//      until the 24 h sweep, against the #224 removal policy;
+//   6. a runner knob leaking into the part: heavy.sh exports MULTIPI_SLOT=<outer slot>,
+//      and a part reading it would act on a slot number that is not its own.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -130,6 +134,38 @@ echo LOUD_FAILURE_OK
 		const { rc, out } = await run("bash", ["-c", script], { cwd: fx, env: { ...process.env, TMPDIR: fx } });
 		assert.equal(rc, 0, `the guard itself passes (output: ${out})`);
 		assert.match(out, /LOUD_FAILURE_OK/, "the restore reported a non-zero rc and named the snapshot");
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+test("the runner removes its own scratch root on exit, green runs included", async () => {
+	// The reviewer's repro shape: one trivial part, a green run, rc 0 — then the run root
+	// must be ABSENT. Before the trap fix the root survived with heavy-pool/log-*/rc-*.
+	const { fx, parts, env } = makePartsFixture();
+	writePart(parts, "01-trivial", [{ ok: true, text: "trivial leg" }]);
+	writeManifest(parts, [["01-trivial", 1]]);
+	try {
+		const { rc, out } = await run("bash", [RUNNER, parts], { cwd: REPO, env });
+		assert.equal(rc, 0, `the green run exits 0 (output: ${out})`);
+		assert.match(out, /^smoke: 1 passed, 0 failed$/m, "the pinned summary still prints before the root goes");
+		const leftovers = readdirSync(path.join(fx, "tmp")).filter((n) => n.startsWith("multipi-smoke."));
+		assert.deepEqual(leftovers, [], `no scratch root may survive the run (#224); found: ${leftovers.join(", ")}`);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+test("the runner's knobs never reach the part: no outer slot number leaks in", async () => {
+	// heavy.sh exports MULTIPI_SLOT=<outer slot> for the command it wraps. The part must
+	// see no slot number at all — same leak family as the slot-count bug 7a0c081 fixed.
+	const { fx, parts, env } = makePartsFixture();
+	writePart(parts, "01-slot", [{ ok: true, text: "slot knob after init: ${MULTIPI_SLOT:-UNSET}" }]);
+	writeManifest(parts, [["01-slot", 1]]);
+	try {
+		const { rc, out } = await run("bash", [RUNNER, parts], { cwd: REPO, env });
+		assert.equal(rc, 0, `the green run exits 0 (output: ${out})`);
+		assert.match(out, /slot knob after init: UNSET/, "MULTIPI_SLOT must not leak from the wrapper's heavy slot into the part");
 	} finally {
 		rmSync(fx, { recursive: true, force: true });
 	}
