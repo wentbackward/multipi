@@ -5,10 +5,12 @@
 #
 # The suite runs as parts: PARTS_DIR/*.sh, one subsystem each, executed in lexicographic
 # (numeric-prefix) order. Every part is a heavy job, so each runs through scripts/heavy.sh
-# — but on a RUNNER-PRIVATE slot pool (MULTIPI_LOCK_DIR + MULTIPI_HEAVY_SLOTS set on the
-# wrapper command only). The parts never inherit those two: a part's own heavy.sh calls
-# keep the pool the monolith's single suite used (the part's MULTIPI_LOCK_DIR), so a part
-# nested inside a heavy call can never deadlock the pool it holds.
+# on a RUNNER-PRIVATE outer pool (MULTIPI_LOCK_DIR=$pool/outer and MULTIPI_HEAVY_SLOTS=
+# part count, set on the wrapper only). Those knobs never reach the part body: the wrapper
+# strips MULTIPI_HEAVY_SLOTS and hands the part a dedicated inner lock dir, so a part's
+# own heavy.sh calls draw the CONFIG slot count from the part's own pool — the pool world
+# the monolith's single suite gave them — and a part nested inside a heavy call can never
+# deadlock the pool it holds.
 #
 # Every part gets its own scratch root, its own counters and its own process group; the
 # runner's traps forward INT/TERM/HUP to the whole tree (the #288 gate pattern).
@@ -77,15 +79,24 @@ trap runner_stop EXIT
 trap 'runner_stop; exit 143' INT TERM HUP
 
 # Launch: each part in its OWN process group (job control), wrapped in heavy.sh on the
-# private pool sized to the part count — every part takes its slot at once, and a part's
-# internal heavy.sh calls draw from the part's own pool, never this one. The wrapper
-# records the part's exit code in the rc file; its existence is the completion signal.
+# private OUTER pool sized to the part count — every part takes its slot at once. The
+# part's INTERNAL heavy.sh calls are cut loose from that pool (MULTIPI_HEAVY_SLOTS
+# stripped, own lock dir): they draw the config slot count from the part's own pool, so a
+# part's fixtures see the same pool world the monolith gave them. The wrapper records the
+# part's exit code in the rc file; its existence is the completion signal.
 set -m
 for ((i = 0; i < n; i++)); do
   name=${part_names[i]}
   {
-    MULTIPI_LOCK_DIR="$pool" MULTIPI_HEAVY_SLOTS="$n" \
-      bash "$plugin/scripts/heavy.sh" bash "$parts_dir/$name.sh" \
+    # TWO pools, two levels. OUTER: the part is one heavy job on the runner-private pool
+    # (n slots, every part takes a slot at once). INNER: the part's own heavy.sh calls
+    # draw from the part's scratch pool with the CONFIG slot count — MULTIPI_HEAVY_SLOTS
+    # is STRIPPED, because the runner's part count must never leak into a part's fixture
+    # pool (trial run 2: a 2-slot queueing fixture ran on 12 slots and its legs reddened).
+    MULTIPI_LOCK_DIR="$pool/outer" MULTIPI_HEAVY_SLOTS="$n" \
+      bash "$plugin/scripts/heavy.sh" \
+      env -u MULTIPI_HEAVY_SLOTS MULTIPI_LOCK_DIR="$pool/inner-$name" \
+      bash "$parts_dir/$name.sh" \
       >"$run_root/log-$name" 2>&1
     printf '%s' "$?" >"$run_root/rc-$name"
   } &
