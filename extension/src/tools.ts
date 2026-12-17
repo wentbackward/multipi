@@ -1036,7 +1036,7 @@ function ledgerOnBase(ctx: ToolContext, values: VarValues): string | undefined {
  * absolute path is named as-is: the child writes it through the filesystem, not git.
  */
 function decisionsRel(ctx: ToolContext, values: VarValues): string | undefined {
-	const res = resolveDecisionsPath(ctx.cfg, values ?? null);
+	const res = resolveDecisionsPath(ctx.cfg, values);
 	if (res.status !== "ok") return undefined;
 	const rel = path.relative(ctx.cfg.root, res.path);
 	return rel === "" || rel.startsWith("..") ? res.path : rel;
