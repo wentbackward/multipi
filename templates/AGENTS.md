@@ -8,8 +8,8 @@
   gate, merge, run, verify. The workflow is the `devloop` skill of the multipi extension.
   Bootstrap another project with the `devloop-setup` skill.
 - Stop and ask only for the stop conditions below.
-- When the spec is silent, choose the simplest option that fits it, record it in
-  `docs/DECISIONS.md` (date, decision, reason, alternatives), and continue.
+- When the spec is silent, choose the simplest option that fits it. Record it through
+  `scripts/decision.sh` (date, decision, reason, alternatives), and continue.
 - Never wait idle on a long job: run it in the background, verify the first output, continue.
 
 ### Stop conditions (the only reasons to stop and ask)
