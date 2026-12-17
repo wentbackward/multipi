@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # docs-archive.sh — the decisions journal compaction (plain-language spec §7.2,
-# ticket #212). Moves the OLDEST entries of docs/DECISIONS.md, verbatim, to
-# docs/archive/DECISIONS-<first date>--<last date>.md until the live journal is
-# within the prose.decision_entries budget. The preamble and a "## Standing decisions"
+# ticket #212; resolved journal path, ticket #274). Moves the OLDEST entries of the
+# RESOLVED journal — `docs.decisions` when the config sets one, else docs/DECISIONS.md —
+# verbatim, to <journal-dir>/archive/DECISIONS-<first date>--<last date>.md (the default
+# journal keeps today's docs/archive/) until the live journal is within the
+# prose.decision_entries budget. The preamble and a "## Standing decisions"
 # section stay in place (the moved span never crosses the section); the newest entry
 # never moves; a newest-first journal is refused. An archive file is never edited: a
 # taken name gets -2, -3, ... A dry run by default: it prints exactly what would move
@@ -11,6 +13,10 @@
 # journal (cmp) — a verification failure writes nothing and exits 3. The write
 # phase itself is all-or-nothing: both files are staged next to their targets and
 # renamed in, the archive first — a failed staging writes nothing.
+#
+# The journal path resolves through the ONE resolver (vars-cli path docs.decisions —
+# the same grammar the extension runs); an unresolved placeholder is a config refusal
+# (rc 2) naming the key and the variable, never a literal path.
 #
 # The entry grammar and the fence/Standing rules are the shared reading in
 # scripts/lib/common.sh (dl_journal_index / dl_journal_standing) — the same lines the
@@ -22,6 +28,8 @@
 #   0 done — dry run or --apply; a within-budget journal moves nothing (idempotent)
 #   2 usage or config — bad arguments; not inside a git repository; no .devloop.json;
 #     `prose: false` (the off-switch covers compaction); the journal is missing;
+#     `docs.decisions` cannot resolve (an unresolved placeholder names the key and the
+#     variable; a path outside the repository is refused — the archive rides the repo);
 #     `prose.decision_entries` is not a positive integer; a newest-first journal
 #   3 verification failed — the byte-identity check reddened; nothing written
 #
@@ -55,7 +63,23 @@ done
 dl_load_config required
 top=$(git rev-parse --show-toplevel 2>/dev/null) || dl_die "not inside a git repository"
 top=$(cd "$top" && pwd -P)
-file=docs/DECISIONS.md
+# The journal path is RESOLVED (docs.decisions, ticket #274) through the ONE resolver —
+# the same grammar the extension runs. An unresolved placeholder is a config refusal
+# naming the key and the variable; a path outside the repository is refused (the archive
+# rides the repo beside the journal).
+ext_src=$(dl_ext_src) || dl_die "the extension source (vars-cli.ts) was not found — the decisions journal path cannot resolve"
+command -v node >/dev/null 2>&1 || dl_die "node is not installed — the decisions journal path cannot resolve"
+file=$(cd "$top" && node "$ext_src/vars-cli.ts" path docs.decisions 2>&1) || dl_die "${file#multipi: }"
+[ -n "$file" ] || dl_die "docs.decisions did not resolve"
+case $file in
+  "$top"/*) file=${file#"$top"/} ;;
+  /*) dl_die "docs.decisions resolves outside the repository: $file" ;;
+esac
+# The archive directory rides the journal: <journal-dir>/archive/ (the default journal
+# docs/DECISIONS.md keeps today's docs/archive/ — bit-identical).
+jdir=$(dirname "$file")
+[ "$jdir" = "." ] && jdir=""
+arch_prefix="${jdir:+$jdir/}archive"
 [ "$(cfg prose '')" != false ] || refuse "the prose block is false — compaction is off with the whole spec"
 [ -f "$top/$file" ] || refuse "$file does not exist"
 budget=$(cfg prose.decision_entries 60)
@@ -115,7 +139,7 @@ last=${lines[move - 1]}
 moved=$((last - first + 1))
 from=${dates[0]}
 to=${dates[move - 1]}
-stem=docs/archive/DECISIONS-${from}--${to}
+stem=${arch_prefix}/DECISIONS-${from}--${to}
 name=$stem.md
 n=2
 while [ -e "$top/$name" ]; do
