@@ -450,10 +450,10 @@ and where, and stop ONLY then.
 - If your change alters a contract surface (tool, label, exit code, config key, protocol), update
   `docs/SPEC.md` in the same change — the freshness check (`tests/unit/spec-freshness.test.ts`) will
   catch it if you don't.
-- Never edit an old line of `docs/DECISIONS.md`: the journal is append-only. Append entries through
-  `scripts/decision.sh add --ticket <n> "<text>"`, and never use the edit or write tool on the file.
-  To amend a decision, append a new entry that starts `Supersedes <date> #<n>:`. The gate's built-in
-  `decisions` check reddens any mid-file change.
+- Never edit an old line of the decisions journal: it is append-only. Append entries through
+  `scripts/decision.sh add --ticket <n> "<text>"`, and never use the edit or write tool on the
+  journal. To amend a decision, append a new entry that starts `Supersedes <date> #<n>:`. The
+  gate's built-in `decisions` check reddens any mid-file change.
 - When `scripts/doctor.sh` or `devloop_status` prints `decisions: compact`, the journal is over
   `prose.decision_entries`: raise ONE compaction ticket whose implementer runs
   `scripts/docs-archive.sh journal` (dry run first, then `--apply`) and writes the
@@ -475,9 +475,10 @@ Going dark is a normal config change on a branch — a preset, not a new pipelin
    the repo root, reads the ticket + spec (never the code) and writes the holdout scenarios outside
    the codebase. A ticket is startable only when its scenarios exist, so the board must be seeded
    first — that is what makes the self-seed → write scenarios → implement pipeline safe to leave alone.
-3. Record the switch in docs/DECISIONS.md (date, the preset, the reason) and merge through the
-   ordinary pipeline — review, gate, merge. Nothing dark-specific about the merge. (The gate OF the
-   flip branch still reads the main-root config with main checked out, so it is collaborative: the
+3. Record the switch through `scripts/decision.sh add --ticket <n> "<text>"` (date, the preset,
+   the reason); the script routes the entry to the configured journal. Merge through the ordinary
+   pipeline — review, gate, merge. Nothing dark-specific about the merge. (The gate OF the
+   flip branch still reads the main-root config with main checked out, so it is collaborative. The
    first gate AFTER the switch merges is the moment the scenario stage activates.)
 
 While the factory is dark, where the human looks changes — and so does yours. The human reviews
