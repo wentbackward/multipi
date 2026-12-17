@@ -1312,6 +1312,36 @@ test("stop gate: startable ticket + free slot blocks without touching the bounde
 	} finally { fx.cleanup(); }
 });
 
+test("stop gate: the dispatch cap reads implementers.max, not heavy.slots (#299)", async () => {
+	// Regression guard (#287 review tail): heavy.slots=2 and implementers.max=1 diverge here.
+	// A settle capped by heavy.slots would claim "running 1/2", invite a dispatch the tool then
+	// refuses (capacity full: 1/1). The cap must come from implementers.max on BOTH sides:
+	// the free-slot nudge names 0/1, and a full capacity withholds the dispatch clause.
+	const fx = makeFixture(JSON.stringify({
+		base_branch: "main",
+		fast_check: "true",
+		heavy: { slots: 2 },
+		implementers: { max: 1 },
+	}));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		createIssue(fx, "Startable behind a full capacity");
+		// Free slot side: the nudge names the implementers.max cap (0/1), never heavy.slots (0/2).
+		const free = await evaluateSettle(ctx.cwd);
+		assert.ok(free, "a startable ticket with a free slot blocks");
+		assert.match(free!.entries[0].content, /running 0\/1\b/, "the cap is implementers.max (1), not heavy.slots (2)");
+		// Full capacity side: one running implementer fills the cap of 1 — the settle withholds
+		// the dispatch clause instead of advertising a slot that does not exist.
+		mkdirSync(ctx.stateDir, { recursive: true });
+		writeFileSync(path.join(ctx.stateDir, "dispatch.json"), JSON.stringify({
+			"900": { pid: process.pid, role: "implementer", branch: "feat/x", worktree: "/wt", startedAt: 1, status: "running" },
+		}));
+		const full = await evaluateSettle(ctx.cwd);
+		assert.equal(full, undefined, "a full implementers.max settles: no dispatch instruction");
+	} finally { fx.cleanup(); }
+});
+
 test("stop gate (#182): a ticket held by `Depends on: #n` (colon form) or by a native blocked-by edge is not startable", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
 	setupEnv(fx);
