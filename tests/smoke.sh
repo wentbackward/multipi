@@ -704,7 +704,6 @@ git checkout -q main
 # and a serial check runs alone. A stalled check (stall_minutes) is stopped without
 # stopping the others. tstamp.sh stamps begin/end epoch millis around a sleep; it rides
 # the fixture branch, so the stacked train top carries it.
-cp .devloop.json "$work/.smoke-devloop-backup-288"
 git checkout -q -B feat/288-parallel origin/main
 echo parallel-fixture >>src.txt && git commit -q -am "feat: parallel-gate fixture (Refs #288)"
 cat >tstamp.sh <<'EOF'
@@ -896,8 +895,12 @@ grep -qF "slot 1/1 acquired" "$logs288/train-hv-b.log" &&
   pass "the second heavy check took its slot through heavy.sh" ||
   fail "no slot line in the second heavy log"
 
-# Restore the fixture config (the gate reads the main-root config from disk) and the branch.
-cp "$work/.smoke-devloop-backup-288" .devloop.json
+# Return to a clean main for the next section. A local change to .devloop.json blocks
+# a checkout. The suite would stay on the fixture branch, and the next section's
+# commit-to-main would land on the wrong branch. Discard any local config change, then
+# switch — each leg's config is committed on the fixture branch, and main's committed
+# config arrives with the checkout.
+git checkout -q -- .devloop.json
 git checkout -q main
 
 # --- gate-train.sh: codified conflict auto-resolution (ticket #134) ------------
