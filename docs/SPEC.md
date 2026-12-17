@@ -1354,12 +1354,12 @@ nested heavy call can never deadlock the pool it holds.
 
 The runner aggregates each part's rc and its leg-count trailer, and asserts leg-count parity
 against `tests/smoke-parts/manifest`. A lost or added leg, or a manifest entry without a part
-file, reddens the run. The runner fails closed on a missing or malformed trailer — the run
-is red and the part is named — and counts that part's emitted legs from its PASS/FAIL log
-lines, so the summary agrees with the legs shown (#326). It prints the pinned summary line
-`smoke: N passed, M failed`; the gate's regex sees an unchanged contract. The shared surface
-(scratch init, fixture project, config snapshot/restore, leg emitters, the two crossing
-helpers) lives in `tests/smoke-lib.sh`; sourcing it is side-effect free.
+file, reddens the run. The runner fails closed on a missing or malformed trailer: the run
+is red and the part is named. Its emitted legs still count, taken from the part's PASS/FAIL
+log lines (#326), so the summary agrees with the legs shown. It prints the pinned
+summary line `smoke: N passed, M failed`; the gate's regex sees an unchanged contract.
+The shared surface (scratch init, fixture project, config snapshot/restore, leg emitters,
+the two crossing helpers) lives in `tests/smoke-lib.sh`; sourcing it is side-effect free.
 
 Every part keeps its OWN scratch root — a `TMPDIR` sibling of the runner's own root. It
 carries the lifecycle the monolith's single root had: traps remove it on every exit path —
@@ -1387,12 +1387,13 @@ then launches together, each with its own log. A heavy check still takes its slo
 `heavy.sh`, so the machine-wide `heavy.slots` limit holds. Light checks run at once.
 
 Rebase stacking auto-resolves a conflict only when EVERY unmerged file is covered by a
-codified rule: `decisions-chronological-union` on the journal, `ledger-row-union` on the
-ledger, `smoke-additive-both` on `tests/smoke.sh` and `tests/smoke-parts/*` (ticket #326:
-the rule covers the split's part directory too — two smoke-area branches each adding parts
-collide on the shared manifest, and the union keeps both sides instead of escalating).
-Each resolution logs `auto-resolved: <rule> on <file>` with the resolved file kept beside
-the gate logs; a single uncovered file refuses exactly as before — exit 3, branch named.
+codified rule. The rules: `decisions-chronological-union` on the journal,
+`ledger-row-union` on the ledger, `smoke-additive-both` on `tests/smoke.sh` and
+`tests/smoke-parts/*`. Ticket #326 extends the smoke rule to the split's part directory:
+two smoke-area branches each adding parts collide on the shared manifest. The union keeps
+both sides instead of escalating. Each resolution logs `auto-resolved: <rule> on <file>`;
+the resolved file stays beside the gate logs. A single uncovered file refuses exactly as
+before — exit 3, branch named.
 
 A `serial: true` check is kept out of the parallel set. It runs alone, after the set drains,
 in config order — for a check that cannot share the machine. Every check finishes before the
