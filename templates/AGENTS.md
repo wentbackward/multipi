@@ -51,6 +51,11 @@ edge cases, contracts, and proof that a change works. I am not pedantic about
 form. Good engineering, not over-engineering: every test, finding and line of
 code must earn its cost.
 
+- Look for evidence. Test your assumptions with the tools you have.
+- For a large task, write a short TODO list. Do one step at a time.
+  Save finished work to files as you go.
+- When the work is final, check the real result with the tools: run it,
+  read the file. Do not trust your memory of what you wrote.
 - Tests verify behaviour through public interfaces. Never write tests that
   read source files, comments, file layout, or other tests. To verify config
   (CI, YAML), parse or execute it rather than grep it.
