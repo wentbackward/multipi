@@ -1331,20 +1331,40 @@ when a folder does not resolve.
 
 ## 14. Checks, gate and freshness
 
-`make check` (offline, this repo) runs four Makefile targets: `ts` (`npm run check` —
-`tsc --noEmit` then `node --test tests/unit/*.test.ts`, INCLUDING the freshness pins) · `smoke`
-(`tests/smoke.sh`: throwaway repo + local bare origin + `fake-gh` + `fake-pi`) · `hygiene`
-(`tests/hygiene.sh`: shellcheck-clean corpus, gate wiring, `fake-gh` contract, script modes —
-every shebang file directly in `scripts/` is 100755 in git, #201) · `shellcheck`.
+`make check` (offline, this repo) runs four Makefile targets: `ts`, `smoke`, `hygiene` and
+`shellcheck`. `ts` runs `npm run check` — `tsc --noEmit` then
+`node --test tests/unit/*.test.ts`, INCLUDING the freshness pins. `smoke` runs `tests/smoke.sh`:
+throwaway repo + local bare origin + `fake-gh` + `fake-pi`. Since #308 `tests/smoke.sh` is a
+thin wrapper for `tests/smoke-runner.sh`, which runs the suite as twelve subsystem parts in
+parallel. `hygiene` runs `tests/hygiene.sh`: shellcheck-clean corpus, gate wiring, `fake-gh`
+contract, script modes — every shebang file directly in `scripts/` is 100755 in git, #201.
 The five named checks — `ts`, `unit` (`node --test tests/unit/*.test.ts`, INCLUDING the
 freshness pins), `smoke`, `hygiene`, `shellcheck` — live in the repo's `.devloop.json` and are
 what the batch gate runs.
 
-The smoke suite keeps ONE scratch root: `${TMPDIR:-/tmp}/multipi-smoke.XXXXXX`. Traps remove
-it on every exit path — normal exit and INT/TERM/HUP alike. A SIGKILL skips traps, so every
-init also sweeps roots older than 24 h (the backstop for the loop's documented OOM deaths).
-`TMPDIR` relocates the whole scratch, root and nested tool temps together. See
-`tests/smoke-scratch.sh` (ticket #224).
+The smoke suite runs as PARALLEL PARTS (`tests/smoke-parts/NN-*.sh`) coordinated by
+`tests/smoke-runner.sh` (ticket #308). Each part is an independent process group launched
+under `scripts/heavy.sh` from a runner-PRIVATE slot pool sized to the part count. The wrapper
+strips `MULTIPI_HEAVY_SLOTS`, `MULTIPI_SLOT` and `MULTIPI_LOCK_DIR` from the part's environment.
+`smoke_part_init` gives the part its OWN pool (`$work/locks`) at the config slot count, so a
+nested heavy call can never deadlock the pool it holds.
+
+The runner aggregates each part's rc and its leg-count trailer, and asserts leg-count parity
+against `tests/smoke-parts/manifest`. A lost or added leg, or a manifest entry without a part
+file, reddens the run. The runner fails closed on a missing or malformed trailer, and prints
+the pinned summary line `smoke: N passed, M failed`; the gate's regex sees an unchanged
+contract. The shared surface (scratch init, fixture project, config snapshot/restore, leg
+emitters, the two crossing helpers) lives in `tests/smoke-lib.sh`; sourcing it is side-effect
+free.
+
+Every part keeps its OWN scratch root — a `TMPDIR` sibling of the runner's own root. It
+carries the lifecycle the monolith's single root had: traps remove it on every exit path —
+normal exit and INT/TERM/HUP alike. The runner's own root (part logs, rc files, the outer slot pool)
+goes by the runner's traps under the same policy. A SIGKILL skips traps, so every init also
+sweeps roots older than 24 h (the backstop
+for the loop's documented OOM deaths). `TMPDIR` relocates the whole scratch, root and nested
+tool temps together. See `tests/smoke-scratch.sh` (ticket #224) and `tests/smoke-lib.sh`
+(ticket #308).
 
 The unit suite's fixture roots carry the same policy, inside `tests/fixtures.ts`: every root
 is tracked at creation and removed on exit and INT/TERM/HUP. Every import also sweeps
