@@ -4256,8 +4256,8 @@ test("dispatch with children.preamble unset probes nothing at the gate: no pream
 
 /**
  * Record every readFileSync path attempted inside fn (ticket #306). The extension modules
- * bind readFileSync from node:fs at import time, so the recorder is pushed into the live
- * ESM bindings with syncBuiltinESMExports and taken back out afterwards. A FAILED read is
+ * bind readFileSync from node:fs at import time. The recorder is pushed into the live ESM
+ * bindings with syncBuiltinESMExports, and taken back out afterwards. A FAILED read is
  * recorded as well — the test can SEE a read of a file that does not exist. Everything else
  * is delegated untouched, so the dispatch under test behaves exactly as it would unwatched.
  */

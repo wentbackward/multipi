@@ -1567,11 +1567,11 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		return { ...text("scenario-judge is spawned by the scenario stage of the gate; it is never dispatched."), isError: true };
 	}
 	// The preamble gate (#285, probe-only per #306): a configured children.preamble that
-	// cannot be read is a dispatch error naming the path — before model selection (which may
-	// spawn a probe) and before any worktree/label side effect. The gate probes ONLY the
-	// preamble: the directory's AGENTS.md is read where the brief wrap needs it, at spawn.
-	// spawnAndTrack re-resolves the same path against the same base, so the gate's verdict
-	// and the child's context always agree.
+	// cannot be read is a dispatch error naming the path. It fires before model selection
+	// (which may spawn a probe) and before any worktree/label side effect. The gate probes
+	// ONLY the preamble: the directory's AGENTS.md is read where the brief wrap needs it,
+	// at spawn. spawnAndTrack re-resolves the same path against the same base, so the
+	// gate's verdict and the child's context always agree.
 	const preambleGate = probePreamble(ctx.cfg.children.preamble, ctx.cfg.root);
 	if (!preambleGate.ok) return { ...text(preambleGate.error), isError: true };
 	// Model selection (spec 2026-12-09 §1.6/§1.7): config > frontmatter > parent; an

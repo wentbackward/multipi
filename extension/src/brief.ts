@@ -60,8 +60,8 @@ function resolvePreamblePath(p: string, baseDir: string): string {
 	return path.resolve(baseDir, p);
 }
 
-/** The outcome of reading the configured preamble: the text with its hash, the named ERROR
- * of an unreadable set path, or neither when the key is unset — no file is touched. */
+/** The outcome of reading the configured preamble: the text with its hash, or the named
+ * ERROR of an unreadable set path. An unset key yields neither, and touches no file. */
 interface PreambleRead {
 	text?: string;
 	sha?: string;
@@ -83,7 +83,7 @@ function readPreamble(preamblePath: string | undefined, baseDir: string): Preamb
 
 /**
  * The dispatch gate's probe (ticket #306): reads ONLY the configured children.preamble.
- * Unset — the common case — it touches no file at all: the gate gates the preamble, and the
+ * Unset — the common case — it touches no file at all. The gate gates the preamble; the
  * directory's AGENTS.md belongs to the brief wrap at spawn, where resolveChildContext reads
  * it. A set path that cannot be read returns the same named error resolveChildContext
  * returns, byte for byte: the refusal-before-side-effects contract of #285 is unchanged.
