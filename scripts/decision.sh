@@ -4,9 +4,11 @@
 #
 # Appends ONE entry at the end of the RESOLVED journal — `docs.decisions` when the config
 # sets one, else <repo-root>/docs/DECISIONS.md — in the journal's grammar:
-# `- YYYY-MM-DD — #<n> <text>`. The date is today, or MULTIPI_DECISION_NOW when that seam
-# is set (a YYYY-MM-DD date — tests pin the journal date without a day wait; malformed is
-# a usage error, empty counts as unset).
+# `- YYYY-MM-DD — #<n> <text>`. In a linked worktree the entry lands in the CHECKOUT's
+# copy of the journal — the ledger's tick precedent — so it rides the child's branch. The
+# date is today, or MULTIPI_DECISION_NOW when that seam is set (a YYYY-MM-DD date — tests
+# pin the journal date without a day wait; malformed is a usage error, empty counts as
+# unset).
 #
 # The journal is append-only: old entries are never edited. A correction appends a new
 # entry that starts `Supersedes <date> #<n>:`; the gate's built-in `decisions` check

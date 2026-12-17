@@ -421,7 +421,10 @@ session-record semantics: the `paths` subcommand is unchanged.
 `docs/DECISIONS.md` applies with or without `docs.prd` (ticket #274). Every journal
 consumer reads that resolved path. The consumers: `scripts/decision.sh` (the writer), the
 implementer brief, the gate's `decisions` check (§14), the `decisions: compact` lines of
-`devloop_status` and `scripts/doctor.sh`, and `scripts/docs-archive.sh journal`. The gate
+`devloop_status` and `scripts/doctor.sh`, and `scripts/docs-archive.sh journal`. The writer
+and the compaction carrier map an in-repo journal into the checkout they run in. A linked
+worktree's child writes and compacts its OWN copy — the ledger's tick precedent. The entry
+rides the child's branch; the main root stays clean. The gate
 check carries its `decisions-chronological-union` conflict rule and its compaction-archive
 leg. The archive directory derives from the journal path:
 `<journal-dir>/archive/DECISIONS-<from>--<to>.md` (`docs/archive/` with the default path).

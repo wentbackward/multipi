@@ -16,7 +16,9 @@
 #
 # The journal path resolves through the ONE resolver (vars-cli path docs.decisions —
 # the same grammar the extension runs); an unresolved placeholder is a config refusal
-# (rc 2) naming the key and the variable, never a literal path.
+# (rc 2) naming the key and the variable, never a literal path. In a linked worktree
+# the resolved journal maps into the CURRENT checkout — the ledger's tick precedent —
+# so the carrier compacts the child's own journal.
 #
 # The entry grammar and the fence/Standing rules are the shared reading in
 # scripts/lib/common.sh (dl_journal_index / dl_journal_standing) — the same lines the
@@ -82,6 +84,17 @@ if [ "$dec_rc" -ne 0 ]; then
 fi
 if [ "$dec_err" != /dev/null ]; then rm -f "$dec_err"; fi
 [ -n "$file" ] || dl_die "docs.decisions did not resolve"
+# The resolver anchors at the MAIN worktree's root (DL_ROOT — config.ts mainRoot). The
+# carrier runs in the CURRENT checkout, so the resolved path maps into it the way the
+# ledger's tick does. An implementer compacts its OWN worktree's journal, never the
+# main root's copy. A journal configured outside the repository has no per-worktree
+# form: it stays absolute and the refusal below answers it — the archive rides the repo.
+case $file in
+"$DL_ROOT"/*)
+  rel=${file#"$DL_ROOT"/}
+  case $rel in .. | ../*) ;; *) file="$top/$rel" ;; esac
+  ;;
+esac
 case $file in
   "$top"/*) file=${file#"$top"/} ;;
   /*) dl_die "docs.decisions resolves outside the repository: $file" ;;

@@ -3,10 +3,12 @@
  * §7.1, ticket #211; resolved path, ticket #274): `node decision-cli.ts add --ticket <n> "<text>"`
  * validates ONE entry and appends it at the end of the RESOLVED journal — `docs.decisions`
  * when the config sets one, else <repo-root>/docs/DECISIONS.md (resolveDecisionsPath,
- * config.ts) — the journal is append-only, so this writer never touches an old line. The
- * date is today, or MULTIPI_DECISION_NOW when that seam is set (a YYYY-MM-DD calendar date;
- * malformed — bad shape OR a date the calendar does not hold — is a usage error, a bad date
- * would poison the journal's order — empty counts as unset).
+ * config.ts; an in-repo journal maps into the CURRENT checkout — the ledger's tick
+ * precedent — so the entry rides the child's branch) — the journal is append-only, so
+ * this writer never touches an old line. The date is today, or MULTIPI_DECISION_NOW when
+ * that seam is set (a YYYY-MM-DD calendar date; malformed — bad shape OR a date the
+ * calendar does not hold — is a usage error, a bad date would poison the journal's order
+ * — empty counts as unset).
  *
  * The verdict rides the ONE engine (decision.ts → prose.ts): an entry over
  * `prose.decision_words` words or with a prose-lint finding is refused (rc 1) with
@@ -88,7 +90,17 @@ if (!cfg) usage(`no .devloop.json found at or above ${repoRoot}`);
 // is a config failure (rc 2) naming the key and the variable, never a literal path.
 const journal = resolveDecisionsPath(cfg);
 if (journal.status === "error") usage(journal.error);
-const file = journal.path;
+// The resolved path anchors at cfg.root — the MAIN worktree (loadConfig's mainRoot).
+// The writer runs in the CURRENT checkout, so the path maps into it the way the
+// ledger's tick does (scripts/ledger.sh). An implementer writes its OWN worktree's
+// journal, never the main root's copy. The entry rides the child's branch, the gate
+// sees it, and the main tree stays clean. A journal configured outside the repository
+// has no per-worktree form: it is written as is.
+let file = journal.path;
+const relToMain = path.relative(cfg.root, file);
+if (relToMain !== "" && !relToMain.startsWith("..") && !path.isAbsolute(relToMain)) {
+	file = path.join(repoRoot, relToMain);
+}
 // The failure message names the journal the way the repo sees it: repo-relative inside
 // the repository (today's wording for the default path), absolute outside it.
 const relJournal = path.relative(repoRoot, file);
