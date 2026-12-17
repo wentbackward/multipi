@@ -44,10 +44,14 @@ optional() { echo "note    $*"; }
 #      removed. The write goes through the extension's own state module (removeEntries in
 #      state.ts): the same lock the extension uses, the same atomic rename, and a run that
 #      removes nothing rewrites nothing (the file's mtime feeds the watchdog's staleness
-#      axes). A done entry is never touched; a non-numeric key has no ticket and never is.
+#      axes). Every removal is reported from the LOCK-TIME set: an entry a concurrent writer
+#      added after the plan read is removed AND named (ticket #294, review-282 nit 1). A done
+#      entry is never touched; a non-numeric key has no ticket and never is.
 #   3. a row of the notes-dir HANDOFF.md whose first table cell is a CLOSED ticket number is
 #      removed (the children table and the board snapshot alike); the rest of the document
-#      is kept and the file is rewritten atomically (tmp + rename).
+#      is kept and the file is rewritten atomically (tmp + rename). A killed run's leftover
+#      `.fixtmp.<pid>` files are swept before the rewrite — dead pids only (ticket #294,
+#      review-282 nit 2).
 #   4. a registered worktree OUTSIDE the loop worktree dir, on a detached HEAD whose commit
 #      is reachable from origin/<base> or from a closed ticket's branch, is removed
 #      (`git worktree remove --force` — the incident shape includes a mid-merge worktree).
@@ -258,8 +262,19 @@ const doomed = (k, x) => /^\d+$/.test(k) && closed.has(k) && (x.status === "inte
 const dir = process.env.FIX_STATE_DIR;
 const plan = Object.entries(readState(dir)).filter(([k, x]) => doomed(k, x));
 if (process.env.FIX_MODE === "apply") {
-  const removed = new Set(removeEntries(dir, (k, x) => doomed(k, x)));
-  for (const [k, x] of plan) process.stdout.write(k + "\t" + x.status + "\t" + (removed.has(k) ? "1" : "0") + "\n");
+  // Report from the AUTHORITATIVE lock-time set: the predicate runs under the lock, so an
+  // entry a concurrent writer added AFTER the plan read is removed AND reported (the
+  // plan-only loop removed it silently — review-282 nit 1). The status rides the predicate
+  // calls, so the line of a concurrent entry carries its real status.
+  const removedStatus = new Map();
+  const removed = new Set(removeEntries(dir, (k, x) => {
+    const m = doomed(k, x);
+    if (m) removedStatus.set(k, x.status);
+    return m;
+  }));
+  const planned = new Set(plan.map(([k]) => k));
+  for (const [k, x] of plan) process.stdout.write(k + "\t" + (removed.has(k) ? removedStatus.get(k) : x.status) + "\t" + (removed.has(k) ? "1" : "0") + "\n");
+  for (const k of removed) if (!planned.has(k)) process.stdout.write(k + "\t" + removedStatus.get(k) + "\t1\n");
 } else {
   for (const [k, x] of plan) process.stdout.write(k + "\t" + x.status + "\t-\n");
 }
@@ -300,6 +315,18 @@ if (process.env.FIX_MODE === "apply") {
       doomed_rows=$(fix_handoff_rows "$closed_nums" "$handoff")
       if [ -n "$doomed_rows" ]; then
         if [ "$fix_apply" = 1 ]; then
+          # A killed fix pass leaves .fixtmp.<pid> files behind (the kill window between
+          # the awk and the mv — review-282 nit 2): sweep the DEAD pids' leftovers before
+          # writing new ones (the dead-lock-swept-at-acquisition precedent). A live
+          # process's files — a concurrent doctor — are never touched.
+          local stale_files=("$handoff".fixtmp.*) stale pid
+          for stale in "${stale_files[@]}"; do
+            [ -e "$stale" ] || continue
+            pid=${stale##*.fixtmp.}
+            pid=${pid%.lines}
+            case $pid in '' | *[!0-9]*) continue ;; esac
+            dl_pid_alive "$pid" || rm -f "$stale"
+          done
           tmp="$handoff.fixtmp.$$"
           if printf '%s\n' "$doomed_rows" | cut -f1 >"$tmp.lines" &&
             awk 'NR==FNR { doom[$0]; next } { if (!(FNR in doom)) print }' "$tmp.lines" "$handoff" >"$tmp" &&
@@ -1030,9 +1057,10 @@ if (!cfg || cfg.prose === false) {
     # journal is the RESOLVED docs.decisions path, resolved once at the top. The
     # count rides the ONE grammar (common.sh dl_journal_index — the same reading
     # docs-archive.sh and the gate's compaction leg use). `prose: false` prints no
-    # line; an unresolved path, an unreadable journal prints no line and writes no
-    # stderr (the -r guard keeps the grammar reader from ever opening it); a malformed
-    # knob is a NOTE, never a problem.
+    # line; an unresolved path, an INVALID config (no path resolves — the line never
+    # falls back to a root literal, ticket #294), an unreadable journal print no line and
+    # write no stderr (the -r guard keeps the grammar reader from ever opening it); a
+    # malformed knob is a NOTE, never a problem.
     if [ "$(cfg prose '')" != false ] && [ -n "$DEC_JOURNAL" ] && [ -f "$DEC_JOURNAL" ] && [ -r "$DEC_JOURNAL" ]; then
       dec_budget=$(cfg prose.decision_entries 60)
       case $dec_budget in

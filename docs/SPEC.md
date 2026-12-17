@@ -459,7 +459,8 @@ The doctor's journal lines are the exception to the `docs.prd` gate. The existen
 and the `decisions: compact` count read the resolved `docs.decisions` path in EVERY
 configuration. An unresolved placeholder there is a PROBLEM naming the key and the
 variable. A resolver that cannot run is a note carrying the reason — in every
-configuration, dormant or not.
+configuration, dormant or not. An INVALID config resolves no path at all: the compact
+line stays silent there — it never falls back to a root literal (ticket #294).
 
 The writers (`scripts/ledger.sh`:
 seed/tickets/tick/add, ticket #188) and the gate surface (ticket #189) ship. The gate surface,
