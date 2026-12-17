@@ -195,11 +195,14 @@ const BRIEF_BASE = {
 	remote: "origin", baseBranch: "main", portRange: [9121, 9130] as [number, number],
 };
 
-test("the implementer brief names the resolved decisions journal in the resume block and step 5", () => {
+test("the implementer brief names the resolved decisions journal wherever the brief names a journal", () => {
 	// The regression: a sandboxed child pointed at the root journal (the reported defect).
-	const custom = assembleImplementerBrief({ ...BRIEF_BASE, resumed: true, decisions: "models/alpha/docs/DECISIONS.md" });
-	assert.ok(custom.includes("(decision to models/alpha/docs/DECISIONS.md)"), "the resume block names the resolved journal");
-	assert.ok(custom.includes("   models/alpha/docs/DECISIONS.md through"), "step 5 names the resolved journal");
+	// The brief names the journal three times when resumed: the resume block, the writer
+	// instruction and the never-edit warning — every one carries the resolved path.
+	const JOURNAL = "models/alpha/docs/DECISIONS.md";
+	const custom = assembleImplementerBrief({ ...BRIEF_BASE, resumed: true, decisions: JOURNAL });
+	assert.equal(custom.split(JOURNAL).length - 1, 3, "the resolved journal is named in the resume block and both step-5 mentions");
+	assert.ok(custom.includes("Never use the edit or write tool on models/alpha/docs/DECISIONS.md;"), "the never-edit warning names the resolved journal");
 	const plain = assembleImplementerBrief(BRIEF_BASE);
 	assert.ok(!plain.includes("models/alpha"), "no journal named without the field");
 });
@@ -209,4 +212,5 @@ test("the implementer brief keeps today's docs/DECISIONS.md wording when no jour
 	const plain = assembleImplementerBrief({ ...BRIEF_BASE, resumed: true });
 	assert.ok(plain.includes("(decision to docs/DECISIONS.md)"), "the resume block keeps the default path");
 	assert.ok(plain.includes("   docs/DECISIONS.md through"), "step 5 keeps the default path");
+	assert.equal(plain.split("docs/DECISIONS.md").length - 1, 3, "the default journal is named exactly where it is named today");
 });
