@@ -10154,6 +10154,26 @@ echo "$out" | grep -qF "ledger ok" && pass "gate-ledger: the green step reports 
 echo "$out" | grep -qF "TRAIN GREEN" && pass "gate-ledger: the green train announces green" || fail "no TRAIN GREEN: $out"
 echo "$out" | grep -q "^ledger rc=0" && pass "gate-ledger: the step reports rc=0 on its own line" || fail "no ledger rc line: $out"
 
+# --- a warning-riding config: the resolver's stderr rides a SEPARATE stream (ticket #292) --
+# The two ledger-resolver captures in gate-train.sh carried the 2>&1 pollution shape
+# #274 fixed elsewhere. A config-fallback warning (prose.decision_entries "009" — a
+# fallback-able bad value) lands on the resolver's stderr and used to ride into the
+# captured path. docs.ledger then "resolved outside the repository" and a truthful
+# train reddened. The doctor's dec_err idiom keeps stdout — the path — alone.
+GLWARN="$work/gateled-warn.json"
+printf '{"base_branch":"main","docs":{"prd":"docs/PRD.md","ledger":"docs/PROGRESS.md"},"checks":[{"name":"unit","command":"./check.sh","summary":"passed|failed"},{"name":"lint","command":"test -x check.sh","heavy":false}],"prose":{"decision_entries":"009"}}' >"$GLWARN"
+glbranch feat/292-warn
+echo "a line" >>"$GP/src.txt"
+git -C "$GP" commit -q -am "feat: unrelated work under a warning config (Refs #292)" && git -C "$GP" push -q -u origin feat/292-warn
+out=$(glg "$GLWARN" feat/292-warn); rc=$?
+expect "gate-ledger: a warning-riding config still gates a ledger-bearing train green" "0" "$rc"
+echo "$out" | grep -qF "ledger ok" &&
+  pass "gate-ledger: the resolved ledger path stays clean when the resolver's stderr warns" ||
+  fail "no ledger ok line under the warning config: $out"
+echo "$out" | grep -qF "resolves outside the repository" &&
+  fail "gate-ledger: the resolver's stderr warning polluted the captured ledger path" ||
+  pass "gate-ledger: no pollution-shaped verdict under the warning config"
+
 # --- (b): a train ticket whose row is NOT ticked reddens the train ------------------------
 glbranch feat/13-beta
 python3 - "$GP/docs/PROGRESS.md" <<'PYEOF'
