@@ -21,7 +21,9 @@
 #       a ticket already carrying the header is skipped, so a retry after a partial
 #       attach appends nothing); the header verdict rides the report's own
 #       `VERIFICATION: PASS` / `VERIFICATION: FAIL` line (line-anchored, PASS a whole
-#       word — prose mentions do not count; absent = plain header). A tracker failure
+#       word — prose mentions do not count; absent = plain header PLUS a warning on
+#       stderr naming the defect, #273 — the attach still succeeds, rc 0: the trail
+#       is never lost over a hygiene defect). A tracker failure
 #       on the check or the attach of any ticket exits 3 (nothing half-attached
 #       passes silently).
 #
@@ -122,6 +124,22 @@ attach_report() {
 		verdict=" — PASS"
 	elif printf '%s\n' "$body" | grep -qE '^VERIFICATION: FAIL([[:space:]]|$)'; then
 		verdict=" — FAIL"
+	fi
+	# The attach-step warning (ticket #273, the Dec-16 regression): a compressed
+	# report can drop the verdict line, and the bare header then hides the absence.
+	# Name the defect and the template contract once per run. The warning rides
+	# stderr, so the stdout summary stays parseable. Attach anyway: the trail is
+	# never lost over a hygiene defect.
+	if [ -z "$verdict" ]; then
+		cat >&2 <<'VB_VERDICT_WARN'
+WARNING: the report body carries no line-anchored 'VERIFICATION:' verdict line.
+The attached comment rides a bare header — the machine-readable verdict is absent
+from the record. The template contract (templates/verify-brief.md): conclude with
+EXACTLY one line, before the STATUS line:
+  VERIFICATION: PASS   or   VERIFICATION: FAIL — <which expectation broke, with evidence>
+The marker must open the line — prose mentions do not count. Attaching anyway: the
+trail is never lost over a hygiene defect.
+VB_VERDICT_WARN
 	fi
 	header="## Post-merge verification${verdict}"
 	text="$(printf '%s\n\n%s' "$header" "$body")"

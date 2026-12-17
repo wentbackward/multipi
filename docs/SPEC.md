@@ -1318,7 +1318,11 @@ rc 0 `VERIFY DISPATCH` (contract-touching → dispatch the verifier with the ren
 rc 10 `VERIFY SKIP` (docs/test-only; the one sanctioned skip — note a train touching only
 `docs/SPEC.md` itself is docs/test-only and skips, verify-brief.sh classifies only the
 historical spec docs). The verifier ends
-`VERIFICATION: PASS|FAIL`; the report attaches to each covered ticket.
+`VERIFICATION: PASS|FAIL` (line-anchored, before the `STATUS:` line — the verifier role
+file carries the contract); the report attaches to each covered ticket. The attach step
+warns on stderr when the body lacks the line-anchored marker. The warning names the
+defect and the template contract. The attach still succeeds (rc 0) — the trail is never
+lost over a hygiene defect (#273).
 
 ## 15. Learnings and history
 
