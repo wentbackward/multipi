@@ -1386,6 +1386,14 @@ The configured checks of a train run in parallel (ticket #288). Stacking comes f
 then launches together, each with its own log. A heavy check still takes its slot through
 `heavy.sh`, so the machine-wide `heavy.slots` limit holds. Light checks run at once.
 
+Rebase stacking auto-resolves a conflict only when EVERY unmerged file is covered by a
+codified rule: `decisions-chronological-union` on the journal, `ledger-row-union` on the
+ledger, `smoke-additive-both` on `tests/smoke.sh` and `tests/smoke-parts/*` (ticket #326:
+the rule covers the split's part directory too — two smoke-area branches each adding parts
+collide on the shared manifest, and the union keeps both sides instead of escalating).
+Each resolution logs `auto-resolved: <rule> on <file>` with the resolved file kept beside
+the gate logs; a single uncovered file refuses exactly as before — exit 3, branch named.
+
 A `serial: true` check is kept out of the parallel set. It runs alone, after the set drains,
 in config order — for a check that cannot share the machine. Every check finishes before the
 result is decided. The report lines keep the config order and the same shape as the sequential
