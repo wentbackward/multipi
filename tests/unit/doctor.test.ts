@@ -63,10 +63,15 @@ function makeFx(withFakeGh: boolean): string {
 	return dir;
 }
 
-function fxEnv(fx: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+/**
+ * The env keys the doctor fixture needs, and nothing else. The ambient spread
+ * let a stray export leak in: MULTIPI_CONFIG alone redirects every script's
+ * config resolution (tickets #320, #331). Pinning the keys keeps the fixture
+ * hermetic in both directions.
+ */
+function fxEnv(fx: string): NodeJS.ProcessEnv {
 	const bin = path.join(fx, "bin");
 	return {
-		...process.env,
 		PATH: (existsSync(bin) ? `${bin}:` : "") + SCRUBBED_PATH,
 		MULTIPI_HOME: path.join(fx, "home"),
 		MULTIPI_LOCK_DIR: path.join(fx, "locks"),
@@ -75,13 +80,12 @@ function fxEnv(fx: string, extra: Record<string, string> = {}): NodeJS.ProcessEn
 		GH_REPO: "",
 		MULTIPI_CHILD: "",
 		MULTIPI_DECISION_NOW: "",
-		...extra,
 	};
 }
 
-function runDoctor(fx: string, args: string[], extra: Record<string, string> = {}) {
+function runDoctor(fx: string, args: string[]) {
 	return spawnSync("bash", [DOCTOR, ...args], {
-		cwd: path.join(fx, "repo"), encoding: "utf8", env: fxEnv(fx, extra), timeout: 120_000,
+		cwd: path.join(fx, "repo"), encoding: "utf8", env: fxEnv(fx), timeout: 120_000,
 	});
 }
 
