@@ -593,15 +593,25 @@ core_check() {
 # UNCOLLECTED when its generation is absent from the ack ledger (reconcile-seen.json) —
 # the same rule as the status surface's unseenTerminals. Missing or corrupt state reads
 # as NO REPORTS (soft read, the state surface's "history is lossy" stance — never a
-# spurious wake, never a crash). The ledger stance is the same on BOTH readers. A missing
-# ledger books nothing — every terminal is due. A ledger present but unreadable or
-# unparseable reads as NO REPORTS, never every terminal at once (the #252 parity fold).
-# jq first, python3 second (the common.sh rule).
+# spurious wake, never a crash). The ledger stance is the same on BOTH readers, case by
+# case. A MISSING ledger books nothing — every terminal is due. A ledger PRESENT BUT
+# UNREADABLE (chmod 000, IO error) reads as NO REPORTS. The jq pipe feeds jq EMPTY stdin
+# (rc 0, zero lines); python returns None. A WHOLLY unparseable ledger reads as NO REPORTS
+# on both readers. A PARTIALLY parseable ledger splits: jq STREAMS, so it prints the
+# parseable PREFIX's due terminals, then dies on the trailing junk with stderr silenced.
+# python fails atomically and prints nothing. The split wake is bounded and self-
+# suppressing, and no writer emits the shape: every writer renames atomically
+# (review-269 r2). A PARSEABLE NON-OBJECT ledger (a
+# stray JSON array) folds to {} on BOTH readers — every terminal is due. The fold is
+# parity, not silence (ticket #269). jq first, python3 second (the common.sh rule).
 report_scan() {
   local st="$DL_STATE/dispatch.json" sn="$DL_STATE/reconcile-seen.json"
   [ -f "$st" ] || return 0
   if dl_have_jq; then
-    { [ -f "$sn" ] && cat "$sn" 2>/dev/null || printf '{}'; } | jq -r --slurpfile st "$st" '
+    # The if-form, NOT `[ -f "$sn" ] && cat || printf '{}'`: a refusing cat must feed
+    # jq EMPTY stdin, never the {} fallback. {} reads as an EMPTY ledger — it woke every
+    # terminal (ticket #269). Empty stdin yields rc 0 and zero lines: NO REPORTS.
+    { if [ -f "$sn" ]; then cat "$sn" 2>/dev/null; else printf '{}'; fi; } | jq -r --slurpfile st "$st" '
       ($st[0] | if type == "object" then . else {} end) as $st
       | (if type == "object" then . else {} end) as $sn
       | [ $st | to_entries[]
@@ -626,9 +636,10 @@ def load_state(p):
         return {}
 def load_ledger(p):
     # The ledger stance mirrors the jq reader. A MISSING ledger reads as {}: every
-    # terminal is due. A ledger present but unreadable or unparseable yields None:
-    # the scan reports NOTHING (the jq path fails silent on the same input) — never
-    # every terminal at once.
+    # terminal is due. A ledger present but unreadable or wholly unparseable yields
+    # None: the scan reports NOTHING — never every terminal at once. A PARTIALLY
+    # parseable ledger splits: python prints nothing, while jq prints the parseable
+    # PREFIX's terminals before its silenced parse error (review-269 r2).
     try:
         with open(p) as f:
             d = json.load(f)
