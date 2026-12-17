@@ -4279,8 +4279,6 @@ test("dispatch records the sha256 of the preamble and the included AGENTS.md, an
 test("dispatch with children.preamble unset probes nothing at the gate: no preamble-path read, no root AGENTS.md re-read", async () => {
 	const fx = makeFixture(BASE_CONFIG);
 	setupEnv(fx);
-	const taskFile = path.join(fx.dir, "task.txt");
-	process.env.FAKE_PI_ECHO_TASK = taskFile;
 	try {
 		const ctx = ctxWithAgents(fx);
 		const n = createIssue(fx, "Ticket with no preamble configured");
@@ -4296,7 +4294,6 @@ test("dispatch with children.preamble unset probes nothing at the gate: no pream
 		assert.ok(!reads.some((p) => p.includes("preamble")),
 			`an unset children.preamble must trigger no preamble-path read; attempted: ${attempted}`);
 	} finally {
-		delete process.env.FAKE_PI_ECHO_TASK;
 		fx.cleanup();
 	}
 });
