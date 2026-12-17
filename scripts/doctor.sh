@@ -454,10 +454,10 @@ else
       trap 'rm -f "$dec_err"' EXIT
       DEC_JOURNAL=$(cd "$DL_ROOT" && node "$dec_src/vars-cli.ts" path docs.decisions 2>"$dec_err"); dec_rc=$?
       if [ "$dec_rc" -eq 2 ]; then
-        problem "$(head -n 1 "$dec_err" | sed 's/^multipi: //')"
+        problem "$(dl_first_err "$dec_err" | sed 's/^multipi: //')"
         DEC_JOURNAL=""
       elif [ "$dec_rc" -ne 0 ]; then
-        optional "decisions journal path unavailable (resolver failed: $(head -n 1 "$dec_err"))"
+        optional "decisions journal path unavailable (resolver failed: $(dl_first_err "$dec_err"))"
         DEC_JOURNAL=""
       else
         DEC_JOURNAL_REL=${DEC_JOURNAL#"$DL_ROOT"/}
@@ -890,12 +890,12 @@ if [ -n "$DL_ROOT" ] && [ -f "$DL_CONFIG" ]; then
       docs_ledger=$(cd "$DL_ROOT" && node "$docs_src/vars-cli.ts" path docs.ledger 2>"$docs_err"); docs_lrc=$?
     fi
     if [ "$docs_rc" -eq 2 ] || [ "$docs_lrc" -eq 2 ]; then
-      problem "$(head -n 1 "$docs_err" | sed 's/^multipi: //')"
+      problem "$(dl_first_err "$docs_err" | sed 's/^multipi: //')"
     elif [ "$docs_rc" -ne 0 ] || [ "$docs_lrc" -ne 0 ]; then
       # The resolver itself failed: the factory posture (a note, never a PROBLEM), and
       # only when docs.prd is set — a dormant config stays silent.
       if [ "$docs_set" = yes ]; then
-        optional "docs report unavailable (resolver failed: $(head -n 1 "$docs_err"))"
+        optional "docs report unavailable (resolver failed: $(dl_first_err "$docs_err"))"
       fi
     elif [ -n "$docs_prd" ]; then
       while IFS= read -r pf; do

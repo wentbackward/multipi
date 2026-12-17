@@ -16,6 +16,14 @@ dl_warn() {
   echo "multipi: $*" >&2
 }
 
+# dl_first_err FILE — the resolver's CAUSE line from a captured stderr (the #292 tempfile
+# idiom, refined by #294): the first `multipi: `-prefixed line when one is present, else the
+# first line. The config parser's fallback warnings (console.warn, `devloop config: ...`)
+# land in the SAME stream BEFORE real resolver errors, so a plain head -n 1 names the
+# warning and hides the cause in a doubly-broken config (review-292). The caller strips the
+# prefix when it wants the bare text.
+dl_first_err() { grep -m1 '^multipi: ' "$1" 2>/dev/null || head -n 1 "$1" 2>/dev/null; }
+
 # json_get PATH < json  -> the value at a dotted path ("heavy.slots", "checks.0.name").
 # Strings print raw, other values as JSON, missing or null values print nothing.
 json_get() {

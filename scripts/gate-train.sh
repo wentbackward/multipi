@@ -123,7 +123,7 @@ if [ -n "$(cfg docs.prd "")" ]; then
     lrc=$?
     if [ "$lrc" -ne 0 ]; then
       LEDGER_MODE=error
-      LEDGER_ERR=$(head -n 1 "$led_err" | sed 's/^multipi: //')
+      LEDGER_ERR=$(dl_first_err "$led_err" | sed 's/^multipi: //')
       [ -n "$LEDGER_ERR" ] || LEDGER_ERR="the docs.prd path resolver failed (rc $lrc)"
     elif [ -z "$lprd" ]; then
       : # docs.prd configured but empty — the resolver's off: dormant
@@ -132,7 +132,7 @@ if [ -n "$(cfg docs.prd "")" ]; then
       llrc=$?
       if [ "$llrc" -ne 0 ]; then
         LEDGER_MODE=error
-        LEDGER_ERR=$(head -n 1 "$led_err" | sed 's/^multipi: //')
+        LEDGER_ERR=$(dl_first_err "$led_err" | sed 's/^multipi: //')
         [ -n "$LEDGER_ERR" ] || LEDGER_ERR="the docs.ledger path resolver failed (rc $llrc)"
       elif [ -z "$lled" ]; then
         LEDGER_MODE=error
@@ -182,7 +182,7 @@ else
   dec_abs=$(cd "$DL_ROOT" && node "$dec_src/vars-cli.ts" path docs.decisions 2>"$dec_err"); dec_rc=$?
   if [ "$dec_rc" -ne 0 ]; then
     DECISIONS_MODE=error
-    DECISIONS_ERR=$(head -n 1 "$dec_err" | sed 's/^multipi: //')
+    DECISIONS_ERR=$(dl_first_err "$dec_err" | sed 's/^multipi: //')
     [ -n "$DECISIONS_ERR" ] || DECISIONS_ERR="the decisions journal path resolver failed (rc $dec_rc)"
   else
     case "$dec_abs" in
