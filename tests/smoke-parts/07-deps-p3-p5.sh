@@ -8,6 +8,14 @@ set -u
 . "${BASH_SOURCE[0]%/*}/../smoke-lib.sh"
 smoke_part_init "07-deps-p3-p5"
 smoke_seed_project
+# The #212 render leg writes the project's journal; the monolith's project carried a
+# docs/ from earlier sections, this part's does not.
+mkdir -p docs
+# $APPR_CLI and $APPR_MOD crossed a part boundary in the monolith (the ask-machinery
+# section set them); this part resolves them itself — the same shipped artifacts, no
+# borrowed state.
+APPR_CLI="$plugin/scripts/multipi-approve"
+APPR_MOD="$plugin/extension/src/approvals.ts"
 
 # --- merged dependencies (ticket #186): done = closed + dl/merged -----------------
 # The dispatch refusal (deps-unmerged) and its local-first resolution, and the merge

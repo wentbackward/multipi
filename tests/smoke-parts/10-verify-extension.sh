@@ -8,6 +8,11 @@ set -u
 . "${BASH_SOURCE[0]%/*}/../smoke-lib.sh"
 smoke_part_init "10-verify-extension"
 smoke_seed_project
+# $LV_NOW crossed a part boundary in the monolith (the liveness section pinned the watch
+# clock with it). The session-folders fixture is SELF-CONSISTENT — the fabricated sidecar
+# timestamps and the watch clock share this value — so any value inside the liveness
+# clock's range behaves identically; pinned here for determinism.
+LV_NOW=1000000000000
 
 # --- verify-brief.sh: standard post-merge verification (ticket #108) ----------
 # A merged train's diff is classified against the shared contracts: a

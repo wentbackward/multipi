@@ -382,7 +382,6 @@ TOKDIR="$work/home/project/dev-loop-tokens"
 AUDIT_LOG="$work/home/project/logs/policy-audit.jsonl"
 ASK_SECRET="smoke-operator-secret-not-a-real-credential"
 export POLICY_SIGNING_SECRET="$ASK_SECRET"
-ask_now_ms() { date +%s%3N; }
 ask_consume() { # ask_consume RULE [SCOPE] [NOW_MS] [SECRETFILE] -> "verdict" or "verdict:reason"
   APPR_MOD="$APPR_MOD" TOKENV="$TOKDIR" ASK_RULE="$1" ASK_SCOPE="${2:-}" ASK_NOW="${3:-}" \
     ASK_AUDIT="$AUDIT_LOG" POLICY_SIGNING_SECRET="$ASK_SECRET" ASK_SECRETFILE="${4:-}" \

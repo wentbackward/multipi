@@ -8,6 +8,11 @@ set -u
 . "${BASH_SOURCE[0]%/*}/../smoke-lib.sh"
 smoke_part_init "05-install-scenario-cleanup"
 smoke_seed_project
+# The cleanup fixture expects the project's GATE worktree to exist and to be KEPT by
+# cleanup-worktrees.sh. In the monolith it was already registered by the earlier gate-train
+# runs; this part's scratch is fresh, so register it the same way scripts/lib/common.sh
+# does (detached at the base branch).
+git -C "$work/project" worktree add -q --detach "$work/home/project/worktrees/project/gate" origin/main
 
 # --- install.sh: the extension package.json is installer-owned (#37) --------
 # A stale npm-init'd type:commonjs manifest in the target's extension dir used

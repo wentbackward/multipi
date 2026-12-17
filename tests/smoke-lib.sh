@@ -23,6 +23,7 @@
 #   mkcfg [EXTRA-JSON]     — the base fixture config (+ EXTRA before the closing brace)
 #   write_scen FILE ID T R — write one scenario file; the caller sets $store_dir
 #   pass/fail/expect       — the leg emitters (one line each; the runner counts them)
+#   doct / ask_now_ms      — the two helper functions whose callers cross part boundaries
 #   wait_for BOUND_MS CMD… — the #82 bounded-poll idiom
 #   smoke_part_done        — the part's trailer + exit code (0 green, 1 red)
 
@@ -43,6 +44,11 @@ fail() { echo "FAIL $*"; failed=$((failed + 1)); }
 expect() { # expect DESCRIPTION EXPECTED ACTUAL
   if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (expected '$2', got '$3')"; fi
 }
+
+# Two section-local functions of the monolith whose callers live in OTHER parts (the
+# boundary screen proved the crossings); they cross here.
+doct() { bash "$plugin/scripts/doctor.sh" 2>&1; }
+ask_now_ms() { date +%s%3N; }
 
 # #82 — bounded-poll idiom: wait_for BOUND_MS CMD... runs CMD once, then re-runs it every
 # 0.1 s until it returns 0 or BOUND_MS is exhausted; rc 0 = arrived, rc 1 = bound hit.

@@ -353,7 +353,6 @@ mv .devloop.json.bak .devloop.json
 # --- doctor.sh: factory mode and store health (dark-factory spec §2) ---------
 # Splice factory/scenarios keys into the fixture config (keeping checks/remote/
 # AGENTS.md intact, so the assertions are about the factory lines alone).
-doct() { bash "$plugin/scripts/doctor.sh" 2>&1; }
 store_dir="$work/home/project/scenarios"
 
 # Collaborative with no keys: the default line, healthy, no store line.

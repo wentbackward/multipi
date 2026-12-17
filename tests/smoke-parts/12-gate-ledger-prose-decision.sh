@@ -10,6 +10,7 @@ set -u
 smoke_part_init "12-gate-ledger-prose-decision"
 smoke_seed_project
 # The journal the decision.sh section expects (see the part header).
+mkdir -p docs
 printf '# Decisions\n- 2026-01-01 — base entry\n' >docs/DECISIONS.md
 git add docs/DECISIONS.md && git commit -q -m "docs: seed the decisions fixture (Refs #308)" && git push -q origin main
 

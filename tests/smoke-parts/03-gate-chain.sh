@@ -750,14 +750,18 @@ expect "seam-off: the check's git IS the armed wrapper" "$shimbin/git" \
 rm -f "$work/shim-git-hit" "$work/shim-gh-hit"
 
 # Restore the fixture config (the gate reads the main-root config from disk) and the branch.
-# From THIS section's entry snapshot (#308), verified byte-for-byte: a restore that writes
-# nothing looks identical to one that works until the config matters downstream.
+# Branch first, THEN the config: the section's own gitprobe config is committed on
+# feat/20-scrub, so restoring the entry bytes while HEAD still names that branch would
+# make the checkout refuse ("local changes would be overwritten") — the monolith's broken
+# cp hid this by leaving the config identical to HEAD. From THIS section's entry snapshot
+# (#308), verified byte-for-byte: a restore that writes nothing looks identical to one
+# that works until the config matters downstream.
+git checkout -q main
 smoke_cfg_restore "$work/.smoke-scrub-cfg-snapshot" ||
   fail "the scrub section could not restore the entry config"
 cmp -s .devloop.json "$work/.smoke-scrub-cfg-snapshot" &&
   pass "the scrub section restores its entry config byte-for-byte" ||
   fail "the scrub section left the config different from its entry snapshot"
-git checkout -q main
 rm -f "$work/.smoke-scrub-cfg-snapshot"
 
 # --- gate-train.sh x scenario stage (dark-factory spec §5) ----------------------
