@@ -17,6 +17,13 @@ export interface HeavyConfig {
 	cleanTempMinutes: number;
 	pollSeconds: number;
 }
+/** The implementer capacity (ticket #287): the in-flight implementers of `devloop_dispatch`,
+ * the stop gate, the board census, the plan-loop ticket review and the ledger slice cap
+ * (2 × it). `heavy.slots` stays the machine-wide heavy-JOB limit of `heavy.sh` and the gate;
+ * the two limits have different costs and are configured apart. */
+export interface ImplementersConfig {
+	max: number;
+}
 export interface StopGateConfig { requireCleanTree: boolean; maxBlocks: number; }
 export interface MergeConfig { method: string; deleteBranch: boolean; }
 
@@ -96,6 +103,8 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"heavy.clean_temp",
 	"heavy.clean_temp_minutes",
 	"heavy.poll_seconds",
+	"implementers",
+	"implementers.max",
 	"stop_gate",
 	"stop_gate.require_clean_tree",
 	"stop_gate.max_blocks",
@@ -217,6 +226,8 @@ export interface DevloopConfig {
 	reportsDir?: string;
 	logsDir?: string;
 	heavy: HeavyConfig;
+	/** The implementer capacity (ticket #287); always present, defaults to `heavy.slots`. */
+	implementers: ImplementersConfig;
 	stopGate: StopGateConfig;
 	merge: MergeConfig;
 	/** Ask-token TTL / repo allowlist / posture (spec §11-P1); always present, defaults when the block is absent. */
@@ -673,6 +684,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		return null;
 	}
 	const h = (raw.heavy ?? {}) as Record<string, unknown>;
+	const im = (raw.implementers ?? {}) as Record<string, unknown>;
 	const sg = (raw.stop_gate ?? {}) as Record<string, unknown>;
 	const mg = (raw.merge ?? {}) as Record<string, unknown>;
 	let scenarios: ScenariosConfig | false | undefined;
@@ -715,6 +727,16 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 			summary: str(o.summary) || undefined,
 		};
 	});
+	const heavySlots = num(h.slots, 2);
+	// implementers.max (ticket #287): the implementer capacity, defaulting to heavy.slots so an
+	// existing config behaves the same. A present-but-invalid value is heard as rejected:
+	// the review-block discipline — a warning, then the heavy.slots fallback.
+	let implementersMax = heavySlots;
+	if ("max" in im) {
+		const v = im.max;
+		if (typeof v === "number" && Number.isInteger(v) && v >= 1) implementersMax = v;
+		else console.warn(`devloop config: implementers.max: ${JSON.stringify(v)} is not a positive integer — falling back to heavy.slots (${heavySlots})`);
+	}
 	return {
 		root,
 		baseBranch: str(raw.base_branch, "main"),
@@ -733,7 +755,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		reportsDir: str(raw.reports_dir) || undefined,
 		logsDir: str(raw.logs_dir) || undefined,
 		heavy: {
-			slots: num(h.slots, 2),
+			slots: heavySlots,
 			memoryMax: str(h.memory_max) || undefined,
 			portEnv: str(h.port_env) || undefined,
 			portBase: num(h.port_base, 8600),
@@ -742,6 +764,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 			cleanTempMinutes: num(h.clean_temp_minutes, 120),
 			pollSeconds: num(h.poll_seconds, 10),
 		},
+		implementers: { max: implementersMax },
 		stopGate: { requireCleanTree: bool(sg.require_clean_tree, true), maxBlocks: num(sg.max_blocks, 5) },
 		merge: { method: str(mg.method, "squash"), deleteBranch: bool(mg.delete_branch, true) },
 		policy: parsePolicyBlock(raw.policy),

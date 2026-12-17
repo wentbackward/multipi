@@ -9,6 +9,10 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SPECS = path.join(HERE, "..", "..", "docs", "superpowers", "specs");
 const DESIGN_TEXT = readFileSync(path.join(SPECS, "2026-10-27-devloop-pi-design.md"), "utf8");
 const POLICY_TEXT = readFileSync(path.join(SPECS, "2026-11-09-multipi-permission-policy.md"), "utf8");
+/** The LIVING spec (docs/SPEC.md, #139) — the rebuild source of truth; the cap pin reads
+ * its dispatch row, while the dated design spec stays history (corrections ride its
+ * addenda, ticket #287). */
+const SPEC_TEXT = readFileSync(path.join(HERE, "..", "..", "docs", "SPEC.md"), "utf8");
 
 /** `makeTools()` is the ground truth: whatever the registration says is what the spec must describe. */
 const CODE_TOOL_NAMES = makeTools().map((t) => t.name);
@@ -70,16 +74,19 @@ test("the §2.2 count sentence and tools table list exactly the registered contr
 	assert.ok(sec2_2().includes("Seven tools"), "the count sentence must carry the corrected count");
 });
 
-// --- item 3: the cap is heavy.slots, not a literal 3/4 ------------------------
+// --- item 3: the cap is implementers.max, not a literal 3/4 ---------------------
+// The dispatch-row pin reads the LIVING spec (§2.2 of the dated design spec is history
+// frozen with its addendum, ticket #287); the stale literal-cap ban still sweeps the
+// design text.
 
-test("the cap claim references heavy.slots in the spec AND the code (no literal 3/4 caps left)", () => {
+test("the cap claim references implementers.max in the spec AND the code (no literal 3/4 caps left)", () => {
 	for (const stale of ["≤3 in-flight implementers", "a fourth concurrent dispatch", "≤3 implementers", "4th simultaneous dispatch"]) {
 		assert.ok(!DESIGN_TEXT.includes(stale), `stale literal-cap phrasing still present: ${stale}`);
 	}
-	const dispatchRow = [...sec2_2().matchAll(/^\|\s*`devloop_dispatch`\s*\|[\s\S]*?(?=\n\|)/mg)][0]?.[0] ?? "";
-	assert.ok(dispatchRow.includes("heavy.slots"), "the §2.2 dispatch row must pin the cap to heavy.slots");
+	const dispatchRow = [...SPEC_TEXT.matchAll(/^\|\s*`devloop_dispatch`\s*\|[\s\S]*?(?=\n\|)/mg)][0]?.[0] ?? "";
+	assert.ok(dispatchRow.includes("implementers.max"), "the living spec's dispatch row must pin the cap to implementers.max");
 	const dispatchDesc = makeTools().find((t) => t.name === "devloop_dispatch")?.description ?? "";
-	assert.ok(dispatchDesc.includes("heavy.slots"), "ground truth: the dispatch tool description pins the cap to heavy.slots");
+	assert.ok(dispatchDesc.includes("implementers.max"), "ground truth: the dispatch tool description pins the cap to implementers.max");
 });
 
 // --- item 4: the hygiene clause reconciles the watchdog exception ------------

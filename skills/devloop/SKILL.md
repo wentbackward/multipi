@@ -139,8 +139,10 @@ Then dispatch implementers per the normal rules. If the analyst came back `STATU
 
 ## 2. Scheduling
 
-- Up to `heavy.slots` implementers at once (check `devloop_status`); a fourth concurrent dispatch is
-  refused by the tool with the in-flight list — wait for the reports, do not retry in a tight loop.
+- Up to `implementers.max` implementers at once (default `heavy.slots`; check `devloop_status`).
+  A dispatch past the capacity is refused by the tool with the in-flight list. Wait for the
+  reports; do not retry in a tight loop. `heavy.slots` sizes the machine-wide heavy TEST jobs,
+  not the implementers.
 - **Area-aware scheduling (ticket #134):** every ticket declares its file areas, and you set them at
   ticket creation — one `dl/area/*` label per area (unlike the `dl/` state labels, which the
   extension's labelling self-heals, area labels are applied via raw gh: on a fresh install a

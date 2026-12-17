@@ -1353,7 +1353,7 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 /**
  * Dispatch a `ticket` or a `plan` stage of the plan loop (spec §4.3). The loop's order is
  * enforced here: a stage runs only when `nextPlanStep` names it. A ticket stage spawns one
- * child per ticket that has no result for its current text (at most `heavy.slots` at a
+ * child per ticket that has no result for its current text (at most `implementers.max` at a
  * time, in the background); a plan stage spawns one child for the whole plan.
  */
 async function dispatchPlanStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined): Promise<AgentToolResult<DispatchDetails | undefined>> {
@@ -1419,11 +1419,11 @@ async function dispatchPlanStage(ctx: ToolContext, stage: StageSpec, role: Spawn
 			await runOne(job);
 		}
 	};
-	void Promise.all(Array.from({ length: Math.max(1, Math.min(ctx.cfg.heavy.slots, jobs.length)) }, worker)).catch(() => {
+	void Promise.all(Array.from({ length: Math.max(1, Math.min(ctx.cfg.implementers.max, jobs.length)) }, worker)).catch(() => {
 		/* runOne never rejects: completeChild guards its own failures */
 	});
 	return text([
-		`DISPATCHED stage ${stage.name} (${role.name}) -> ${jobs.length} ticket review(s), at most ${ctx.cfg.heavy.slots} at a time`,
+		`DISPATCHED stage ${stage.name} (${role.name}) -> ${jobs.length} ticket review(s), at most ${ctx.cfg.implementers.max} at a time`,
 		...jobs.map((j) => `  ${prefix}-t${j.idx + 1}: "${j.t.title}"`),
 		`  reports: ${ctx.paths.reportsDir}/${prefix}-t<n>.md (written as each child finishes)`,
 		"  The children run in the BACKGROUND; this session stays free. Poll devloop_status to collect the reports; its Plan section names the next step.",
@@ -1636,7 +1636,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		// surfaces, spec §1).
 		const docs = docsLedger(ctx, values, params.focus);
 		const ledgerSlice = docs.surface
-			? { path: docs.surface.ledger, mode: docs.surface.base === null ? ("first" as const) : ("next" as const), slots: ctx.cfg.heavy.slots }
+			? { path: docs.surface.ledger, mode: docs.surface.base === null ? ("first" as const) : ("next" as const), slots: ctx.cfg.implementers.max }
 			: undefined;
 		// The plan file as it is NOW: the completion compares the result with it (the work
 		// decides, not the words). A file that is already there stays in place.
@@ -1821,7 +1821,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		return { ...text(`plan-pending: the ticket plan at ${planRec.planPath} is not approved yet, so no implementer starts. Next: ${planNext(ctx, planRec, planOf(planRec)).text}`), isError: true };
 	}
 	const runningImplementers = Object.entries(state).filter(([, e]) => e.status === "running" && e.role === "implementer");
-	const cap = ctx.cfg.heavy.slots;
+	const cap = ctx.cfg.implementers.max;
 	if (runningImplementers.length >= cap) {
 		return { ...text(`capacity full: ${runningImplementers.length}/${cap} implementers in flight: ${inFlightList(state)}. Wait for a report (or cancel a ticket) and dispatch again.`), isError: true };
 	}
@@ -2406,7 +2406,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 				.map(([k]) => Number(k))
 				.filter((n) => Number.isFinite(n)),
 			running,
-			cap: cfg.heavy.slots,
+			cap: cfg.implementers.max,
 			scenariosOn: storeOn,
 			covered: storeOn ? coveredTicketsFromScan(scanStore(ctx.paths.scenariosDir)) : [],
 			clauseBlocks: dcounts,
@@ -2772,7 +2772,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 		label: "Dispatch dev-loop role agent",
 		promptGuidelines: instructions ? [instructions] : undefined,
 		description:
-			"Dispatch one role agent (implementer / code-reviewer / verifier / analyst / scenario-writer, or a project role from the base branch's .pi/agents) as an isolated headless child. A project role takes a ticket and/or a free-form task and runs at the repo root (or in the ticket's worktree when its file says cwd: worktree). Implementer runs in its own git worktree; analyst and scenario-writer run at the repo root (no worktree, no capacity slot). For implementer and scenario-writer pass the ticket; everything else (branch, worktree, ports, notes path, brief) is computed deterministically. FIRE-AND-POLL: spawns the child and returns a RECEIPT immediately (child key, branch, worktree, notes path, report file path, expected duration) — the child keeps running in the background and the session stays free; the report is collected at the next devloop_status (presented exactly once; the watchdog wakes the session when a report lands). At most N implementers run concurrently (N = heavy.slots); a further dispatch is refused with the in-flight list. An implementer dispatch is refused with `deps-unmerged` while any of the ticket's dependencies is not merged (closed and labelled dl/merged) and not in flight; the resolution is local-first (the dispatch state's merged-train record and the merge follow-ups ledger answer before the tracker) and fail-closed when neither source can answer a dependency.",
+			"Dispatch one role agent (implementer / code-reviewer / verifier / analyst / scenario-writer, or a project role from the base branch's .pi/agents) as an isolated headless child. A project role takes a ticket and/or a free-form task and runs at the repo root (or in the ticket's worktree when its file says cwd: worktree). Implementer runs in its own git worktree; analyst and scenario-writer run at the repo root (no worktree, no capacity slot). For implementer and scenario-writer pass the ticket; everything else (branch, worktree, ports, notes path, brief) is computed deterministically. FIRE-AND-POLL: spawns the child and returns a RECEIPT immediately (child key, branch, worktree, notes path, report file path, expected duration) — the child keeps running in the background and the session stays free; the report is collected at the next devloop_status (presented exactly once; the watchdog wakes the session when a report lands). At most N implementers run concurrently (N = implementers.max, defaulting to heavy.slots); a further dispatch is refused with the in-flight list. An implementer dispatch is refused with `deps-unmerged` while any of the ticket's dependencies is not merged (closed and labelled dl/merged) and not in flight; the resolution is local-first (the dispatch state's merged-train record and the merge follow-ups ledger answer before the tracker) and fail-closed when neither source can answer a dependency.",
 		parameters: DispatchSchema,
 		execute: (_id, params: Params<typeof DispatchSchema>, signal, onUpdate, toolCtx) => {
 			// The child outlives the tool call (fire-and-poll, #133): once the receipt resolves,
@@ -3007,7 +3007,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.heavy.slots}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), ...(compactNote ? [compactNote] : []), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), ...ledgerStatusBlock(ctx), `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.implementers.max}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), ...(compactNote ? [compactNote] : []), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), ...ledgerStatusBlock(ctx), `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});

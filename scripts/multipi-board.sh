@@ -389,7 +389,9 @@ for e in d.values():
 
 # --- in-flight children: running entries whose pid is alive -------------------------
 df="$DL_STATE/dispatch.json"
-slots=$(cfg heavy.slots 2)
+# Implementer capacity (ticket #287): implementers.max, falling back to heavy.slots (the
+# pre-split capacity), then the 2 default. heavy.sh keeps heavy.slots for heavy jobs alone.
+slots=$(cfg implementers.max "$(cfg heavy.slots 2)")
 over_any=0
 inflight_n=0
 ifl_num=""; ifl_dur=""; ifl_role=""; ifl_over=""; ifl_kv=""
@@ -423,7 +425,7 @@ if [ "$inflight_n" -eq 0 ]; then
   echo "in-flight: none"
 else
   # Role census in first-seen order: "2/2 implementers" (implementers carry the capacity
-  # from heavy.slots, like dispatch) or "2 children (1 implementer, 1 analyst)" mixed.
+  # from implementers.max, like dispatch) or "2 children (1 implementer, 1 analyst)" mixed.
   role_names=""
   for r in $ifl_role; do
     case " $role_names " in *" $r "*) : ;; *) role_names="$role_names $r" ;; esac

@@ -44,6 +44,9 @@
     "port_base": 8600,
     "port_step": 10
   },
+  "implementers": {
+    "max": 3
+  },
   "stop_gate": {
     "require_clean_tree": true,
     "max_blocks": 5
