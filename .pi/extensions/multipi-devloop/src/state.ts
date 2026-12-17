@@ -27,6 +27,12 @@ export interface DispatchEntry {
 	contract?: "status" | "verdict" | "score";
 	/** True when an `inputs: image` role ran on a model that cannot see (spec §1.7). */
 	textMode?: boolean;
+	/** sha256 (hex) of the operator preamble text in this child's brief (`children.preamble`,
+	 * ticket #285); absent = the dispatch had no preamble. */
+	preambleSha?: string;
+	/** sha256 (hex) of the `<cwd>/AGENTS.md` text included in this child's brief (ticket #285);
+	 * absent = the directory held no readable AGENTS.md. */
+	agentsSha?: string;
 }
 export type DispatchState = Record<string, DispatchEntry>;
 

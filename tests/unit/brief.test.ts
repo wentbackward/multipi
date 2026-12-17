@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import {
 	assembleImplementerBrief, assembleReviewerBrief, assembleAnalystBrief, assembleVerifierBrief,
 	parseReviewVerdict, assembleRoleBrief, contractText,
 	assembleScenarioWriterBrief, parseScenarioLines, scenarioLinesForTicket, buildScenarioComment,
-	resolveStyleBlock,
+	resolveStyleBlock, resolveChildContext, applyChildContext,
 } from "../../extension/src/brief.ts";
 import { defaultProseConfig, loadConfig, resolveDocsPaths } from "../../extension/src/config.ts";
 import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
@@ -530,4 +531,87 @@ test("prose false, a missing template or an empty template yield no block — di
 		assert.equal(resolveStyleBlock(root, defaultProseConfig(), "implementer"), undefined, `root ${root}`);
 	}
 	for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+// ---- child context (ticket #285): the explicit, recorded preamble -----------
+//
+// The regressions these tests guard: a child silently inheriting the operator's global
+// pi context instead of the recorded one, a preamble that arrives after (or without) the
+// role brief, a hash that does not match the text the child read, and a misconfigured
+// preamble path that lets the dispatch start instead of refusing and naming the path.
+
+const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+
+test("resolveChildContext reads the AGENTS.md of the directory the child runs in and hashes it", () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "dl-cc-agents-"));
+	try {
+		writeFileSync(path.join(dir, "AGENTS.md"), "Repo rules.\nSecond line.\n");
+		const r = resolveChildContext(dir, undefined, dir);
+		assert.equal(r.ok, true);
+		if (!r.ok) return;
+		assert.equal(r.context.agents, "Repo rules.\nSecond line.\n", "the file's text verbatim");
+		assert.equal(r.context.agentsSha, sha("Repo rules.\nSecond line.\n"), "the hash pins the text the child read");
+		assert.equal(r.context.preamble, undefined, "no configured preamble");
+		assert.equal(r.context.preambleSha, undefined);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("resolveChildContext includes a configured preamble and hashes it; a relative path resolves against the base dir", () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "dl-cc-pre-"));
+	try {
+		// The preamble lives OUTSIDE the repository (the allowed shape) …
+		const outside = path.join(dir, "operator-preamble.md");
+		writeFileSync(outside, "Operator text.\n");
+		const r1 = resolveChildContext(dir, outside, dir);
+		assert.equal(r1.ok, true);
+		if (!r1.ok) return;
+		assert.equal(r1.context.preamble, "Operator text.\n");
+		assert.equal(r1.context.preambleSha, sha("Operator text.\n"));
+		// … and a relative path resolves against the base dir (the repo root).
+		writeFileSync(path.join(dir, "rel.md"), "rel text\n");
+		const r2 = resolveChildContext(dir, "rel.md", dir);
+		assert.equal(r2.ok, true);
+		if (!r2.ok) return;
+		assert.equal(r2.context.preamble, "rel text\n", "the relative path resolved against the base dir");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("resolveChildContext refuses a set preamble path that cannot be read, naming the path", () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "dl-cc-bad-"));
+	try {
+		const missing = path.join(dir, "no-such-preamble.md");
+		const r = resolveChildContext(dir, missing, dir);
+		assert.equal(r.ok, false, "an unreadable preamble never yields a context");
+		if (r.ok) return;
+		assert.ok(r.error.includes(missing), `the error names the path: ${r.error}`);
+		// A `~/` path expands to the home directory, then faces the same named refusal.
+		const tilde = resolveChildContext(dir, "~/dl-cc-no-such-preamble.md", dir);
+		assert.equal(tilde.ok, false);
+		if (tilde.ok) return;
+		assert.ok(tilde.error.includes(path.join(os.homedir(), "dl-cc-no-such-preamble.md")), `the error names the home-expanded path: ${tilde.error}`);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("applyChildContext puts the preamble before the role brief, then the project rules; an empty context leaves the brief untouched", () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "dl-cc-wrap-"));
+	try {
+		writeFileSync(path.join(dir, "AGENTS.md"), "PROJECT RULES TEXT\n");
+		const full = resolveChildContext(dir, undefined, dir);
+		assert.equal(full.ok, true);
+		if (!full.ok) return;
+		const wrapped = applyChildContext("ROLE BRIEF BODY", dir, { ...full.context, preamble: "PREAMBLE TEXT", preambleSha: sha("PREAMBLE TEXT") });
+		assert.ok(wrapped.startsWith("## Operator preamble"), "the preamble block comes first");
+		assert.ok(wrapped.indexOf("PREAMBLE TEXT") < wrapped.indexOf("PROJECT RULES TEXT"), "the preamble precedes the project rules");
+		assert.ok(wrapped.indexOf("PROJECT RULES TEXT") < wrapped.indexOf("ROLE BRIEF BODY"), "the rules precede the role brief");
+		assert.ok(wrapped.endsWith("ROLE BRIEF BODY"), "the role brief rides last, verbatim");
+		// A directory with no AGENTS.md and no preamble: the brief comes back untouched.
+		const bare = mkdtempSync(path.join(os.tmpdir(), "dl-cc-bare-"));
+		try {
+			const empty = resolveChildContext(bare, undefined, bare);
+			assert.equal(empty.ok, true);
+			if (!empty.ok) return;
+			assert.equal(empty.context.agents, undefined, "no AGENTS.md is absence, not an error");
+			assert.equal(applyChildContext("ROLE BRIEF BODY", bare, empty.context), "ROLE BRIEF BODY", "nothing to add: the brief is untouched");
+		} finally { rmSync(bare, { recursive: true, force: true }); }
+	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
