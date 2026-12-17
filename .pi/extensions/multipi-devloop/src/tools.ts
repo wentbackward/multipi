@@ -27,6 +27,8 @@ import {
 	scenarioLinesForTicket,
 	buildScenarioComment,
 	resolveStyleBlock,
+	resolveChildContext,
+	applyChildContext,
 	type OutstandingReview,
 } from "./brief.ts";
 import * as childreg from "./childreg.ts";
@@ -1563,6 +1565,12 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 	if (found.name === "scenario-judge") {
 		return { ...text("scenario-judge is spawned by the scenario stage of the gate; it is never dispatched."), isError: true };
 	}
+	// The preamble gate (#285): a configured children.preamble that cannot be read is a
+	// dispatch error naming the path — before model selection (which may spawn a probe) and
+	// before any worktree/label side effect. spawnAndTrack re-resolves the same path against
+	// the same base, so the gate's verdict and the child's context always agree.
+	const preambleGate = resolveChildContext(ctx.cfg.root, ctx.cfg.children.preamble, ctx.cfg.root);
+	if (!preambleGate.ok) return { ...text(preambleGate.error), isError: true };
 	// Model selection (spec 2026-12-09 §1.6/§1.7): config > frontmatter > parent; an
 	// `inputs: image` role gets a probed vision model, else it runs in text mode.
 	const override = ctx.cfg.roles[found.name];
@@ -1920,8 +1928,28 @@ function spawnAndTrack(
 	});
 	let lastTurnText = "";
 	let lastActivity = "";
+	// #285: the child context — the operator preamble and the directory's AGENTS.md — wraps
+	// the role brief, and the entry records the sha256 of both texts: the run can say exactly
+	// which text its child read. The dispatch gate already refused an unreadable preamble; a
+	// file vanishing in the milliseconds between gate and spawn degrades to "no context, no
+	// hash" — the record then still says exactly what the child got.
+	const cc = resolveChildContext(opts.worktree, ctx.cfg.children.preamble, ctx.cfg.root);
+	let task = opts.task;
+	if (cc.ok) {
+		const { preambleSha, agentsSha } = cc.context;
+		if (preambleSha !== undefined || agentsSha !== undefined) {
+			updateState(ctx.stateDir, (st) => {
+				const e = st[key];
+				if (e?.status === "running") {
+					if (preambleSha !== undefined) e.preambleSha = preambleSha;
+					if (agentsSha !== undefined) e.agentsSha = agentsSha;
+				}
+			});
+		}
+		task = applyChildContext(opts.task, opts.worktree, cc.context);
+	}
 	const promise = spawnPi({
-		task: opts.task,
+		task,
 		appendSystemPrompt: role.filePath,
 		tools: role.tools,
 		model: role.model,
@@ -2006,7 +2034,15 @@ export function finishEntry(ctx: ToolContext, key: string, entry: DispatchEntry,
 		entry.status = res.aborted || signal?.aborted ? "interrupted" : settledStatus(entry.role, res, entry.contract);
 		entry.endedAt = Date.now();
 		// Keep the live pid recorded at spawn time (the entry object still carries the 0 placeholder).
-		state[key] = { ...entry, pid: state[key]?.pid ?? entry.pid };
+		// Same for the #285 context hashes: spawnAndTrack stamps them onto the STATE entry, the
+		// in-memory object never saw them — the spread must carry both over, or the record dies
+		// with the running entry.
+		state[key] = {
+			...entry,
+			pid: state[key]?.pid ?? entry.pid,
+			preambleSha: state[key]?.preambleSha ?? entry.preambleSha,
+			agentsSha: state[key]?.agentsSha ?? entry.agentsSha,
+		};
 	});
 }
 

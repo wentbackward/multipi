@@ -91,6 +91,8 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"scenarios.min_satisfaction",
 	"scenarios.sealed",
 	"child_silence_minutes",
+	"children",
+	"children.preamble",
 	"notes_dir",
 	"reports_dir",
 	"logs_dir",
@@ -201,6 +203,13 @@ export interface ScenariosConfig {
 	sealed: number;
 }
 
+/** The children block (ticket #285): what every child reads around its role brief. */
+export interface ChildrenConfig {
+	/** Path to the operator preamble text (absolute, `~/`, or relative to the repo root).
+	 * Unset = no preamble; a set path that cannot be read refuses the dispatch. */
+	preamble?: string;
+}
+
 export interface DevloopConfig {
 	/** Main worktree root (where .devloop.json lives). */
 	root: string;
@@ -220,6 +229,8 @@ export interface DevloopConfig {
 	scenarios?: ScenariosConfig | false;
 	/** Watchdog: kill a child that emits no output for this many minutes (default 30). */
 	childSilenceMinutes: number;
+	/** What every child reads around its role brief (ticket #285); always present. */
+	children: ChildrenConfig;
 	/** May hold `{{name}}` placeholders of project variables (spec 2026-12-10-state-dir-variables). */
 	notesDir?: string;
 	/** Child reports folder (default <stateDir>/reports); may hold placeholders like `notesDir`. */
@@ -684,6 +695,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		return null;
 	}
 	const h = (raw.heavy ?? {}) as Record<string, unknown>;
+	const ch = (raw.children ?? {}) as Record<string, unknown>;
 	const im = (raw.implementers ?? {}) as Record<string, unknown>;
 	const sg = (raw.stop_gate ?? {}) as Record<string, unknown>;
 	const mg = (raw.merge ?? {}) as Record<string, unknown>;
@@ -751,6 +763,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		factory: raw.factory === "dark" ? "dark" : "collaborative",
 		scenarios,
 		childSilenceMinutes: num(raw.child_silence_minutes, 30),
+		children: { preamble: str(ch.preamble) || undefined },
 		notesDir: str(raw.notes_dir) || undefined,
 		reportsDir: str(raw.reports_dir) || undefined,
 		logsDir: str(raw.logs_dir) || undefined,
