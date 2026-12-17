@@ -714,7 +714,13 @@ echo "begin $1 $(date +%s%3N)"
 sleep "$2"
 echo "end $1 $(date +%s%3N)"
 EOF
-chmod +x tstamp.sh
+# The stall victim's sleeper: a UNIQUE script name, so the orphan check below can
+# match the fixture's own processes and never a foreign sleep on a shared box.
+cat >p288-stallsleep.sh <<'EOF'
+#!/usr/bin/env bash
+sleep "$1"
+EOF
+chmod +x tstamp.sh p288-stallsleep.sh
 logs288="$work/home/project/logs"
 ts_begin() { awk -v k="$2" '$1 == "begin" && $2 == k { print $3; exit }' "$1"; }
 ts_end() { awk -v k="$2" '$1 == "end" && $2 == k { print $3; exit }' "$1"; }
@@ -828,7 +834,7 @@ cat >.devloop.json <<'EOF'
 {
   "base_branch": "main",
   "checks": [
-    {"name": "st-victim", "command": "echo begin-quiet; sleep 60", "heavy": false, "stall_minutes": 0.1},
+    {"name": "st-victim", "command": "echo begin-quiet; ./p288-stallsleep.sh 60", "heavy": false, "stall_minutes": 0.1},
     {"name": "st-witness", "command": "./tstamp.sh w1 2", "heavy": false}
   ],
   "heavy": {"slots": 2, "poll_seconds": 1}
@@ -850,7 +856,7 @@ grep -qi "stalled" "$logs288/train-st-victim.log" &&
 grep -q "^end w1" "$logs288/train-st-witness.log" &&
   pass "the stopped check did not stop the other checks" ||
   fail "the other checks did not finish beside the stopped one"
-if pgrep -f '^sleep 60$' >/dev/null 2>&1; then
+if pgrep -f "p288-stallsleep" >/dev/null 2>&1; then
   fail "the stopped check left a live process behind"
 else
   pass "the stopped check left no live process behind"
