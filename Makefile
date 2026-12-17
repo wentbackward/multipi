@@ -1,6 +1,18 @@
 SHELL := /bin/bash
 
-check: ts shellcheck smoke hygiene
+# The install guard (ticket #312): a fresh clone has no node_modules. Without the guard,
+# `make check` would die with "tsc: not found" until someone runs npm ci by hand. The
+# guard runs npm ci only when the directory is absent; every later run prints one line
+# and moves on.
+install:
+	@if [ -d node_modules ]; then \
+		echo "install: node_modules present — nothing to do"; \
+	else \
+		echo "install: node_modules absent — running npm ci"; \
+		npm ci --no-audit --no-fund; \
+	fi
+
+check: install ts shellcheck smoke hygiene
 
 ts:
 	npm run check
@@ -27,4 +39,4 @@ smoke:
 hygiene:
 	bash tests/hygiene.sh
 
-.PHONY: check shellcheck smoke hygiene
+.PHONY: check install shellcheck smoke hygiene

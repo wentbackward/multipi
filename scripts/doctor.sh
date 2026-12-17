@@ -458,7 +458,13 @@ else
   ok "config $DL_CONFIG"
   cfg_valid=0
   if [ -n "$(json_get "" <"$DL_CONFIG")" ]; then ok "valid JSON"; cfg_valid=1; else missing "valid JSON in $DL_CONFIG"; fi
-  if [ "$(cfg_len checks)" -gt 0 ]; then ok "$(cfg_len checks) gate checks"; else missing "\"checks\" in $DL_CONFIG"; fi
+  # The checks requirement belongs to the GATE, not to the install (ticket #312).
+  # An empty (or absent) array is the config schema's own default, and gate-train
+  # refuses it at train time. A MISSING here ended the documented install flow red
+  # on a config the installer just seeded — the state stays visible as a note.
+  checks_n=$(cfg_len checks)
+  if [ "$checks_n" -gt 0 ]; then ok "$checks_n gate checks"
+  else optional "no checks configured yet (the gate needs at least one — define checks[] before the first train)"; fi
   if git -C "$DL_ROOT" remote get-url "$DL_REMOTE" >/dev/null 2>&1; then ok "remote $DL_REMOTE"; else missing "git remote $DL_REMOTE"; fi
   echo "        base branch   $DL_BASE"
   echo "        gate worktree $(dl_gate_dir)"
