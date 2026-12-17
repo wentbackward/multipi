@@ -114,6 +114,34 @@ test("loadConfig parses object and plain-string checks uniformly", () => {
 	} finally { fx.cleanup(); }
 });
 
+test("loadConfig parses checks[].serial and checks[].stall_minutes with safe coercions", () => {
+	// Regression this guards: the two new per-check keys are parsed with the right
+	// defaults, so the gate never runs a marked-serial check in the parallel set and
+	// never arms a stall guard on a missing, zero, negative or malformed value.
+	const fx = makeFixture(JSON.stringify({ checks: [
+		"true",
+		{ name: "a", command: "true", serial: true, stall_minutes: 0.05 },
+		{ name: "b", command: "true" },
+		{ name: "c", command: "true", stall_minutes: 0 },
+		{ name: "d", command: "true", stall_minutes: -2 },
+		{ name: "e", command: "true", stall_minutes: "fast" },
+	] }));
+	try {
+		const cfg = loadConfig(fx.repo);
+		assert.ok(cfg);
+		// serial: an opt-out flag for the parallel set; a plain string entry defaults false.
+		assert.equal(cfg.checks[0].serial, false);
+		assert.equal(cfg.checks[1].serial, true);
+		assert.equal(cfg.checks[2].serial, false);
+		// stall_minutes: only a finite positive number arms the stall guard.
+		assert.equal(cfg.checks[1].stallMinutes, 0.05);
+		assert.equal(cfg.checks[2].stallMinutes, undefined);
+		assert.equal(cfg.checks[3].stallMinutes, undefined);
+		assert.equal(cfg.checks[4].stallMinutes, undefined);
+		assert.equal(cfg.checks[5].stallMinutes, undefined);
+	} finally { fx.cleanup(); }
+});
+
 test("loadConfig defaults factory to collaborative and scenarios to absent", () => {
 	const fx = makeFixture(BASE_CONFIG);
 	try {
