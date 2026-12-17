@@ -62,7 +62,7 @@ function resolvePreamblePath(p: string, baseDir: string): string {
 
 /**
  * Resolve what a child reads around its role brief. `preamblePath` is the configured
- * `children.preamble` value — absolute, or relative to `baseDir` (the repo root). A set
+ * `children.preamble` value — absolute, `~/`, or relative to `baseDir` (the repo root). A set
  * path that cannot be read is an ERROR result naming the path: the dispatch refuses, the
  * child does not start. `agents` is `<cwd>/AGENTS.md` — the directory the child runs in —
  * read from there when it exists; missing or unreadable is absence, never an error (the
