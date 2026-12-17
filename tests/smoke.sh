@@ -4640,7 +4640,7 @@ for w in wt282-scratch wt282-dirty wt282-merged; do
     pass "the dry run lists the detached worktree $w" || fail "no dry-run line for $w"
 done
 printf '%s\n' "$out" | grep -qF "FIX    remove detached worktree" &&
-  printf '%s\n' "$out" | grep -c "FIX    remove detached worktree" | grep -q '^3$' &&
+  printf '%s\n' "$out" | grep -c "FIX    remove detached worktree $work/wt282-" | grep -q '^3$' &&
   pass "exactly the three removable worktrees are listed" ||
   fail "the detached-worktree candidate count is wrong"
 for keep in wt282-orphan gate282 issue-inside "$work/project"; do
@@ -4695,7 +4695,7 @@ printf '%s\n' "$out" | grep -qE "^FAIL " &&
 [ "$(gh issue view "$a282" --json labels | grep -c 'dl/in-review')" = 0 ] &&
   pass "the apply removes the lifecycle label from the closed ticket" ||
   fail "the closed ticket still carries dl/in-review"
-left_ok=$(jq -e --arg f "$f282" --arg o "$o282" 'length == 3 and has($f) and has($o) and has("custom")' "$H282_STATE/dispatch.json" 2>/dev/null && echo yes || echo no)
+left_ok=$(jq -e --arg f "$f282" --arg o "$o282" 'length == 3 and has($f) and has($o) and has("custom")' "$H282_STATE/dispatch.json" >/dev/null 2>&1 && echo yes || echo no)
 expect "the apply removes only the doomed dispatch entries" "yes" "$left_ok"
 hand_after=$(cat "$H282_STATE/notes/HANDOFF.md")
 printf '%s\n' "$hand_after" | grep -qE "^[[:space:]]*\|[[:space:]]*$a282 " &&
