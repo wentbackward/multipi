@@ -60,24 +60,24 @@ function resolvePreamblePath(p: string, baseDir: string): string {
 	return path.resolve(baseDir, p);
 }
 
-/** The outcome of reading the configured preamble: the text with its hash, or the named
- * ERROR of an unreadable set path. An unset key yields neither, and touches no file. */
-interface PreambleRead {
-	text?: string;
-	sha?: string;
-	error?: string;
-}
+/** The outcome of reading the configured preamble: the text with its hash (ok), or the
+ * named ERROR of an unreadable set path. An unset key reads as ok with no text, and
+ * touches no file. Discriminated on `ok`: a caller narrows once and never inspects the
+ * other side's fields. */
+type PreambleRead =
+	| { ok: true; text?: string; sha?: string }
+	| { ok: false; error: string };
 
 /** Read the configured preamble, if any. The error line is the dispatch refusal's one
  * contract sentence; the gate probe and resolveChildContext share it, so the two never drift. */
 function readPreamble(preamblePath: string | undefined, baseDir: string): PreambleRead {
-	if (preamblePath === undefined || preamblePath === "") return {};
+	if (preamblePath === undefined || preamblePath === "") return { ok: true };
 	const p = resolvePreamblePath(preamblePath, baseDir);
 	try {
 		const text = readFileSync(p, "utf8");
-		return { text, sha: sha256(text) };
+		return { ok: true, text, sha: sha256(text) };
 	} catch (e) {
-		return { error: `children.preamble cannot be read: ${p} (${e instanceof Error ? e.message : String(e)}). No child is dispatched — fix the path or unset children.preamble.` };
+		return { ok: false, error: `children.preamble cannot be read: ${p} (${e instanceof Error ? e.message : String(e)}). No child is dispatched — fix the path or unset children.preamble.` };
 	}
 }
 
@@ -90,7 +90,7 @@ function readPreamble(preamblePath: string | undefined, baseDir: string): Preamb
  */
 export function probePreamble(preamblePath: string | undefined, baseDir: string): { ok: true } | { ok: false; error: string } {
 	const pre = readPreamble(preamblePath, baseDir);
-	return pre.error === undefined ? { ok: true } : { ok: false, error: pre.error };
+	return pre.ok ? { ok: true } : { ok: false, error: pre.error };
 }
 
 /**
@@ -103,7 +103,7 @@ export function probePreamble(preamblePath: string | undefined, baseDir: string)
  */
 export function resolveChildContext(cwd: string, preamblePath: string | undefined, baseDir: string): ChildContextResolution {
 	const pre = readPreamble(preamblePath, baseDir);
-	if (pre.error !== undefined) return { ok: false, error: pre.error };
+	if (!pre.ok) return { ok: false, error: pre.error };
 	let agents: string | undefined;
 	let agentsSha: string | undefined;
 	try {
