@@ -281,7 +281,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `scenarios.sealed` | number | `0.2` | sealed fraction (deterministic checksum rule hides some ids from the writer) |
 | `child_silence_minutes` | number | `30` | child stream-silence watchdog (wall time is not the metric) |
 | `children` | object | — | what every child reads around its role brief (ticket #285) |
-| `children.preamble` | path | (unset) | operator preamble text: the brief carries the file's text BEFORE the role brief; unset = no preamble; a set path that cannot be read is a dispatch error naming the path (no child starts); relative paths resolve against the repo root |
+| `children.preamble` | path | (unset) | operator preamble text for the brief. The file's text rides BEFORE the role brief; unset = no preamble. A set path that cannot be read is a dispatch error naming the path — no child starts. Resolves like `notes_dir` (absolute, `~/`, or relative to the repo root) |
 | `notes_dir` | path | `<state_dir>/notes` | PR notes / handoff / plan files; expands project variables (§6 "Session folders") |
 | `reports_dir` | path | `<state_dir>/reports` | child report files (`<key>.md`); resolves like `notes_dir` (absolute, `~/`, or relative to the repo root); expands project variables (§6 "Session folders") |
 | `logs_dir` | path | `<state_dir>/logs` | gate and check logs |
@@ -567,6 +567,20 @@ dispatched analyst / scenario-writer / verifier — the verifier only leaves it 
 or in the ticket's worktree with `cwd: worktree`). Model precedence: config `roles.<name>.model`
 > the role file's `model:` > the PARENT SESSION's model (the settings default is only the final
 fallback); `roles.<name>.thinking` adds `--thinking`.
+
+**Context: explicit and recorded (ticket #285).** A child inherits nothing of the operator's global
+pi context. `spawnPi` passes `--no-context-files` to every child, so no AGENTS.md or CLAUDE.md is
+discovered. pi has no switch for `APPEND_SYSTEM.md`. Instead a CLI `--append-system-prompt` replaces
+that file's discovery (verified in pi 1.10.0's resource loader: the CLI append sources win, the file
+is never discovered). multipi always passes that flag — the role prompt, or an empty value when the
+role gives none — so every append source is multipi's.
+
+The project rules ride the brief. When the directory the child runs in (worktree or repo root)
+holds an `AGENTS.md`, multipi reads it from there and includes it. `children.preamble` (§6) names an
+operator text file: the brief carries that file's text BEFORE the role brief. A set path that cannot
+be read is a dispatch error naming the path; no child starts. The dispatch entry records the sha256
+of the preamble text and of the included AGENTS.md text (`preambleSha`, `agentsSha`). A run can then
+say exactly which text its child read.
 
 **Image input: select, probe, fall back.** For a role with `inputs: image` (§8) the dispatch
 selects the model (`modelselect.ts`): (1) the resolved model, when pi's model registry
