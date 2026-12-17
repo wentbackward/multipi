@@ -1,0 +1,21 @@
+# tests/smoke-parts/manifest — part name to expected leg count (ticket #308).
+#
+# The runner (tests/smoke-runner.sh) asserts leg-count parity against this file on every
+# run: a part whose leg count drifts, a manifest entry whose part file is gone, a missing
+# or malformed trailer — each reddens the run. Seeded from observed green runs (the twelve
+# part trials plus the full runner run of 2026-12-17); update a count IN THE SAME CHANGE
+# that adds or removes a leg, and say why in the commit. Totals: 1961 legs
+# = the monolith's 1960 (1950 at 2813789 + 10 from #311/#314) + the scrub restore-
+# verification leg the split adds.
+01-infra 47
+02-heavy 23
+03-gate-chain 334
+04-doctor-policy 209
+05-install-scenario-cleanup 183
+06-doctorfix-permissions 150
+07-deps-p3-p5 230
+08-liveness 360
+09-board-holds 137
+10-verify-extension 98
+11-ledger 79
+12-gate-ledger-prose-decision 111
