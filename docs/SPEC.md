@@ -265,6 +265,8 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `checks[].name` | string | `check-<n>` | check label |
 | `checks[].command` | string | — | what to run (a plain-string entry sets only this) |
 | `checks[].heavy` | boolean | `true` | route through `heavy.sh` (machine-wide slots) |
+| `checks[].serial` | boolean | `false` | keeps the check out of the gate's parallel set — it runs alone, after the parallel set drains (for a check that cannot share the machine) |
+| `checks[].stall_minutes` | number | (unset) | stall guard. The check is stopped when its log goes quiet this many minutes; a fraction is allowed (0.05 = 3 s). The whole process group is killed and the check turns red (rc 124). 0, negative or malformed ⇒ no guard |
 | `checks[].summary` | string | — | regex that extracts the one-line summary from the check output |
 | `gate_setup` | string | (unset) | run in the gate worktree before the checks |
 | `gate_worktree` | path | `<worktree_dir>/gate` | absolute, `~/`, or relative to the repo root |
@@ -1338,6 +1340,21 @@ The **batch gate** (`devloop_gate` / `gate-train.sh`) runs the checks from the M
 `heavy.sh`, the scenario stage last (store on). Whenever `docs.prd` is set a built-in `ledger`
 check runs on the train top too (ticket #189, §6): a red ledger is a red check like any other;
 `docs.prd` unset skips it with one line in the gate output and `$logs/train-ledger.log`.
+
+The configured checks of a train run in parallel (ticket #288). Stacking comes first, then
+`gate_setup`, then the built-in `ledger`, `prose` and `decisions` steps. Every non-serial check
+then launches together, each with its own log. A heavy check still takes its slot through
+`heavy.sh`, so the machine-wide `heavy.slots` limit holds. Light checks run at once.
+
+A `serial: true` check is kept out of the parallel set. It runs alone, after the set drains,
+in config order — for a check that cannot share the machine. Every check finishes before the
+result is decided. The report lines keep the config order and the same shape as the sequential
+runner: the first failing check in config order is named first.
+
+A check carrying `stall_minutes` is stopped when its log goes quiet for that long. A fraction
+is allowed: 0.05 means 3 seconds. The whole process group is killed and the check is red
+(rc 124). A stopped or failed check never stops the other checks. The quiet window starts at
+launch, so heavy queue time counts toward it.
 
 The built-in ledger check carries the train-shape leg (ticket #215). It measures each
 branch's own stacked range — the attribution ranges of #189 — never the cumulative train-top

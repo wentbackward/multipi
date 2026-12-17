@@ -696,6 +696,213 @@ expect "gate-train stops on a conflict and names the branch" "3 TRAIN rebase con
 
 git checkout -q main
 
+# --- gate-train.sh x parallel checks (ticket #288) -------------------------------
+# The configured checks of a train run in parallel: every non-serial check launches at
+# once, heavy checks still take their slot through heavy.sh, and `serial: true` keeps a
+# check out of the parallel set (it runs alone). The pins prove the behaviours with LOG
+# TIMESTAMPS: two checks overlap, a red check reddens the train while the others finish,
+# and a serial check runs alone. A stalled check (stall_minutes) is stopped without
+# stopping the others. tstamp.sh stamps begin/end epoch millis around a sleep; it rides
+# the fixture branch, so the stacked train top carries it.
+git checkout -q -B feat/288-parallel origin/main
+echo parallel-fixture >>src.txt && git commit -q -am "feat: parallel-gate fixture (Refs #288)"
+cat >tstamp.sh <<'EOF'
+#!/usr/bin/env bash
+# tstamp.sh LABEL SECONDS — begin/end epoch millis around a sleep (the overlap proof).
+echo "begin $1 $(date +%s%3N)"
+sleep "$2"
+echo "end $1 $(date +%s%3N)"
+EOF
+# The stall victim's sleeper: a UNIQUE script name, so the orphan check below can
+# match the fixture's own processes and never a foreign sleep on a shared box.
+cat >p288-stallsleep.sh <<'EOF'
+#!/usr/bin/env bash
+sleep "$1"
+EOF
+chmod +x tstamp.sh p288-stallsleep.sh
+logs288="$work/home/project/logs"
+ts_begin() { awk -v k="$2" '$1 == "begin" && $2 == k { print $3; exit }' "$1"; }
+ts_end() { awk -v k="$2" '$1 == "end" && $2 == k { print $3; exit }' "$1"; }
+ts_all_numeric() { # every arg a non-empty decimal
+  local v
+  for v in "$@"; do [[ "$v" =~ ^[0-9]+$ ]] || return 1; done
+  return 0
+}
+iv_overlaps() { # [a,b] vs [c,d] overlap: a<d && c<b
+  [ "$1" -lt "$4" ] && [ "$3" -lt "$2" ]
+}
+
+# (a) OVERLAP — two light checks run at the same time. The stall-bounded partner proves
+# a generous stall_minutes never fires on a healthy check.
+git add -A && git commit -q -m "test: parallel-gate helper (Refs #288)"
+cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "checks": [
+    {"name": "ov-a", "command": "./tstamp.sh a 2", "heavy": false},
+    {"name": "ov-b", "command": "./tstamp.sh b 2", "heavy": false, "stall_minutes": 5}
+  ],
+  "heavy": {"slots": 2, "poll_seconds": 1}
+}
+EOF
+git add -A && git commit -q -m "test: parallel-gate config (Refs #288)" && git push -q -u origin feat/288-parallel
+rm -f "$logs288/train-ov-a.log" "$logs288/train-ov-b.log"
+out=$(bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
+rc=$?
+expect "parallel gate: two light checks gate the train green" "0" "$rc"
+ob=$(ts_begin "$logs288/train-ov-a.log" a); oe=$(ts_end "$logs288/train-ov-a.log" a)
+bb=$(ts_begin "$logs288/train-ov-b.log" b); be=$(ts_end "$logs288/train-ov-b.log" b)
+if ts_all_numeric "$ob" "$oe" "$bb" "$be" && [ "$bb" -lt "$oe" ] && [ "$ob" -lt "$be" ]; then
+  pass "the two parallel checks run at the same time (overlapping timestamps in their logs)"
+else
+  fail "the parallel checks did not overlap: a=[$ob,$oe] b=[$bb,$be]"
+fi
+grep -q "^ov-b rc=0" <<<"$out" &&
+  pass "a healthy check with stall_minutes 5 was not stopped" ||
+  fail "the stall-bounded check died or never ran: $out"
+
+# (b) RED WHILE THE OTHERS FINISH — the report lines keep the config order even when the
+# completion order differs, and the failing list names the first failing check first.
+cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "checks": [
+    {"name": "rb-slow-red", "command": "./tstamp.sh r1 3; exit 1", "heavy": false},
+    {"name": "gb-mid", "command": "./tstamp.sh g1 4", "heavy": false},
+    {"name": "rb-fast-red", "command": "exit 1", "heavy": false}
+  ],
+  "heavy": {"slots": 2, "poll_seconds": 1}
+}
+EOF
+git add -A && git commit -q -m "test: red-while-others-finish config (Refs #288)" && git push -q -u origin feat/288-parallel
+rm -f "$logs288/train-rb-slow-red.log" "$logs288/train-gb-mid.log" "$logs288/train-rb-fast-red.log"
+out=$(bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
+rc=$?
+expect "a red check reddens the train" "1" "$rc"
+la=$(grep -n "^rb-slow-red rc=" <<<"$out" | cut -d: -f1)
+lb=$(grep -n "^gb-mid rc=" <<<"$out" | cut -d: -f1)
+lc=$(grep -n "^rb-fast-red rc=" <<<"$out" | cut -d: -f1)
+if [ -n "$la" ] && [ -n "$lb" ] && [ -n "$lc" ] && [ "$la" -lt "$lb" ] && [ "$lb" -lt "$lc" ]; then
+  pass "the check report lines keep the config order under parallel execution"
+else
+  fail "report lines lost the config order: $la/$lb/$lc"
+fi
+grep -qF "detail=rb-slow-red,rb-fast-red" "$work/home/project/gate-last.txt" &&
+  pass "the failing list names the first failing check in config order first" ||
+  fail "failing list wrong: $(cat "$work/home/project/gate-last.txt")"
+grep -q "^end r1" "$logs288/train-rb-slow-red.log" &&
+  pass "the slow red check ran to its end" ||
+  fail "the slow red check was cut short"
+grep -q "^end g1" "$logs288/train-gb-mid.log" &&
+  pass "a green check finished while the train went red" ||
+  fail "the green check did not finish beside the red one"
+
+# (c) SERIAL ALONE — serial checks never share the machine with any other check.
+cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "checks": [
+    {"name": "sp-par", "command": "./tstamp.sh p1 2", "heavy": false},
+    {"name": "sp-ser1", "command": "./tstamp.sh s1 2", "heavy": false, "serial": true},
+    {"name": "sp-ser2", "command": "./tstamp.sh s2 2", "heavy": false, "serial": true}
+  ],
+  "heavy": {"slots": 2, "poll_seconds": 1}
+}
+EOF
+git add -A && git commit -q -m "test: serial-alone config (Refs #288)" && git push -q -u origin feat/288-parallel
+rm -f "$logs288/train-sp-par.log" "$logs288/train-sp-ser1.log" "$logs288/train-sp-ser2.log"
+out=$(bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
+rc=$?
+expect "the serial fixture gates green" "0" "$rc"
+pb=$(ts_begin "$logs288/train-sp-par.log" p1); pe=$(ts_end "$logs288/train-sp-par.log" p1)
+s1b=$(ts_begin "$logs288/train-sp-ser1.log" s1); s1e=$(ts_end "$logs288/train-sp-ser1.log" s1)
+s2b=$(ts_begin "$logs288/train-sp-ser2.log" s2); s2e=$(ts_end "$logs288/train-sp-ser2.log" s2)
+if ts_all_numeric "$pb" "$pe" "$s1b" "$s1e" "$s2b" "$s2e" \
+  && ! iv_overlaps "$pb" "$pe" "$s1b" "$s1e" \
+  && ! iv_overlaps "$pb" "$pe" "$s2b" "$s2e" \
+  && ! iv_overlaps "$s1b" "$s1e" "$s2b" "$s2e"; then
+  pass "a serial check runs alone: no other check overlaps its timestamps"
+else
+  fail "a serial check shared the machine: par=[$pb,$pe] ser1=[$s1b,$s1e] ser2=[$s2b,$s2e]"
+fi
+
+# (d) STALL STOP — a check silent for its stall_minutes is stopped, and the stop leaves
+# the other checks alone. 0.05 minutes = a 3 s bound; the sleep is 60 s, so only the
+# guard can end it. The bound is 6 s here (0.1) to absorb a loaded box's slow spawn.
+cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "checks": [
+    {"name": "st-victim", "command": "echo begin-quiet; ./p288-stallsleep.sh 60", "heavy": false, "stall_minutes": 0.1},
+    {"name": "st-witness", "command": "./tstamp.sh w1 2", "heavy": false}
+  ],
+  "heavy": {"slots": 2, "poll_seconds": 1}
+}
+EOF
+git add -A && git commit -q -m "test: stall-stop config (Refs #288)" && git push -q -u origin feat/288-parallel
+rm -f "$logs288/train-st-victim.log" "$logs288/train-st-witness.log"
+start288=$(date +%s)
+out=$(bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
+rc=$?
+dur288=$(( $(date +%s) - start288 ))
+expect "the stalled check reddens the train" "1" "$rc"
+grep -q "^begin-quiet" "$logs288/train-st-victim.log" &&
+  pass "the stalled check ran until the stall guard fired" ||
+  fail "the stalled check never started"
+grep -qi "stalled" "$logs288/train-st-victim.log" &&
+  pass "the stall is recorded in the check's log" ||
+  fail "the stall left no trace in the log"
+grep -q "^end w1" "$logs288/train-st-witness.log" &&
+  pass "the stopped check did not stop the other checks" ||
+  fail "the other checks did not finish beside the stopped one"
+if pgrep -f "p288-stallsleep" >/dev/null 2>&1; then
+  fail "the stopped check left a live process behind"
+else
+  pass "the stopped check left no live process behind"
+fi
+[ "$dur288" -lt 40 ] &&
+  pass "the gate stopped the stalled check near its bound (${dur288}s)" ||
+  fail "the gate took ${dur288}s — the stall guard did not fire near the bound"
+
+# (e) HEAVY SLOTS HOLD — two heavy checks on ONE slot serialize through heavy.sh: the
+# second cannot begin before the first ends (the lock, not luck, orders them).
+cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "checks": [
+    {"name": "hv-a", "command": "./tstamp.sh h1 2"},
+    {"name": "hv-b", "command": "./tstamp.sh h2 2"}
+  ],
+  "heavy": {"slots": 2, "poll_seconds": 1}
+}
+EOF
+git add -A && git commit -q -m "test: heavy-serialization config (Refs #288)" && git push -q -u origin feat/288-parallel
+rm -f "$logs288/train-hv-a.log" "$logs288/train-hv-b.log"
+out=$(MULTIPI_HEAVY_SLOTS=1 bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
+rc=$?
+expect "the heavy fixture gates green on one slot" "0" "$rc"
+h1b=$(ts_begin "$logs288/train-hv-a.log" h1); h1e=$(ts_end "$logs288/train-hv-a.log" h1)
+h2b=$(ts_begin "$logs288/train-hv-b.log" h2); h2e=$(ts_end "$logs288/train-hv-b.log" h2)
+if ts_all_numeric "$h1b" "$h1e" "$h2b" "$h2e" && [ "$h2b" -ge "$h1e" ]; then
+  pass "heavy checks serialize through the slot (one slot: the second starts after the first ends)"
+else
+  fail "heavy checks did not serialize: a=[$h1b,$h1e] b=[$h2b,$h2e]"
+fi
+grep -qF "slot 1/1 acquired" "$logs288/train-hv-a.log" &&
+  pass "the first heavy check took its slot through heavy.sh" ||
+  fail "no slot line in the first heavy log"
+grep -qF "slot 1/1 acquired" "$logs288/train-hv-b.log" &&
+  pass "the second heavy check took its slot through heavy.sh" ||
+  fail "no slot line in the second heavy log"
+
+# Return to a clean main for the next section. A local change to .devloop.json blocks
+# a checkout. The suite would stay on the fixture branch, and the next section's
+# commit-to-main would land on the wrong branch. Discard any local config change, then
+# switch — each leg's config is committed on the fixture branch, and main's committed
+# config arrives with the checkout.
+git checkout -q -- .devloop.json
+git checkout -q main
+
 # --- gate-train.sh: codified conflict auto-resolution (ticket #134) ------------
 # The gate's rebase step applies deterministic rules BEFORE escalating, but only when
 # EVERY conflicted file is rule-covered: docs/DECISIONS.md = chronological-union (keep
