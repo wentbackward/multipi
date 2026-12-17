@@ -292,6 +292,68 @@ grep -qF "slot 1/1 acquired" "$logs288/train-hv-b.log" &&
 git checkout -q -- .devloop.json
 git checkout -q main
 
+# --- gate-train.sh: check-name uniqueness + stall-bound rendering (ticket #309) -----
+# (a) DUPLICATE NAMES REFUSED AT LOAD — a config with two same-named checks never
+# reaches the parallel runner: the gate dies rc 2 (the config-error code) naming the
+# duplicate and the positions of both offenders. Pre-#309 the two same-named checks
+# wrote one log at the same time — interleaved lines, a verdict that could be wrong.
+git checkout -q -B feat/309-dup origin/main
+echo dup-fixture >>src.txt && git commit -q -am "feat: dup-name fixture (Refs #309)"
+cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "checks": [
+    {"name": "same", "command": "echo one", "heavy": false},
+    {"name": "other", "command": "echo two", "heavy": false},
+    {"name": "same", "command": "echo three", "heavy": false}
+  ]
+}
+EOF
+git add -A && git commit -q -m "test: duplicate-check-names config (Refs #309)" && git push -q -u origin feat/309-dup
+out=$(bash "$plugin/scripts/gate-train.sh" feat/309-dup 2>&1)
+rc=$?
+expect "a duplicate check name is refused at load (rc 2)" "2" "$rc"
+grep -qF 'duplicate check name "same" at positions 1, 3' <<<"$out" &&
+  pass "the refusal names the duplicate and both offender positions" ||
+  fail "the refusal did not name the duplicate: $out"
+
+# (b) STALL BOUND IN EXPONENTIAL RENDERING — stall_minutes 0.0000001 renders
+# exponentially on BOTH json backends (jq: 1E-7, python3: 1e-07 — each switches to
+# exponential below its own decimal threshold). The stall parser must accept either
+# rendering: the bound floors at 1 s, the silent check is stopped (rc 124) and the
+# train reddens. Pre-#309 the regex read 1E-7 as malformed and dropped the guard —
+# the check ran its full sleep and the train went green. The log path is read off
+# the report line, so the pin does not depend on the log-naming of the same ticket.
+git checkout -q -B feat/309-stall origin/main
+echo stall-fixture >>src.txt && git commit -q -am "feat: stall-render fixture (Refs #309)"
+cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "checks": [
+    {"name": "ex-victim", "command": "echo begin-quiet; sleep 10", "heavy": false, "stall_minutes": 0.0000001},
+    {"name": "ex-witness", "command": "echo witness-done", "heavy": false}
+  ]
+}
+EOF
+git add -A && git commit -q -m "test: exponential stall-bound config (Refs #309)" && git push -q -u origin feat/309-stall
+out=$(bash "$plugin/scripts/gate-train.sh" feat/309-stall 2>&1)
+rc=$?
+expect "the exponent-rendered stall bound reddens the train" "1" "$rc"
+vlog=$(sed -n 's/^ex-victim rc=[0-9]* (log: \(.*\))$/\1/p' <<<"$out")
+if [ -n "$vlog" ] && grep -qi "stalled" "$vlog"; then
+  pass "the guard armed on the exponential rendering and recorded the stop"
+else
+  fail "the exponent stall bound left no stop trace (log: '$vlog')"
+fi
+grep -q "^ex-victim rc=124" <<<"$out" &&
+  pass "the stopped check reports rc 124" ||
+  fail "the stalled check did not report rc 124: $out"
+grep -q "^ex-witness rc=0" <<<"$out" &&
+  pass "the stop left the other check alone" ||
+  fail "the stalled check stopped the other checks: $out"
+git checkout -q -- .devloop.json
+git checkout -q main
+
 # --- gate-train.sh: codified conflict auto-resolution (ticket #134) ------------
 # The gate's rebase step applies deterministic rules BEFORE escalating, but only when
 # EVERY conflicted file is rule-covered: docs/DECISIONS.md = chronological-union (keep
