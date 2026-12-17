@@ -1,9 +1,26 @@
 #!/usr/bin/env bash
 # Check that this machine and repository have what the dev loop needs, and print the resolved config.
+#
+# Usage: scripts/doctor.sh [--fix [--apply]]          (ticket #282)
+#
+# Exit codes:
+#   plain mode   0 ready · 1 at least one problem
+#   --fix        0 completed (a dry run lists the repairs; an offline skip is not a failure)
+#                1 a repair FAILED to apply (each failure named on its own line)
+#                2 usage or config (bad arguments, no repository, no config)
+#                3 refused — a live orchestrator session holds the state (the pid is named)
+#
+# --fix prints each repair it would make, one line each, and changes nothing. --fix --apply
+# makes them: a lifecycle label on a CLOSED ticket; a dispatch.json entry (interrupted or
+# crashed) whose ticket is CLOSED — a done entry is never touched; a HANDOFF.md row whose
+# ticket is CLOSED; a detached scratch worktree whose head is provably safe to lose. See the
+# fix-pass block below for the rules and the docs/SPEC.md §11/§12 text for the contract.
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
 . "$scripts_dir/lib/common.sh"
+# shellcheck source=lib/liveness.sh
+. "$scripts_dir/lib/liveness.sh"
 
 problems=0
 # The resolved decisions-journal path (ticket #274), filled in the config block below;
@@ -17,6 +34,373 @@ missing() {
 }
 problem() { printf 'PROBLEM %s\n' "$*"; problems=$((problems + 1)); }
 optional() { echo "note    $*"; }
+
+# --- the --fix repair pass (ticket #282): the loop state outside git ----------------------
+# Four repairs, each printed one line per action (FIX in the dry run, FIXED/FAIL on apply):
+#   1. a lifecycle label (dl/in-progress, dl/in-review, dl/approved, dl/gated, dl/blocked)
+#      on a CLOSED ticket is removed (`gh issue edit --remove-label`). dl/merged is the
+#      correct terminal label of a closed ticket and is never touched.
+#   2. a dispatch.json entry with status interrupted or crashed whose ticket is CLOSED is
+#      removed. The write goes through the extension's own state module (removeEntries in
+#      state.ts): the same lock the extension uses, the same atomic rename, and a run that
+#      removes nothing rewrites nothing (the file's mtime feeds the watchdog's staleness
+#      axes). A done entry is never touched; a non-numeric key has no ticket and never is.
+#   3. a row of the notes-dir HANDOFF.md whose first table cell is a CLOSED ticket number is
+#      removed (the children table and the board snapshot alike); the rest of the document
+#      is kept and the file is rewritten atomically (tmp + rename).
+#   4. a registered worktree OUTSIDE the loop worktree dir, on a detached HEAD whose commit
+#      is reachable from origin/<base> or from a closed ticket's branch, is removed
+#      (`git worktree remove --force` — the incident shape includes a mid-merge worktree).
+#      The main checkout, the configured gate worktree and the loop worktree dir are never
+#      touched. An unverifiable head (no origin ref, no closed-ticket branch holds it) is
+#      KEPT — fail closed, the cleanup-worktrees discipline.
+# A live orchestrator session holding the state (the sessions registry) REFUSES the run,
+# naming the pid — EXCEPT the session itself: the devloop skill §0 runs `--fix --apply` at
+# its own session start, and that session is an ancestor of this script. When the tracker is
+# unreachable, repairs 1-3 skip with a message and repair 4 still runs (its closed-ticket
+# branch leg needs the closed set; origin reachability does not).
+fix_is_lifecycle() { # LABEL -> 0 when it is a lifecycle label repair 1 retires
+  local l
+  for l in dl/in-progress dl/in-review dl/approved dl/gated dl/blocked; do
+    [ "$1" = "$l" ] && return 0
+  done
+  return 1
+}
+
+fix_ppid() { # PID -> the parent pid ("" when unreadable): /proc first, ps as the fallback.
+  if [ -r "/proc/$1/stat" ]; then
+    sed 's/.*) //' "/proc/$1/stat" | awk '{print $2}'
+  elif command -v ps >/dev/null 2>&1; then
+    ps -o ppid= -p "$1" 2>/dev/null | tr -d '[:space:]'
+  fi
+}
+
+fix_is_self() { # PID -> 0 when PID is this shell or one of its ancestors: the session
+                # running the fix is its own session (the skill §0 self-repair).
+  local pid=$1 cur=$$ p d=0
+  case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+  while [ "$d" -lt 64 ]; do
+    [ "$cur" = "$pid" ] && return 0
+    p=$(fix_ppid "$cur")
+    case "$p" in '' | *[!0-9]* | 0 | 1) return 1 ;; esac
+    cur=$p
+    d=$((d + 1))
+  done
+  return 1
+}
+
+fix_live_session_pid() { # the NEWEST live registry session pid that is not this session.
+                         # The registry reads soft (lv_session_candidates): missing, corrupt
+                         # or wrong-schema all read as NO live session (the loadSessions rule).
+  local s p best=""
+  while IFS=$'\t' read -r s p; do
+    [ -n "$p" ] || continue
+    lv_pid_alive "$p" || continue
+    fix_is_self "$p" && continue
+    best=$p # sorted newest-first: the first non-self live pid IS the newest
+    break
+  done < <(lv_session_candidates)
+  printf '%s' "$best"
+}
+
+fix_handoff_rows() { # NUMS_TEXT HANDOFF_FILE -> "line<TAB>ticket" per doomed table row:
+                     # a pipe-table row whose first cell is a number in the closed set.
+  awk -v nums="$1" '
+    BEGIN { n = split(nums, a, "\n"); for (i = 1; i <= n; i++) if (a[i] ~ /^[0-9]+$/) closed[a[i]] = 1 }
+    /^[[:space:]]*\|/ {
+      line = $0
+      sub(/^[[:space:]]*\|/, "", line)
+      p = index(line, "|")
+      if (p > 0) line = substr(line, 1, p - 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+      if (line ~ /^[0-9]+$/ && (line in closed)) print FNR "\t" line
+    }' "$2"
+}
+
+fix_worktree_candidate() { # PATH HEAD BRANCH — evaluate ONE registered worktree (dynamic
+                           # scope: it reads the caller's fix_* / path variables).
+  local path=$1 head=$2 branch=$3 pc reason="" r
+  [ -n "$path" ] && [ -z "$branch" ] && [ -n "$head" ] || return 0 # attached or unknown: not a target
+  pc=$(dl_canonical "$path")
+  [ "$pc" = "$root_can" ] && return 0                              # the main checkout
+  [ "$pc" = "$gate_can" ] && return 0                              # the configured gate worktree
+  case "$pc" in "$wt_can" | "$wt_can"/*) return 0 ;; esac          # the loop worktree dir
+  if git -C "$DL_ROOT" rev-parse -q --verify "$DL_REMOTE/$DL_BASE" >/dev/null 2>&1 &&
+    git -C "$DL_ROOT" merge-base --is-ancestor "$head" "$DL_REMOTE/$DL_BASE" 2>/dev/null; then
+    reason="head reachable from $DL_REMOTE/$DL_BASE"
+  elif [ -n "$ticket_refs" ]; then
+    while IFS= read -r r; do
+      [ -n "$r" ] || continue
+      if git -C "$DL_ROOT" merge-base --is-ancestor "$head" "$r" 2>/dev/null; then
+        reason="head reachable from $r (a closed ticket's branch)"
+        break
+      fi
+    done <<<"$ticket_refs"
+  fi
+  [ -n "$reason" ] || return 0                                     # unverifiable: kept (fail closed)
+  if [ "$fix_apply" = 1 ]; then
+    if git -C "$DL_ROOT" worktree remove --force "$path" >/dev/null 2>&1; then
+      echo "FIXED  remove detached worktree $path ($reason)"
+      fix_n=$((fix_n + 1))
+    else
+      echo "FAIL   remove detached worktree $path ($reason) (git worktree remove failed)"
+      fix_fail=$((fix_fail + 1))
+    fi
+  else
+    echo "FIX    remove detached worktree $path ($reason)"
+    fix_n=$((fix_n + 1))
+  fi
+  return 0
+}
+
+doctor_fix() {
+  local fix_n=0 fix_fail=0
+
+  # Prerequisites: a configured repository, or nothing can be repaired (rc 2).
+  if [ -z "${DL_ROOT:-}" ]; then
+    echo "doctor --fix: not inside a git repository" >&2
+    return 2
+  fi
+  if [ ! -f "$DL_CONFIG" ]; then
+    echo "doctor --fix: no config at $DL_CONFIG (run the devloop setup skill)" >&2
+    return 2
+  fi
+  if [ -z "$(json_get "" <"$DL_CONFIG")" ]; then
+    echo "doctor --fix: invalid JSON in $DL_CONFIG" >&2
+    return 2
+  fi
+  if ! command -v git >/dev/null 2>&1; then
+    echo "doctor --fix: git not found (the repair pass needs it)" >&2
+    return 2
+  fi
+  if ! dl_have_jq && ! command -v python3 >/dev/null 2>&1; then
+    echo "doctor --fix: jq or python3 is required to read the JSON state" >&2
+    return 2
+  fi
+
+  # The refusal: a live orchestrator session other than this one holds the state.
+  local live_pid
+  live_pid=$(fix_live_session_pid)
+  if [ -n "$live_pid" ]; then
+    echo "doctor --fix: refusing — live orchestrator session pid $live_pid holds the loop state; wait for it to end or stop it" >&2
+    return 3
+  fi
+
+  # The tracker feed: the closed-issue numbers and their labels (repairs 1-3 need both).
+  local tracker_ok=0 closed_nums="" closed_pairs="" rows
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    rows=$(gh issue list --state closed --json number,labels --limit 500 2>/dev/null) || rows=""
+    if [ -n "$rows" ] && [ "${rows:0:1}" = "[" ]; then
+      tracker_ok=1
+      if dl_have_jq; then
+        closed_pairs=$(jq -r '.[] | .number as $n | (.labels // [])[] | "\($n)\t\(.name)"' <<<"$rows" 2>/dev/null) || closed_pairs=""
+        closed_nums=$(jq -r '.[].number' <<<"$rows" 2>/dev/null) || closed_nums=""
+      else
+        closed_pairs=$(python3 -I -c '
+import json, sys
+for r in json.loads(sys.stdin.read()):
+    for l in (r.get("labels") or []):
+        print("%d\t%s" % (r["number"], l["name"]))' <<<"$rows" 2>/dev/null) || closed_pairs=""
+        closed_nums=$(python3 -I -c '
+import json, sys
+for r in json.loads(sys.stdin.read()):
+    print(r["number"])' <<<"$rows" 2>/dev/null) || closed_nums=""
+      fi
+    fi
+  fi
+
+  # Repair 1: a lifecycle label on a CLOSED ticket.
+  if [ "$tracker_ok" = 1 ]; then
+    local n l
+    while IFS=$'\t' read -r n l; do
+      [ -n "$n" ] || continue
+      fix_is_lifecycle "$l" || continue
+      if [ "$fix_apply" = 1 ]; then
+        if gh issue edit "$n" --remove-label "$l" >/dev/null 2>&1; then
+          echo "FIXED  remove label $l from closed #$n"
+          fix_n=$((fix_n + 1))
+        else
+          echo "FAIL   remove label $l from closed #$n (gh issue edit failed)"
+          fix_fail=$((fix_fail + 1))
+        fi
+      else
+        echo "FIX    remove label $l from closed #$n"
+        fix_n=$((fix_n + 1))
+      fi
+    done <<<"$closed_pairs"
+  else
+    echo "SKIP   repairs 1-3 skipped: the tracker is unreachable (gh missing, unauthenticated, or the list query failed)"
+  fi
+
+  # Repair 2: the doomed dispatch entries, through the extension's own state module.
+  local disp="$DL_STATE/dispatch.json" fix_src="" cand
+  for cand in "$DL_ROOT/.pi/extensions/multipi-devloop/src" "$scripts_dir/../extension/src"; do
+    if [ -f "$cand/state.ts" ]; then fix_src=$cand; break; fi
+  done
+  if [ "$tracker_ok" != 1 ]; then
+    : # skipped with the message above: the closed set is what dooms an entry
+  elif [ ! -f "$disp" ]; then
+    : # no dispatch state: nothing to repair (a dry run never creates the file)
+  elif [ -z "$fix_src" ] || ! command -v node >/dev/null 2>&1; then
+    echo "SKIP   dispatch repair skipped: the extension source or node was not found"
+  else
+    local d_err d_out d_rc d_mode=dry k s r
+    [ "$fix_apply" = 1 ] && d_mode=apply
+    d_err=$(mktemp)
+    # The RETURN trap owns the temp file until the function returns (the factory pattern).
+    trap 'rm -f "$d_err"' RETURN
+    d_out=$(
+      FIX_STATE_SRC="$fix_src" FIX_STATE_DIR="$DL_STATE" FIX_CLOSED_NUMS="$closed_nums" FIX_MODE="$d_mode" \
+        node --input-type=module -e '
+const { readState, removeEntries } = await import(process.env.FIX_STATE_SRC + "/state.ts");
+const closed = new Set(process.env.FIX_CLOSED_NUMS.split("\n").map((s) => s.trim()).filter(Boolean));
+const doomed = (k, x) => /^\d+$/.test(k) && closed.has(k) && (x.status === "interrupted" || x.status === "crashed");
+const dir = process.env.FIX_STATE_DIR;
+const plan = Object.entries(readState(dir)).filter(([k, x]) => doomed(k, x));
+if (process.env.FIX_MODE === "apply") {
+  const removed = new Set(removeEntries(dir, (k, x) => doomed(k, x)));
+  for (const [k, x] of plan) process.stdout.write(k + "\t" + x.status + "\t" + (removed.has(k) ? "1" : "0") + "\n");
+} else {
+  for (const [k, x] of plan) process.stdout.write(k + "\t" + x.status + "\t-\n");
+}
+' 2>"$d_err"
+    )
+    d_rc=$?
+    if [ $d_rc -ne 0 ]; then
+      echo "FAIL   dispatch repair (the state module failed: $(head -n 1 "$d_err" 2>/dev/null))"
+      fix_fail=$((fix_fail + 1))
+    else
+      while IFS=$'\t' read -r k s r; do
+        [ -n "$k" ] || continue
+        if [ "$fix_apply" = 1 ]; then
+          if [ "$r" = 1 ]; then
+            echo "FIXED  remove dispatch entry $k ($s) for closed #$k"
+            fix_n=$((fix_n + 1))
+          else
+            echo "SKIP   dispatch entry $k ($s) stopped matching under the lock — kept"
+          fi
+        else
+          echo "FIX    remove dispatch entry $k ($s) for closed #$k"
+          fix_n=$((fix_n + 1))
+        fi
+      done <<<"$d_out"
+    fi
+  fi
+
+  # Repair 3: the HANDOFF.md rows of closed tickets.
+  local notes_dir handoff
+  if [ "$tracker_ok" != 1 ]; then
+    : # skipped with the message above
+  elif ! notes_dir=$(dl_notes_dir 2>/dev/null); then
+    echo "SKIP   handoff repair skipped: the notes dir does not resolve"
+  else
+    handoff="$notes_dir/HANDOFF.md"
+    if [ -f "$handoff" ]; then
+      local doomed_rows lineno cell tmp
+      doomed_rows=$(fix_handoff_rows "$closed_nums" "$handoff")
+      if [ -n "$doomed_rows" ]; then
+        if [ "$fix_apply" = 1 ]; then
+          tmp="$handoff.fixtmp.$$"
+          if printf '%s\n' "$doomed_rows" | cut -f1 >"$tmp.lines" &&
+            awk 'NR==FNR { doom[$0]; next } { if (!(FNR in doom)) print }' "$tmp.lines" "$handoff" >"$tmp" &&
+            mv -f "$tmp" "$handoff"; then
+            while IFS=$'\t' read -r lineno cell; do
+              [ -n "$lineno" ] || continue
+              echo "FIXED  remove HANDOFF.md row for closed #$cell (line $lineno)"
+              fix_n=$((fix_n + 1))
+            done <<<"$doomed_rows"
+          else
+            rm -f "$tmp" "$tmp.lines"
+            echo "FAIL   remove HANDOFF.md rows (the rewrite failed; $handoff is untouched)"
+            fix_fail=$((fix_fail + 1))
+          fi
+          rm -f "$tmp.lines"
+        else
+          while IFS=$'\t' read -r lineno cell; do
+            [ -n "$lineno" ] || continue
+            echo "FIX    remove HANDOFF.md row for closed #$cell (line $lineno)"
+            fix_n=$((fix_n + 1))
+          done <<<"$doomed_rows"
+        fi
+      fi
+    fi
+  fi
+
+  # Repair 4: the detached scratch worktrees outside the loop worktree dir.
+  local wt_dir gate_dir wt_can root_can gate_can ticket_refs="" ref short num
+  wt_dir=$(dl_worktree_dir)
+  gate_dir=$(dl_gate_dir)
+  wt_can=$(dl_canonical "$wt_dir")
+  root_can=$(dl_canonical "$DL_ROOT")
+  gate_can=$(dl_canonical "$gate_dir")
+  if [ "$tracker_ok" = 1 ]; then
+    while IFS= read -r ref; do
+      case "$ref" in '' | */HEAD) continue ;; esac
+      short=${ref##*/}
+      num=${short%%[!0-9]*} # the cleanup-worktrees ticket-number rule: leading digits
+      [ -n "$num" ] || continue
+      printf '%s\n' "$closed_nums" | grep -qx "$num" && ticket_refs+="$ref"$'\n'
+    done < <(git -C "$DL_ROOT" for-each-ref --format='%(refname)' refs/heads "refs/remotes/$DL_REMOTE/" 2>/dev/null)
+  fi
+  local wt_path="" wt_head="" wt_branch="" line
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*)
+        fix_worktree_candidate "$wt_path" "$wt_head" "$wt_branch"
+        wt_path=${line#worktree }
+        wt_head=""
+        wt_branch=""
+        ;;
+      "HEAD "*) wt_head=${line#HEAD } ;;
+      "branch "*) wt_branch=${line#branch } ;;
+      detached) wt_branch="" ;;
+    esac
+  done < <(git -C "$DL_ROOT" worktree list --porcelain 2>/dev/null)
+  fix_worktree_candidate "$wt_path" "$wt_head" "$wt_branch" # the last block
+
+  # The summary and the rc.
+  if [ "$fix_apply" = 1 ]; then
+    if [ "$fix_fail" -gt 0 ]; then
+      echo "doctor --fix --apply: $fix_n repaired, $fix_fail failed"
+      return 1
+    fi
+    if [ "$fix_n" -eq 0 ]; then
+      echo "doctor --fix --apply: nothing to repair"
+    else
+      echo "doctor --fix --apply: $fix_n repaired"
+    fi
+  else
+    if [ "$fix_n" -eq 0 ]; then
+      echo "doctor --fix: nothing to repair"
+    else
+      echo "doctor --fix: $fix_n repair(s) listed — dry run (nothing changed)"
+    fi
+  fi
+  return 0
+}
+
+# Argument parsing: --fix [--apply]. Any other argument is a usage error in every mode.
+fix_mode=0
+fix_apply=0
+for arg in "$@"; do
+  case "$arg" in
+    --fix) fix_mode=1 ;;
+    --apply) fix_apply=1 ;;
+    *)
+      echo "usage: scripts/doctor.sh [--fix [--apply]]" >&2
+      exit 2
+      ;;
+  esac
+done
+if [ "$fix_apply" = 1 ] && [ "$fix_mode" != 1 ]; then
+  echo "usage: --apply needs --fix (scripts/doctor.sh --fix --apply)" >&2
+  exit 2
+fi
+if [ "$fix_mode" = 1 ]; then
+  dl_load_config
+  doctor_fix
+  exit $?
+fi
 
 if command -v git >/dev/null 2>&1; then ok "git $(git --version | cut -d' ' -f3)"; else missing "git"; fi
 if command -v jq >/dev/null 2>&1; then ok "jq"; elif command -v python3 >/dev/null 2>&1; then
