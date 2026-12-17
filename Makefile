@@ -1,5 +1,10 @@
 SHELL := /bin/bash
 
+# The check legs are serial by design (ticket #320). Under `make -j`, the ts leg
+# could start before the install guard finishes npm ci and die with "tsc: not
+# found". .NOTPARALLEL keeps the legs ordered even if someone parallelizes.
+.NOTPARALLEL:
+
 # The install guard (ticket #312): a fresh clone has no node_modules. Without the guard,
 # `make check` would die with "tsc: not found" until someone runs npm ci by hand. The
 # guard runs npm ci only when the directory is absent; every later run prints one line

@@ -1351,6 +1351,9 @@ The five named checks — `ts`, `unit` (`node --test tests/unit/*.test.ts`, INCL
 freshness pins), `smoke`, `hygiene`, `shellcheck` — live in the repo's `.devloop.json` and are
 what the batch gate runs.
 
+The `make check` legs stay serial even under `-j`: the Makefile declares `.NOTPARALLEL:`,
+so no leg races the install guard.
+
 The smoke suite runs as PARALLEL PARTS (`tests/smoke-parts/NN-*.sh`) coordinated by
 `tests/smoke-runner.sh` (ticket #308). Each part is an independent process group launched
 under `scripts/heavy.sh` from a runner-PRIVATE slot pool sized to the part count. The wrapper
