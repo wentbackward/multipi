@@ -1,7 +1,7 @@
 import { globSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { loadConfig, resolvePaths, scenariosOn } from "./config.ts";
+import { loadConfig, resolvePaths, scenariosOn, type DevloopConfig } from "./config.ts";
 
 // The guarded-role RULE (spec 2026-12-09 §1.5): every role but the three store roles is
 // guarded — a project role can never be born unguarded. Single source: roles.ts.
@@ -23,9 +23,15 @@ export interface GuardInit {
 }
 
 /** Decide the guard state from the .devloop.json in the CHILD'S working dir.
- * No env seam carries the store path — env is child-readable; the hook denies access, not knowledge. */
+ * No env seam carries the store path — env is child-readable; the hook denies access, not knowledge.
+ * A refused config (duplicate check names, #309) fails closed like an unparseable one. */
 export function initGuard(cwd: string, env: NodeJS.ProcessEnv = process.env): GuardInit {
-	const cfg = loadConfig(cwd, env);
+	let cfg: DevloopConfig | null;
+	try {
+		cfg = loadConfig(cwd, env);
+	} catch {
+		return { enabled: true, storeDir: null };
+	}
 	if (!cfg) return { enabled: true, storeDir: null }; // missing or unparseable ⇒ fail closed
 	if (!scenariosOn(cfg)) return { enabled: false, storeDir: null }; // store off ⇒ the guard never registers
 	try {

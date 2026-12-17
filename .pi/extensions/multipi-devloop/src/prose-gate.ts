@@ -24,7 +24,7 @@
  * prints — a caller that cannot parse it reads the rc).
  */
 import { spawnSync } from "node:child_process";
-import { loadConfig } from "./config.ts";
+import { loadConfig, type DevloopConfig } from "./config.ts";
 import { matchesAny } from "./stages.ts";
 
 /** A usage error answers the protocol like every other failure: `err` + the one-line
@@ -41,7 +41,13 @@ function emit(state: "off" | "on" | "err", rest: readonly string[] = []): never 
 	process.exit(state === "err" ? 2 : 0);
 }
 
-const cfg = loadConfig(process.cwd());
+let cfg: DevloopConfig | null = null;
+try {
+	cfg = loadConfig(process.cwd());
+} catch (e) {
+	// A refused config (duplicate check names, #309): the err state carries the defect.
+	emit("err", [e instanceof Error ? e.message : String(e)]);
+}
 if (!cfg) emit("err", [`no .devloop.json found at or above ${process.cwd()}`]);
 if (cfg.prose === false) emit("off");
 const paths = cfg.prose.paths;

@@ -34,7 +34,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { loadConfig, resolvePaths, scenariosOn, DEFAULT_POLICY } from "./config.ts";
+import { loadConfig, resolvePaths, scenariosOn, DEFAULT_POLICY, type DevloopConfig } from "./config.ts";
 import { consumeApproval } from "./approvals.ts";
 import { evaluate, loadPolicy, formatPolicyDeny, formatPolicyAsk, redactActionSummary, RULE_POSTURE_ASK, type Policy, type PolicyContext, type PolicyDecision } from "./policy.ts";
 
@@ -123,7 +123,14 @@ export function createPolicyEnforcer(opts: EnforcerOpts): PolicyEnforcer {
 	const warn = opts.warn ?? ((m: string) => console.warn(m));
 	const now = opts.now ?? (() => new Date().toISOString());
 	const actor = opts.actor ?? "orchestrator";
-	const cfg = loadConfig(opts.root, env);
+	// A refused config (duplicate check names, #309) degrades like a missing one: the
+	// audit path warns instead of the enforcer crashing the hook's construction.
+	let cfg: DevloopConfig | null = null;
+	try {
+		cfg = loadConfig(opts.root, env);
+	} catch {
+		cfg = null;
+	}
 	const storeDir = cfg && scenariosOn(cfg) ? resolvePaths(cfg, env).scenariosDir : null;
 	let logPath: string | null = null;
 	let stateDir: string | null = null;
