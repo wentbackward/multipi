@@ -20,6 +20,8 @@
  * an unresolvable docs.decisions placeholder (the error names the key and the variable),
  * a malformed MULTIPI_DECISION_NOW, no node/engine (the script wrapper answers that last
  * one), or a journal that cannot be read or written (IO failure — never a content refusal).
+ * A stamped child (MULTIPI_CHILD) writing from the MAIN checkout is also rc 2 (ticket
+ * #281): the refusal names the checkout and the journal, and nothing is written.
  */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -105,6 +107,21 @@ if (relToMain !== "" && !relToMain.startsWith("..") && !path.isAbsolute(relToMai
 // the repository (today's wording for the default path), absolute outside it.
 const relJournal = path.relative(repoRoot, file);
 const shownJournal = relJournal !== "" && !relJournal.startsWith("..") ? relJournal : file;
+
+// Child isolation (ticket #281): a stamped child must never write the MAIN checkout.
+// Its journal copy belongs to its linked worktree — writing from the main checkout
+// loses the entry from the branch and leaves the main tree dirty (the #274 incident).
+// The refusal names the checkout and the journal by ABSOLUTE path — a refusal, not a
+// log line, so both paths are unambiguous — and exits 2 like every other refusal-to-run.
+// It fires before any content verdict: the location is wrong regardless of the entry.
+// An empty MULTIPI_CHILD counts as unset; without the stamp the operator may write
+// from the main checkout, unchanged.
+if (process.env.MULTIPI_CHILD && repoRoot === cfg.root) {
+	usage(
+		`MULTIPI_CHILD is set and ${repoRoot} is the main checkout, not a linked worktree — ` +
+		`refusing to write ${file} from it. Run decision.sh from the ticket's worktree.`
+	);
+}
 
 const entry = buildDecisionEntry(date, ticket, text);
 if (cfg.prose !== false) {
