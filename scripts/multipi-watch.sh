@@ -647,7 +647,12 @@ for k, v in st.items():
     status = v.get("status")
     if not isinstance(status, str) or status == "running":
         continue
-    t = v.get("endedAt", v.get("startedAt", 0))
+    t = v.get("endedAt")
+    # Present-but-null falls back like jq's // chain: only a MISSING or NULL endedAt
+    # defers to startedAt (the legacy terminalTime rule). A .get default would miss the
+    # null key and score 0 — an echo no ack could ever suppress (ticket #252 r2).
+    if t is None:
+        t = v.get("startedAt", 0)
     if isinstance(t, bool) or not isinstance(t, (int, float)):
         t = 0
     else:
