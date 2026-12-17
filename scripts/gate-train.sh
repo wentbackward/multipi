@@ -86,7 +86,42 @@ if [ "${MULTIPI_GATE_SCRUB_POLICY_SHIMS:-1}" != 0 ]; then
 fi
 
 dl_load_config required
-[ "$(cfg_len checks)" -gt 0 ] || dl_die "no \"checks\" in $DL_CONFIG"
+count=$(cfg_len checks)
+[ "$count" -gt 0 ] || dl_die "no \"checks\" in $DL_CONFIG"
+
+# check_field INDEX FIELD DEFAULT: a field of checks[INDEX]; a plain string entry is its own command.
+check_field() {
+  local entry
+  entry=$(cfg "checks.$1" "")
+  case "$entry" in
+    "{"*) cfg "checks.$1.$2" "$3" ;;
+    *) if [ "$2" = command ]; then printf '%s\n' "$entry"; else printf '%s\n' "$3"; fi ;;
+  esac
+}
+
+# --- duplicate check names (ticket #309): the config contract, refused at load ----------
+# A check's name identifies its report line — and (pre-#309) its log: two checks sharing
+# a name made the parallel runner write ONE log from two processes at the same time, so
+# lines interleaved and the summary extraction read mixed output. The gate verdict could
+# then be wrong in either direction. The contract (config.ts loadConfig refuses the same
+# config): names are unique. Fail fast, before any stacking or check runs, naming every
+# duplicate and the 1-based positions of its checks.
+declare -A check_positions=()
+declare -a check_names=()
+for ((i = 0; i < count; i++)); do
+  cname=$(check_field "$i" name "check-$((i + 1))")
+  check_names[i]=$cname
+  prev_pos=${check_positions["$cname"]-}
+  if [ -n "$prev_pos" ]; then check_positions["$cname"]="$prev_pos, $((i + 1))"; else check_positions["$cname"]=$((i + 1)); fi
+done
+dups=""
+for ((i = 0; i < count; i++)); do
+  pos=${check_positions["${check_names[i]}"]}
+  case "$pos" in *,*) ;; *) continue ;; esac
+  [ "${pos%%,*}" = "$((i + 1))" ] || continue # emit each duplicate once, at its first position
+  dups="${dups:+$dups; }duplicate check name \"${check_names[i]}\" at positions $pos"
+done
+[ -z "$dups" ] || dl_die "$dups — every check needs a unique name"
 
 gate=$(dl_ensure_gate_worktree) || exit 2
 logs=$(dl_logs_dir)
@@ -546,16 +581,6 @@ if [ -n "$setup" ]; then
     exit 1
   fi
 fi
-
-# check_field INDEX FIELD DEFAULT: a field of checks[INDEX]; a plain string entry is its own command.
-check_field() {
-  local entry
-  entry=$(cfg "checks.$1" "")
-  case "$entry" in
-    "{"*) cfg "checks.$1.$2" "$3" ;;
-    *) if [ "$2" = command ]; then printf '%s\n' "$entry"; else printf '%s\n' "$3"; fi ;;
-  esac
-}
 
 # --- the built-in ledger step (ticket #189) ---------------------------------------------
 # A BUILT-IN check named `ledger` running on the stacked train whenever docs.prd is set
@@ -1179,8 +1204,6 @@ if [ "$prose_mode" != off ]; then
   fi
 fi
 
-count=$(cfg_len checks)
-
 # --- check execution (ticket #288: the configured checks run in parallel) ---------------
 # Every configured check runs on the stacked train top, each with its own log file.
 # The non-serial checks launch together and run at the same time; a heavy check still
@@ -1199,9 +1222,12 @@ for ((i = 0; i < count; i++)); do check_pids[i]=""; done
 # check_stall_secs INDEX — the stall bound of checks[INDEX] in whole seconds, or ""
 # when the check carries no usable stall_minutes (absent, zero, negative, malformed).
 # A fraction is allowed (0.05 = 3 s); the bound never drops below one second.
+# The value may arrive in EXPONENTIAL notation: the JSON readers render a tiny bound
+# exponentially (jq `1E-7`, python3 `1e-05`), so the parser accepts either case and
+# sign — a valid bound is never dropped as malformed (ticket #309).
 check_stall_secs() {
   awk -v m="$(check_field "$1" stall_minutes "")" 'BEGIN {
-    if (m !~ /^[0-9]+([.][0-9]+)?$/) exit 1
+    if (m !~ /^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$/) exit 1
     if (m + 0 <= 0) exit 1
     s = int(m * 60)
     print (s < 1 ? 1 : s)
@@ -1216,6 +1242,17 @@ check_log_mtime() {
   printf '%s' "$mt"
 }
 
+# check_log INDEX — the check's log path. The index folds in ahead of the sanitised name
+# (ticket #309), so no two checks can ever share a log path: the duplicate-name refusal
+# at config load is the contract, the index is the belt — a config that slips past the
+# refusal (this script reads the config with its own jq/python3, not loadConfig) still
+# gives every check its own log.
+check_log() {
+  local name
+  name=$(check_field "$1" name "check-$(( $1 + 1 ))")
+  printf '%s\n' "$logs/train-$1-${name//[^A-Za-z0-9_.-]/_}.log"
+}
+
 # check_runner INDEX — run checks[INDEX] to its end and record its rc in the rc dir.
 # The check runs in its OWN process group (job control), so a stall kill reaches the
 # whole tree — a heavy check's slot fd rides with it. The wrapper writes the check's
@@ -1224,12 +1261,11 @@ check_log_mtime() {
 # parallel check and for a serial one (waited on at once): the body is the same.
 check_runner() {
   local i=$1
-  local name command heavy stall log rcfile inner mt idle
-  name=$(check_field "$i" name "check-$((i + 1))")
+  local command heavy stall log rcfile inner mt idle
   command=$(check_field "$i" command "")
   heavy=$(check_field "$i" heavy true)
   stall=$(check_stall_secs "$i")
-  log="$logs/train-${name//[^A-Za-z0-9_.-]/_}.log"
+  log=$(check_log "$i")
   rcfile="$check_rc_dir/$i"
   set -m
   if [ "$heavy" = false ]; then
@@ -1328,7 +1364,7 @@ done
 # whose runner died without recording an rc is red (fail-closed).
 for ((i = 0; i < count; i++)); do
   name=$(check_field "$i" name "check-$((i + 1))")
-  log="$logs/train-${name//[^A-Za-z0-9_.-]/_}.log"
+  log=$(check_log "$i")
   rcfile="$check_rc_dir/$i"
   if [ -e "$rcfile" ]; then
     rc=$(cat "$rcfile")
