@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
-export interface CheckSpec { name: string; command: string; heavy: boolean; summary?: string; }
+export interface CheckSpec { name: string; command: string; heavy: boolean; summary?: string; /** Keeps the check out of the gate's parallel set (ticket #288); it runs alone. Default false. */ serial: boolean; /** Stall guard bound in minutes (fractional allowed); absent when missing, zero, negative or malformed (ticket #288). */ stallMinutes?: number; }
 export interface HeavyConfig {
 	slots: number;
 	memoryMax?: string;
@@ -76,6 +76,8 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"checks[].name",
 	"checks[].command",
 	"checks[].heavy",
+	"checks[].serial",
+	"checks[].stall_minutes",
 	"checks[].summary",
 	"gate_setup",
 	"gate_worktree",
@@ -730,13 +732,18 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 	const vars = parseVarsBlock(raw.vars, (w) => console.warn(`devloop config: ${w}`));
 	const { values: varValues } = resolveVars({ root, vars });
 	const checks: CheckSpec[] = checksRaw.map((c, i) => {
-		if (typeof c === "string") return { name: `check-${i + 1}`, command: c, heavy: true };
+		if (typeof c === "string") return { name: `check-${i + 1}`, command: c, heavy: true, serial: false };
 		const o = (c ?? {}) as Record<string, unknown>;
+		// stall_minutes: only a finite positive number arms the stall guard (the
+		// orchestrator.tool_timeout_minutes discipline): 0, negative or malformed ⇒ absent.
+		const stall = num(o.stall_minutes, -1);
 		return {
 			name: str(o.name, `check-${i + 1}`),
 			command: str(o.command),
 			heavy: bool(o.heavy, true),
 			summary: str(o.summary) || undefined,
+			serial: bool(o.serial, false),
+			stallMinutes: stall > 0 ? stall : undefined,
 		};
 	});
 	const heavySlots = num(h.slots, 2);
