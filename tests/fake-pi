@@ -69,6 +69,11 @@ fi
 if [ -n "${FAKE_PI_ECHO_ROLE:-}" ]; then
   printf "%s" "${MULTIPI_CHILD_ROLE:-unset}" >"$FAKE_PI_ECHO_ROLE"
 fi
+# FAKE_PI_ECHO_ARGS=F: write every argument, one per line, to F — the argv of the run,
+# inspectable line by line (the flag-plumbing tests, ticket #285).
+if [ -n "${FAKE_PI_ECHO_ARGS:-}" ]; then
+  printf '%s\n' "$@" >"$FAKE_PI_ECHO_ARGS"
+fi
 if [ -n "${FAKE_PI_ECHO_TASK:-}" ]; then
   task=${task#?}
   printf '%s' "$task" >"$FAKE_PI_ECHO_TASK"

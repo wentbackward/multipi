@@ -14,7 +14,8 @@ import { loadState as loadLiveness, writeState as writeLiveness } from "../../ex
 import { readGatePipeline } from "../../extension/src/stopgate.ts";
 import { issueComments, issueLabels } from "../../extension/src/issues.ts";
 import { tmpdir } from "node:os";
-import { makeFixture, spyProcessKill } from "../fixtures.ts";
+import { createHash } from "node:crypto";
+import { makeFixture, spyProcessKill, BASE_CONFIG } from "../fixtures.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..", "..");
@@ -4158,4 +4159,73 @@ test("overrule (#185) refusals: short reason, no review, APPROVE, unknown stage,
 		assert.equal(issueComments(ctx.repoSlug, n).filter((c) => c.includes("OVERRULED")).length, 0, "a refusal leaves no comment");
 		assert.equal(existsSync(path.join(ctx.stateDir, "review-overrules.json")), false, "a refusal leaves no record");
 	} finally { fx.cleanup(); }
+});
+
+// --- the explicit, recorded child context (ticket #285) ------------------------
+//
+// The regressions these tests guard: a misconfigured children.preamble letting the
+// dispatch start (a child running on guessed context), and a dispatch entry that cannot
+// say which preamble / AGENTS.md text its child actually read.
+
+const sha256hex = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+
+/** The fixture's config, rewritten with the `children` block added (the config is read
+ * from disk at dispatch time, so the rewrite needs no commit). */
+function withChildren(fx: ReturnType<typeof makeFixture>, children: unknown): void {
+	writeFileSync(path.join(fx.repo, ".devloop.json"), JSON.stringify({ ...JSON.parse(BASE_CONFIG), children }));
+}
+
+test("dispatch refuses an unreadable children.preamble, names the path, and no child starts", async () => {
+	const fx = makeFixture(BASE_CONFIG);
+	const missing = path.join(fx.dir, "no-such-preamble.md");
+	withChildren(fx, { preamble: missing });
+	setupEnv(fx);
+	const taskFile = path.join(fx.dir, "task.txt");
+	process.env.FAKE_PI_ECHO_TASK = taskFile;
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Ticket behind a broken preamble");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.equal(res.isError ?? false, true, "the dispatch refuses");
+		assert.ok(textOf(res).includes(missing), `the refusal names the path: ${textOf(res)}`);
+		assert.ok(!existsSync(taskFile), "no child started (the brief never reached a pi process)");
+		assert.equal(readState(ctx.stateDir)[String(n)], undefined, "no dispatch entry was persisted");
+		assert.ok(!existsSync(path.join(fx.dir, "home", "proj", "worktrees", "proj", `issue-${n}`)), "no worktree side effect");
+	} finally {
+		delete process.env.FAKE_PI_ECHO_TASK;
+		fx.cleanup();
+	}
+});
+
+test("dispatch records the sha256 of the preamble and the included AGENTS.md, and the brief carries both texts", async () => {
+	const preambleText = "Operator preamble text.\n";
+	const agentsText = "Project rules of the repo.\n";
+	const fx = makeFixture(BASE_CONFIG);
+	writeFileSync(path.join(fx.dir, "operator-preamble.md"), preambleText);
+	withChildren(fx, { preamble: path.join(fx.dir, "operator-preamble.md") });
+	// The AGENTS.md must ride the branch the worktree is created from: on origin/main.
+	writeFileSync(path.join(fx.repo, "AGENTS.md"), agentsText);
+	sh(fx.repo, "add", "AGENTS.md");
+	sh(fx.repo, "commit", "-qm", "docs: project rules");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	setupEnv(fx);
+	const taskFile = path.join(fx.dir, "task.txt");
+	process.env.FAKE_PI_ECHO_TASK = taskFile;
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Ticket with a recorded preamble");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, String(n));
+		const entry = readState(ctx.stateDir)[String(n)];
+		assert.equal(entry.preambleSha, sha256hex(preambleText), "the entry pins the preamble text the child read");
+		assert.equal(entry.agentsSha, sha256hex(agentsText), "the entry pins the AGENTS.md text the child read");
+		const task = readFileSync(taskFile, "utf8");
+		assert.ok(task.includes(preambleText.trim()), "the preamble text rides the brief");
+		assert.ok(task.includes(agentsText.trim()), "the directory's AGENTS.md rides the brief");
+		assert.ok(task.indexOf(preambleText.trim()) < task.indexOf(`Implement ticket #${n}`), "the preamble precedes the role brief");
+	} finally {
+		delete process.env.FAKE_PI_ECHO_TASK;
+		fx.cleanup();
+	}
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readFileSync, unlinkSync, rmSync, mkdtempSync } from "node:fs";
+import { readFileSync, writeFileSync, unlinkSync, rmSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawn as cpSpawn } from "node:child_process";
 import { spawnPi, resolvePiInvocation, killGroup, groupAlive, groupMemberCount, parentModelArg } from "../../extension/src/child.ts";
@@ -14,6 +14,50 @@ test("resolvePiInvocation honours MULTIPI_PI_BIN", () => {
 	const inv = resolvePiInvocation(["-p"], { MULTIPI_PI_BIN: FAKE_PI });
 	assert.equal(inv.command, FAKE_PI);
 	assert.deepEqual(inv.args, ["-p"]);
+});
+
+// Ticket #285: a child never inherits the operator's global pi context. The flag stops
+// AGENTS.md/CLAUDE.md discovery; pi has NO switch for APPEND_SYSTEM.md, but a CLI
+// --append-system-prompt REPLACES its discovery — so the flag is ALWAYS passed (the role
+// prompt, or "" when the role gives none), and every append source is multipi's.
+test("spawnPi passes --no-context-files and an explicit --append-system-prompt to every child", async () => {
+	const echoDir = mkdtempSync(path.join(tmpdir(), "fake-pi-args-"));
+	const argsFile = path.join(echoDir, "args");
+	try {
+		const res = await spawnPi({
+			task: "do the thing",
+			cwd: process.cwd(),
+			env: { MULTIPI_PI_BIN: FAKE_PI, FAKE_PI_ECHO_ARGS: argsFile },
+		});
+		assert.equal(res.exitCode, 0);
+		const args = readFileSync(argsFile, "utf8").split("\n");
+		assert.ok(args.includes("--no-context-files"), `argv carries --no-context-files: ${args.join(" ")}`);
+		assert.ok(args.includes("--append-system-prompt"), `argv carries --append-system-prompt even without a role prompt: ${args.join(" ")}`);
+	} finally {
+		rmSync(echoDir, { recursive: true, force: true });
+	}
+});
+
+test("spawnPi passes the role prompt file as the --append-system-prompt value when one is given", async () => {
+	const echoDir = mkdtempSync(path.join(tmpdir(), "fake-pi-roleargs-"));
+	const argsFile = path.join(echoDir, "args");
+	const roleFile = path.join(echoDir, "role.md");
+	writeFileSync(roleFile, "---\nname: tester\n---\nrole body\n");
+	try {
+		const res = await spawnPi({
+			task: "do the thing",
+			appendSystemPrompt: roleFile,
+			cwd: process.cwd(),
+			env: { MULTIPI_PI_BIN: FAKE_PI, FAKE_PI_ECHO_ARGS: argsFile },
+		});
+		assert.equal(res.exitCode, 0);
+		const args = readFileSync(argsFile, "utf8").split("\n");
+		const i = args.indexOf("--append-system-prompt");
+		assert.ok(i >= 0, `argv carries the flag: ${args.join(" ")}`);
+		assert.equal(args[i + 1], roleFile, "the role prompt file rides the flag value");
+	} finally {
+		rmSync(echoDir, { recursive: true, force: true });
+	}
 });
 
 test("spawnPi streams updates and captures final output + usage", async () => {

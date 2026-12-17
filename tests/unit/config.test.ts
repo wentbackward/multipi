@@ -525,3 +525,20 @@ test("loadConfig: a malformed report_words entry is dropped with a warning; a ma
 		assert.ok(warns.some((w) => w.includes("prose")));
 	} finally { block.cleanup(); }
 });
+
+// ---- children.preamble (ticket #285): the operator preamble key --------------
+//
+// The regressions these tests guard: the key parses to the configured path (the brief
+// would silently lose the operator's preamble) and an absent block yields no preamble
+// (the default must stay "no preamble", never a guessed file).
+
+test("children.preamble parses to the configured path; an absent block yields no preamble", () => {
+	const fx = makeFixture(JSON.stringify({ ...JSON.parse(BASE_CONFIG), children: { preamble: "/opt/operator/preamble.md" } }));
+	try {
+		assert.equal(loadConfig(fx.repo)?.children.preamble, "/opt/operator/preamble.md");
+	} finally { fx.cleanup(); }
+	const fx2 = makeFixture(BASE_CONFIG);
+	try {
+		assert.equal(loadConfig(fx2.repo)?.children.preamble, undefined, "absent block: no preamble");
+	} finally { fx2.cleanup(); }
+});
