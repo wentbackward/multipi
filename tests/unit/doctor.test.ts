@@ -1,0 +1,255 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { spawnSync } from "node:child_process";
+import {
+	mkdirSync, mkdtempSync, readFileSync, existsSync, openSync, readSync, closeSync,
+	rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+/**
+ * doctor.sh behaviour pins (tickets #274, #282, #294), driven through the shipped
+ * script in throwaway repositories — the same launch-a-script-in-a-temp-repo shape
+ * decision.test.ts uses for decision-cli. Regressions prevented:
+ *   - the compact line coming back to the ROOT literal journal (the #274 resolution
+ *     removed the pin; an invalid config must stay SILENT, a resolved custom journal
+ *     must print) — acceptance "the change is made explicit and tested";
+ *   - a doubly-broken config naming the config-parser fallback WARNING instead of the
+ *     resolver error (review-292: the gate named the warning, hid `cannot resolve`);
+ *   - the --fix pass removing a dispatch entry a concurrent writer added between the
+ *     plan read and the lock WITHOUT reporting it (review-282 nit 1);
+ *   - a killed fix pass leaving a .fixtmp.<pid> file in the notes dir (review-282 nit 2):
+ *     the dead-pid sweep must take the stale file and leave a LIVE process's file alone.
+ * The gate-train legs (archive-skip under DECISIONS_MODE=error, ledger error naming)
+ * live in tests/smoke.sh — the artifact the gate invokes.
+ */
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const DOCTOR = path.join(ROOT, "scripts", "doctor.sh");
+const FAKE_GH = path.join(ROOT, "tests", "fake-gh");
+
+/** PATH minus every entry whose git or gh is an interpreted script (the policy-shim scrub). */
+const SCRUBBED_PATH = (process.env.PATH ?? "").split(":").filter((entry) => {
+	if (entry === "") return false;
+	for (const bin of ["git", "gh"]) {
+		let head = "";
+		try {
+			const fd = openSync(path.join(entry, bin), "r");
+			try {
+				const buf = Buffer.alloc(2);
+				readSync(fd, buf, 0, 2, 0);
+				head = buf.toString("latin1");
+			} finally { closeSync(fd); }
+		} catch { /* the binary is not there — the entry stays */ }
+		if (head === "#!") return false;
+	}
+	return true;
+}).join(":");
+
+/** A throwaway repo: git root + config + MULTIPI_HOME-isolated state. Removed after. */
+function makeFx(withFakeGh: boolean): string {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "doctor-test-"));
+	const repo = path.join(dir, "repo");
+	mkdirSync(repo, { recursive: true });
+	spawnSync("git", ["init", "-q"], { cwd: repo, encoding: "utf8" });
+	mkdirSync(path.join(dir, "home"), { recursive: true });
+	mkdirSync(path.join(dir, "locks"), { recursive: true });
+	mkdirSync(path.join(dir, "gh"), { recursive: true });
+	if (withFakeGh) {
+		mkdirSync(path.join(dir, "bin"), { recursive: true });
+		symlinkSync(FAKE_GH, path.join(dir, "bin", "gh"));
+	}
+	return dir;
+}
+
+function fxEnv(fx: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+	const bin = path.join(fx, "bin");
+	return {
+		...process.env,
+		PATH: (existsSync(bin) ? `${bin}:` : "") + SCRUBBED_PATH,
+		MULTIPI_HOME: path.join(fx, "home"),
+		MULTIPI_LOCK_DIR: path.join(fx, "locks"),
+		FAKE_GH_DIR: path.join(fx, "gh"),
+		GIT_CONFIG_GLOBAL: path.join(fx, "gitconfig"),
+		GH_REPO: "",
+		MULTIPI_CHILD: "",
+		MULTIPI_DECISION_NOW: "",
+		...extra,
+	};
+}
+
+function runDoctor(fx: string, args: string[], extra: Record<string, string> = {}) {
+	return spawnSync("bash", [DOCTOR, ...args], {
+		cwd: path.join(fx, "repo"), encoding: "utf8", env: fxEnv(fx, extra), timeout: 120_000,
+	});
+}
+
+/** n dated journal entries in the dl_journal_index grammar (oldest first). */
+function journal(n: number): string {
+	const out: string[] = ["# Decisions"];
+	for (let i = 1; i <= n; i++) {
+		out.push(`- ${new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10)} — #${i} an entry riding the budget.`);
+	}
+	return out.join("\n") + "\n";
+}
+
+const OVER_BUDGET = journal(61); // the default prose.decision_entries budget is 60
+
+// --- the compact line's config dependence (ticket #294, review-274 item 2) -------------
+
+test("the compact line stays silent on an invalid config over a rich root journal", () => {
+	const fx = makeFx(false);
+	try {
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), "{ not json at all");
+		mkdirSync(path.join(fx, "repo", "docs"), { recursive: true });
+		writeFileSync(path.join(fx, "repo", "docs", "DECISIONS.md"), OVER_BUDGET);
+		const r = runDoctor(fx, []);
+		const out = r.stdout + r.stderr;
+		assert.ok(!out.includes("info decisions"), `the invalid config printed the compact line: ${out}`);
+		assert.ok(out.includes("valid JSON"), `the run never named the invalid config: ${out}`);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+test("the compact line follows the resolved journal, not the root literal", () => {
+	const fx = makeFx(false);
+	try {
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), JSON.stringify({ docs: { decisions: "docs/journal/NOTES.md" } }));
+		mkdirSync(path.join(fx, "repo", "docs", "journal"), { recursive: true });
+		writeFileSync(path.join(fx, "repo", "docs", "journal", "NOTES.md"), OVER_BUDGET);
+		const r = runDoctor(fx, []);
+		const out = r.stdout + r.stderr;
+		assert.ok(out.includes("info decisions: compact"), `the resolved over-budget journal printed no compact line: ${out}`);
+		assert.ok(!existsSync(path.join(fx, "repo", "docs", "DECISIONS.md")), "the fixture must carry NO root journal — the line can only come from the resolved path");
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+// --- the doubly-broken config names the resolver cause (review-292, ticket #294) --------
+
+test("a doubly-broken config names the resolver error, not the fallback warning", () => {
+	const fx = makeFx(false);
+	try {
+		// The review-292 repro: the prose knob warns at load (console.warn) AND the
+		// docs.prd placeholder fails resolution (console.error). head -n 1 named the
+		// warning; the PROBLEM must name the resolver cause instead.
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), JSON.stringify({
+			prose: { decision_entries: "009" },
+			docs: { prd: "docs/{{nope}}.md" },
+		}));
+		const r = runDoctor(fx, []);
+		const out = r.stdout + r.stderr;
+		assert.ok(out.includes("cannot resolve"), `the PROBLEM never named the resolver cause: ${out}`);
+		assert.ok(!out.includes("falling back to 60"), `the fallback warning masqueraded as the named error: ${out}`);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+// --- the --fix pass (ticket #282 repairs; review-282 nits) ------------------------------
+
+/** The tracker feed: two CLOSED issues (55 planned, 999 the concurrent addition). */
+function seedTracker(fx: string): void {
+	const gh = path.join(fx, "gh");
+	mkdirSync(path.join(gh, "issues-closed"), { recursive: true });
+	for (const n of ["55", "999"]) {
+		writeFileSync(path.join(gh, "issues-closed", n), `closed ticket ${n}\nthe body rides here\n`);
+	}
+}
+
+/** The loop state: one interrupted entry for closed #55 + a HANDOFF.md with its rows. */
+function seedLoopState(fx: string): string {
+	const state = path.join(fx, "home", "repo");
+	mkdirSync(state, { recursive: true });
+	writeFileSync(path.join(state, "dispatch.json"), JSON.stringify({
+		"55": { pid: 4242, role: "implementer", worktree: "/tmp/wt-55", startedAt: 1, status: "interrupted" },
+	}));
+	const notes = path.join(state, "notes");
+	mkdirSync(notes, { recursive: true });
+	writeFileSync(path.join(notes, "HANDOFF.md"), [
+		"# Devloop handoff",
+		"",
+		"| ticket | note |",
+		"| --- | --- |",
+		"| 55 | the closed ticket's child row |",
+		"| 7 | the open ticket's row stays |",
+		"",
+	].join("\n"));
+	return state;
+}
+
+test("the fix pass reports a dispatch entry added between the plan and the lock", () => {
+	const fx = makeFx(true);
+	try {
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), "{}");
+		seedTracker(fx);
+		const state = seedLoopState(fx);
+		// The stand-in for the timing window: the wrapper state module rides the FIRST
+		// candidate dir dl_ext_src-family readers check, and its removeEntries injects
+		// the concurrent writer's entry (closed #999, crashed) right before the real
+		// removeEntries takes the lock — the exact interleaving doctor's plan-read →
+		// lock window admits. The real state module does the removal.
+		const src = path.join(fx, "repo", ".pi", "extensions", "multipi-devloop", "src");
+		mkdirSync(src, { recursive: true });
+		const realState = path.join(ROOT, "extension", "src", "state.ts");
+		writeFileSync(path.join(src, "state.ts"), `
+import { readFileSync, writeFileSync } from "node:fs";
+const real = await import(${JSON.stringify(realState)});
+export const readState = real.readState;
+export const writeState = real.writeState;
+export const removeEntries = (dir, pred) => {
+	const p = dir + "/dispatch.json";
+	const s = JSON.parse(readFileSync(p, "utf8"));
+	s["999"] = { pid: 4343, role: "implementer", worktree: "/tmp/wt-999", startedAt: 2, status: "crashed" };
+	writeFileSync(p, JSON.stringify(s));
+	return real.removeEntries(dir, pred);
+};
+`);
+		const r = runDoctor(fx, ["--fix", "--apply"]);
+		const out = r.stdout + r.stderr;
+		assert.equal(r.status, 0, `the apply failed: ${out}`);
+		assert.ok(out.includes("FIXED  remove dispatch entry 55 (interrupted) for closed #55"), `the planned entry was not reported fixed: ${out}`);
+		assert.ok(out.includes("FIXED  remove dispatch entry 999 (crashed) for closed #999"), `the concurrently added entry was removed but NEVER REPORTED: ${out}`);
+		const left = JSON.parse(readFileSync(path.join(state, "dispatch.json"), "utf8")) as Record<string, unknown>;
+		assert.deepEqual(Object.keys(left), [], `the state still holds entries: ${JSON.stringify(left)}`);
+		// The handoff rows rode the same run (repair 3 shares the closed set).
+		const handoff = readFileSync(path.join(state, "notes", "HANDOFF.md"), "utf8");
+		assert.ok(!handoff.includes("| 55 |"), `the closed row survived: ${handoff}`);
+		assert.ok(handoff.includes("| 7 |"), `the open row was damaged: ${handoff}`);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+test("the fix pass sweeps a dead fixtmp file and leaves a live process's alone", () => {
+	const fx = makeFx(true);
+	try {
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), "{}");
+		seedTracker(fx);
+		const state = seedLoopState(fx);
+		const notes = path.join(state, "notes");
+		// The kill-between-awk-and-mv leftovers (review-282 nit 2): a DEAD pid's temp
+		// files (the killed run's) and a LIVE pid's (a concurrent doctor's — never swept).
+		const dead = path.join(notes, "HANDOFF.md.fixtmp.999999999");
+		const deadLines = `${dead}.lines`;
+		const live = path.join(notes, `HANDOFF.md.fixtmp.${process.pid}.lines`);
+		writeFileSync(dead, "leftover byproduct\n");
+		writeFileSync(deadLines, "55\n");
+		writeFileSync(live, "leftover of a live run\n");
+		const r = runDoctor(fx, ["--fix", "--apply"]);
+		const out = r.stdout + r.stderr;
+		assert.equal(r.status, 0, `the apply failed: ${out}`);
+		assert.ok(out.includes("FIXED  remove dispatch entry 55 (interrupted) for closed #55"), `the dispatch repair did not run: ${out}`);
+		assert.ok(!existsSync(dead), `the dead pid's fixtmp file survived the run: ${out}`);
+		assert.ok(!existsSync(deadLines), `the dead pid's fixtmp .lines file survived the run: ${out}`);
+		assert.ok(existsSync(live), `the sweep ate a LIVE process's fixtmp file: ${out}`);
+		const handoff = readFileSync(path.join(notes, "HANDOFF.md"), "utf8");
+		assert.ok(!handoff.includes("| 55 |"), `the closed row survived: ${handoff}`);
+		assert.ok(handoff.includes("| 7 |"), `the open row was damaged: ${handoff}`);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
