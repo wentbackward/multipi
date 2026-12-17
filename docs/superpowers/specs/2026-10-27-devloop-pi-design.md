@@ -431,3 +431,9 @@ always wins over every removal reason. Classification is fail-closed: any tracke
 unauthenticated gh, a failed issue-list fetch, a failed per-branch pr query) keeps the worktree as
 `cannot classify` — a failure is never read as `does not exist`. It keeps everything else
 with a stated reason.
+
+## Addendum 2026-12-17 — the implementer capacity split (ticket #287)
+
+The capacity claims above predate the split and stay as written. This body is history; the living spec (`docs/SPEC.md`) is the rebuild source of truth. `heavy.slots` sized two limits at once: the in-flight implementers and the machine-wide heavy test jobs. The two costs differ. An implementer is a pi child served by the operator's model servers; a heavy job loads the machine. Ticket #287 splits them.
+
+The new `implementers.max` defaults to `heavy.slots`, so existing configs behave the same. It is the implementer capacity of `devloop_dispatch`, the stop gate and the board census. The plan-loop ticket review and the ledger slice cap (2 ×) follow it too. `heavy.slots` is now only the heavy-job limit of `heavy.sh` and the gate. This repository sets `implementers.max` to 3 and keeps `heavy.slots` at 2.

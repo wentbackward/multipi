@@ -215,3 +215,9 @@ round stalled the train on a manual operator push.
   `git push --force-with-lease` stays denied under the armed policy.
 - **If your project runs this loop:** re-run `scripts/install.sh <repo>` so the installed
   scripts gain the carrier.
+
+### The implementer capacity splits from the heavy-job limit (#287)
+
+`heavy.slots` sized two limits at once: the in-flight implementers and the machine-wide heavy test jobs. The two costs differ. An implementer is a pi child; a heavy job loads the machine. The new `implementers.max` (default `heavy.slots`) is the implementer capacity. `devloop_dispatch`, the stop gate, the board census, the plan-loop ticket review and the ledger slice cap (2 ×) read it. `heavy.slots` is now only the heavy-job limit of `heavy.sh` and the gate.
+
+- **If your project runs this loop:** nothing changes by default — `implementers.max` follows `heavy.slots` until you set it. To run more implementers than heavy jobs, set `implementers.max` above `heavy.slots` in `.devloop.json`.

@@ -50,7 +50,8 @@ Start from the installed template (`.pi/templates/devloop.json` or the plugin's 
 only what differs. Required for a functioning gate: `base_branch`, `remote`, `fast_check`,
 `checks[]` (at least the full test suite; each entry `{name, command, heavy, summary?}` or a plain
 command string). Defaults worth knowing: gate worktree `../<repo>-gate`, notes/logs under
-`~/.multipi/<repo>/`, `heavy.slots=2`, `stop_gate.{require_clean_tree=true,max_blocks=5}`,
+`~/.multipi/<repo>/`, `heavy.slots=2`, `implementers.max` (defaults to `heavy.slots`),
+`stop_gate.{require_clean_tree=true,max_blocks=5}`,
 `merge.method=squash`.
 
 Label note: the `dl/*` state labels (`dl/in-progress`, `dl/in-review`, `dl/approved`, `dl/gated`,
