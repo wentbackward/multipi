@@ -52,6 +52,39 @@ test("loadConfig applies defaults for an empty config", () => {
 	} finally { fx.cleanup(); }
 });
 
+test("implementers.max sets the implementer capacity independently of heavy.slots", () => {
+	// Regression guard (#287): the implementer capacity must not stay welded to heavy.slots.
+	const fx = makeFixture('{"heavy": {"slots": 2}, "implementers": {"max": 3}}');
+	try {
+		const cfg = loadConfig(fx.repo);
+		assert.ok(cfg);
+		assert.equal(cfg.implementers.max, 3);
+		assert.equal(cfg.heavy.slots, 2, "heavy.slots stays the machine-wide heavy-job limit");
+	} finally { fx.cleanup(); }
+});
+
+test("implementers.max falls back to heavy.slots when unset or invalid", () => {
+	// Regression guard (#287): an existing config (the key unset) behaves identically;
+	// a present-but-invalid value is heard as rejected (a warning) and falls back too.
+	const unset = makeFixture('{"heavy": {"slots": 4}}');
+	const empty = makeFixture("{}");
+	const bad = makeFixture('{"heavy": {"slots": 4}, "implementers": {"max": "three"}}');
+	const zero = makeFixture('{"heavy": {"slots": 4}, "implementers": {"max": 0}}');
+	const warns: string[] = [];
+	const origWarn = console.warn;
+	console.warn = (m: unknown) => { warns.push(String(m)); };
+	try {
+		assert.equal(loadConfig(unset.repo)?.implementers.max, 4, "unset follows heavy.slots");
+		assert.equal(loadConfig(empty.repo)?.implementers.max, 2, "an empty config follows the heavy.slots default");
+		assert.equal(loadConfig(bad.repo)?.implementers.max, 4, "a non-integer falls back to heavy.slots");
+		assert.equal(loadConfig(zero.repo)?.implementers.max, 4, "zero falls back to heavy.slots");
+		assert.ok(warns.some((w) => w.includes("implementers.max")), "the rejected values warn");
+	} finally {
+		console.warn = origWarn;
+		unset.cleanup(); empty.cleanup(); bad.cleanup(); zero.cleanup();
+	}
+});
+
 test("loadConfig parses child_silence_minutes (watchdog)", () => {
 	const fx = makeFixture('{"child_silence_minutes": 45}');
 	try {
