@@ -67,7 +67,9 @@ function makeMainAndWorktree(): { base: string; main: string; wt: string } {
 	mkdirSync(path.join(main, "docs"), { recursive: true });
 	writeFileSync(path.join(main, "docs", "DECISIONS.md"), BASE_JOURNAL);
 	gitOk(main, ["add", "-A"]);
-	gitOk(main, ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "init"]);
+	// The gpgsign=false pin mirrors tests/fixtures.ts: a host global config with
+	// commit.gpgsign=true must not kill fixture setup (review-281, ticket #297).
+	gitOk(main, ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "init"]);
 	const wt = path.join(base, "wt");
 	gitOk(main, ["worktree", "add", "-q", "--detach", wt, "HEAD"]);
 	return { base, main: realpathSync(main), wt: realpathSync(wt) };
