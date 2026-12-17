@@ -95,12 +95,13 @@ test("the config snapshot survives a mid-run dirty: the entry config comes back"
 set -u
 . "${LIB}"
 d=$(mktemp -d)
-printf '{"base_branch":"main"}' >"$d/.devloop.json"
-cp "$d/.devloop.json" "$d/entry"
-smoke_cfg_snapshot "$d/snap" || { echo SNAPSHOT_FAILED; exit 1; }
-printf '{"base_branch":"DIRTY"}' >"$d/.devloop.json"
-smoke_cfg_restore "$d/snap" || { echo RESTORE_FAILED; exit 1; }
-cmp -s "$d/.devloop.json" "$d/entry" && echo RESTORED_MATCH || echo RESTORE_MISMATCH
+cd "$d"
+printf '{"base_branch":"main"}' >.devloop.json
+cp .devloop.json entry
+smoke_cfg_snapshot snap || { echo SNAPSHOT_FAILED; exit 1; }
+printf '{"base_branch":"DIRTY"}' >.devloop.json
+smoke_cfg_restore snap || { echo RESTORE_FAILED; exit 1; }
+cmp -s .devloop.json entry && echo RESTORED_MATCH || echo RESTORE_MISMATCH
 `;
 	const { fx } = makePartsFixture();
 	try {
@@ -117,7 +118,8 @@ test("a restore with no snapshot fails loudly instead of writing nothing", async
 set -u
 . "${LIB}"
 d=$(mktemp -d)
-printf '{"base_branch":"main"}' >"$d/.devloop.json"
+cd "$d"
+printf '{"base_branch":"main"}' >.devloop.json
 msg=$(smoke_cfg_restore "$d/no-such-snapshot" 2>&1); rc=$?
 if [ "$rc" -eq 0 ]; then echo SILENT_SUCCESS; exit 1; fi
 printf '%s' "$msg" | grep -qi snapshot || { echo NO_NAMED_SNAPSHOT; exit 1; }
