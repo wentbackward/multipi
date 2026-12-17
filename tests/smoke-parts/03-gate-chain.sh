@@ -929,7 +929,9 @@ git ls-remote --exit-code origin feat/11-probe >/dev/null 2>&1 &&
 # selector that still reddens fail-closed while naming its captured stderr, and the
 # two ticket #213 legs pinning the docs/archive/ skip: green on a train whose only
 # prose.paths file is the compaction archive, red on the SAME text at a non-archive
-# docs/ path. The first two
+# docs/ path, and the skip under an UNDETERMINABLE journal path (#294); plus the
+# doubly-broken-config leg naming the resolver cause, never the fallback warning
+# (review-292 folded into #294). The first two
 # legs run on the DEFAULT config (no `prose` key — spec §2's default is ON), the state the
 # gate finds in the wild; the off leg commits its own config on its branch (the fixture
 # checks the gated branch out in the main worktree — the config readers resolve the
@@ -1106,6 +1108,87 @@ EOF
   echo "$out" | grep -q "TRAIN RED" &&
     pass "the non-archive train goes red" ||
     fail "the non-archive train stayed green: $out"
+
+  # Leg 7 — the archive skip under an UNDETERMINABLE journal path (ticket #294):
+  # docs.decisions cannot resolve (an unresolvable placeholder), so DECISIONS_MODE=error
+  # and the archive dir is unknown. The decisions check is red fail-closed naming the
+  # resolver cause — never the config's fallback warning (the #292 idiom, refined).
+  # The prose check STILL skips the verbatim archive: the default archive dir is the one
+  # location the loop can name without the resolver, so the old text rides no finding.
+  git checkout -q -B feat/213-archive-error origin/main
+  cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "fast_check": "test ! -e fast-fail",
+  "checks": [{"name": "unit", "command": "./check.sh", "summary": "passed|failed"}],
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "prose": {"decision_entries": "009"},
+  "docs": {"decisions": "docs/{{nope}}.md"}
+}
+EOF
+  mkdir -p docs/archive
+  cat >docs/archive/DECISIONS-2021-01-01--2021-06-30.md <<'EOF'
+- 2021-01-01 — An archived entry that utilizes the robust banned vocabulary of its era, and it runs on and on past the twenty-five word ceiling because nobody enforced the limit back then.
+- 2021-06-30 — Another verbatim entry from the archive era, which leverages comprehensive banned wording across its long unbroken sentence that refuses to stop before the ceiling forces a split.
+EOF
+  git add -A .devloop.json docs/archive &&
+    git commit -q -m "chore: the undeterminable journal plus its archive (Refs #294)" &&
+    git push -q -u origin feat/213-archive-error
+  rm -f "$prose_log" "$work/home/project/logs/train-decisions.log" "$work/home/project/gate-last.txt"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/213-archive-error 2>&1)
+  rc=$?
+  echo "$out"
+  expect "the undeterminable-journal train is red" "1" "$rc"
+  echo "$out" | grep -q "decisions rc=1" &&
+    pass "the decisions check reports its rc on the error-mode train" ||
+    fail "no decisions rc=1 line on the error-mode train: $out"
+  echo "$out" | grep -qF "decisions: docs.decisions: cannot resolve" &&
+    pass "the decisions check names the resolver cause" ||
+    fail "the decisions check did not name the resolver cause: $out"
+  echo "$out" | grep -qE "^decisions: .*falling back" &&
+    fail "the config fallback warning masqueraded as the named cause: $out" ||
+    pass "the named cause is the resolver error, never the fallback warning"
+  echo "$out" | grep -q "prose rc=0" &&
+    pass "the prose check stays green on the error-mode train" ||
+    fail "no prose rc=0 line on the error-mode train: $out"
+  echo "$out" | grep -qF "docs/archive/ file(s) skipped" &&
+    pass "the archive skip holds under error mode (the default archive dir)" ||
+    fail "the error-mode train did not skip the archive: $out"
+
+  # Leg 8 — the doubly-broken config names the resolver cause, not the fallback warning
+  # (review-292, folded into #294 — the gate-train ledger captures): docs.prd cannot
+  # resolve AND the prose knob warns at load. The ledger check is red naming
+  # `cannot resolve`; the warning never masquerades as the cause. Same idiom as leg 7's
+  # decisions capture — #292's unify mandate covers BOTH resolver captures in BOTH scripts.
+  git checkout -q -B feat/292-double-broken origin/main
+  cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "fast_check": "test ! -e fast-fail",
+  "checks": [{"name": "unit", "command": "./check.sh", "summary": "passed|failed"}],
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "prose": {"decision_entries": "009"},
+  "docs": {"prd": "docs/{{nope}}.md"}
+}
+EOF
+  echo "a clean change for the ledger leg" >>src.txt
+  git add -A .devloop.json src.txt &&
+    git commit -q -m "chore: the doubly-broken docs.prd config (Refs #294)" &&
+    git push -q -u origin feat/292-double-broken
+  rm -f "$work/home/project/logs/train-ledger.log" "$work/home/project/gate-last.txt"
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/292-double-broken 2>&1)
+  rc=$?
+  echo "$out"
+  expect "the doubly-broken config still reddens the train (fail-closed)" "1" "$rc"
+  echo "$out" | grep -q "ledger rc=1" &&
+    pass "the ledger check reports its rc on the error config" ||
+    fail "no ledger rc=1 line on the doubly-broken train: $out"
+  echo "$out" | grep -qF "ledger: docs.prd: cannot resolve" &&
+    pass "the ledger check names the resolver cause" ||
+    fail "the ledger check did not name the resolver cause: $out"
+  echo "$out" | grep -qE "^ledger: .*falling back" &&
+    fail "the config fallback warning masqueraded as the named cause: $out" ||
+    pass "the named cause is the resolver error, never the fallback warning"
 
   # Leave the fixture as the sections below expect it: the main checkout back on main
   # (the config readers resolve the main-root working tree) and no gated train record
