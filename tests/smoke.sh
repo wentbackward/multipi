@@ -8483,6 +8483,21 @@ kill "$BD_LIVE2" 2>/dev/null || true
 wait "$BD_LIVE2" 2>/dev/null || true
 rm -f "$bddir_state/dispatch.json"
 
+# (e2b) the census capacity follows implementers.max when set (#287): heavy.slots stays
+#      the machine-wide heavy-job limit; the board's denominator is the implementer capacity.
+sleep 60 & BD_LIVE3=$!
+printf '{"base_branch":"main","heavy":{"slots":2},"implementers":{"max":5}}' >"$bdbase/implementers-config.json"
+printf '{"91":{"pid":%s,"role":"implementer","worktree":"%s/wt-91","startedAt":%s,"status":"running"}}\n' \
+  "$BD_LIVE3" "$bddir_state" "$(( $(date +%s%3N) - 5 * 60 * 1000 ))" >"$bddir_state/dispatch.json"
+board MULTIPI_CONFIG="$bdbase/implementers-config.json" MULTIPI_BOARD_CHILD_BOUND_MIN=60
+expect "board rc 0: the implementers.max census alone needs no human" "0" "$BOARD_RC"
+echo "$BOARD_OUT" | grep -qE "in-flight: 1/5 implementers — #91 \([0-9]+m\)" && \
+  pass "board: the census capacity follows implementers.max (5), not heavy.slots (2)" || \
+  fail "board implementers.max: $(grep -F in-flight <<<"$BOARD_OUT" || echo '<none>')"
+rm -f "$bddir_state/dispatch.json" "$bdbase/implementers-config.json"
+kill "$BD_LIVE3" 2>/dev/null || true
+wait "$BD_LIVE3" 2>/dev/null || true
+
 # (e3) over-budget reports (ticket #208): the per-role count line from a seeded state
 #      file. An explicit prose.report_words map REPLACES the default; a role the map does
 #      not name has no budget; suppressed at zero and under `prose: false`; the rc
