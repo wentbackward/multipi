@@ -6964,11 +6964,14 @@ lvfresh
 #       cat-refused. Pre-fix the jq `|| printf '{}'` fallback read it as an EMPTY ledger
 #       and woke every terminal while python stayed silent. Post-fix BOTH read NO REPORTS
 #       (the jq pipe feeds jq empty stdin: rc 0, zero lines). The fixture chmods a
-#       SCRATCH ledger and restores its mode before cleanup;
+#       SCRATCH ledger and restores its mode before cleanup. A runner that defeats
+#       mode 000 (root) reads the file anyway. The leg would pin cell (1)'s outcome
+#       twice. It SKIPs loudly instead (review-269 SF);
 #   (7) the #269 parseable non-object fixture — a JSON-array ledger folds to {} on BOTH
 #       readers: every terminal is due. The fold is parity, not silence; the pin guards
 #       the documented stance.
 # Structure: one fixture block per reader (jq, then MULTIPI_NO_JQ=1), eight expects each.
+# The unreadable leg SKIPs loudly on a runner that reads mode 000.
 lvwatch_rd() { # lvwatch_rd READER — one watch tick on the named reader (jq|py)
   if [ "$1" = py ]; then lvwatch MULTIPI_NO_JQ=1; else lvwatch; fi
 }
@@ -7010,13 +7013,20 @@ for rd in jq py; do
   lvwatch_rd "$rd"
   expect "parity($rd): a NULL endedAt with the startedAt booked stays invisible (no echo)" "0" "$(wk_kind_n report)"
   # (6) the unreadable ledger: present but cat-refused (chmod 000) — NO REPORTS on both.
+  #     The guard probes cat itself. A runner that defeats mode 000 (root) reads the file
+  #     anyway, and the leg would pin cell (1)'s outcome twice — the jq regression could
+  #     never go red. Such a runner SKIPs the leg loudly instead (review-269 SF).
   lvfresh
   mkstate idle 1000 0 0
   plant_report_entry 71 implementer "done"
   printf '{"71":999999000000}\n' >"$lvstate/reconcile-seen.json"
   chmod 000 "$lvstate/reconcile-seen.json"
-  lvwatch_rd "$rd"
-  expect "parity($rd): a PRESENT-UNREADABLE ledger reads NO REPORTS (never every terminal)" "0" "$(wk_kind_n report)"
+  if cat "$lvstate/reconcile-seen.json" >/dev/null 2>&1; then
+    echo "SKIP the unreadable-ledger leg ($rd): a mode-000 file reads here (uid $(id -u)); the pin cannot go red"
+  else
+    lvwatch_rd "$rd"
+    expect "parity($rd): a PRESENT-UNREADABLE ledger reads NO REPORTS (never every terminal)" "0" "$(wk_kind_n report)"
+  fi
   chmod 600 "$lvstate/reconcile-seen.json"
   # (7) the parseable non-object ledger: a stray JSON array folds to {} — every terminal
   # due, once, on both readers (the documented fold, pinned).
