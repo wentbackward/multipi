@@ -55,6 +55,9 @@ mkdir -p "$pool" || { echo "smoke: cannot create the slot pool $pool" >&2; exit 
 
 # runner_stop — the runner's own stop: TERM every part's group, escalate to KILL.
 # Waited entries are cleared, so a recycled pid never meets a kill (the #288 gate form).
+# The runner's OWN scratch root goes the same way the parts' roots do (#224): the report
+# is printed before EXIT fires, so removing the root loses nothing. The rm runs on EVERY
+# path — including the no-parts-in-flight early return.
 # shellcheck disable=SC2329 # invoked via the traps below (trap-by-name)
 runner_stop() {
   trap - EXIT INT TERM HUP
@@ -62,14 +65,16 @@ runner_stop() {
   for p in ${part_pids[@]+"${part_pids[@]}"}; do
     [ -n "$p" ] && any=yes
   done
-  [ -n "$any" ] || return 0
-  for p in ${part_pids[@]+"${part_pids[@]}"}; do
-    [ -n "$p" ] && kill -TERM -- "-$p" 2>/dev/null
-  done
-  sleep 1.5
-  for p in ${part_pids[@]+"${part_pids[@]}"}; do
-    [ -n "$p" ] && kill -KILL -- "-$p" 2>/dev/null
-  done
+  if [ -n "$any" ]; then
+    for p in ${part_pids[@]+"${part_pids[@]}"}; do
+      [ -n "$p" ] && kill -TERM -- "-$p" 2>/dev/null
+    done
+    sleep 1.5
+    for p in ${part_pids[@]+"${part_pids[@]}"}; do
+      [ -n "$p" ] && kill -KILL -- "-$p" 2>/dev/null
+    done
+  fi
+  smoke_scratch_rm "${SMOKE_WORK:-}"
 }
 # The pids in flight, indexed by part position ("" = waited). Bind every index: `set -u`
 # refuses an unbound ELEMENT reference, and a part is always launched below.
