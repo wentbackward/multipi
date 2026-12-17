@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DECISIONS_DEFAULT } from "./config.ts";
 import type { HeavyConfig, ProseConfig } from "./config.ts";
@@ -51,6 +52,14 @@ export interface ChildContext {
 
 export type ChildContextResolution = { ok: true; context: ChildContext } | { ok: false; error: string };
 
+/** Path keys resolve like notes_dir/reports_dir (spec §6): absolute passes through, `~/`
+ * expands to the home directory, relative resolves against baseDir (the repo root). */
+function resolvePreamblePath(p: string, baseDir: string): string {
+	if (path.isAbsolute(p)) return p;
+	if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
+	return path.resolve(baseDir, p);
+}
+
 /**
  * Resolve what a child reads around its role brief. `preamblePath` is the configured
  * `children.preamble` value — absolute, or relative to `baseDir` (the repo root). A set
@@ -63,7 +72,7 @@ export function resolveChildContext(cwd: string, preamblePath: string | undefine
 	let preamble: string | undefined;
 	let preambleSha: string | undefined;
 	if (preamblePath !== undefined && preamblePath !== "") {
-		const p = path.isAbsolute(preamblePath) ? preamblePath : path.resolve(baseDir, preamblePath);
+		const p = resolvePreamblePath(preamblePath, baseDir);
 		try {
 			preamble = readFileSync(p, "utf8");
 			preambleSha = sha256(preamble);

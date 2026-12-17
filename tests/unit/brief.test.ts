@@ -584,6 +584,11 @@ test("resolveChildContext refuses a set preamble path that cannot be read, namin
 		assert.equal(r.ok, false, "an unreadable preamble never yields a context");
 		if (r.ok) return;
 		assert.ok(r.error.includes(missing), `the error names the path: ${r.error}`);
+		// A `~/` path expands to the home directory, then faces the same named refusal.
+		const tilde = resolveChildContext(dir, "~/dl-cc-no-such-preamble.md", dir);
+		assert.equal(tilde.ok, false);
+		if (tilde.ok) return;
+		assert.ok(tilde.error.includes(path.join(os.homedir(), "dl-cc-no-such-preamble.md")), `the error names the home-expanded path: ${tilde.error}`);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -205,7 +205,7 @@ export interface ScenariosConfig {
 
 /** The children block (ticket #285): what every child reads around its role brief. */
 export interface ChildrenConfig {
-	/** Path to the operator preamble text (absolute, or relative to the repo root).
+	/** Path to the operator preamble text (absolute, `~/`, or relative to the repo root).
 	 * Unset = no preamble; a set path that cannot be read refuses the dispatch. */
 	preamble?: string;
 }
