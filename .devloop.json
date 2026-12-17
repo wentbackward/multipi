@@ -3,6 +3,9 @@
   "remote": "origin",
   "fast_check": "npx tsc --noEmit",
   "format": null,
+  "prose": {
+    "decision_entries": 100
+  },
   "checks": [
     {
       "name": "ts",
@@ -47,7 +50,9 @@
   },
   "policy": {
     "posture": "allow",
-    "repos": ["self"],
+    "repos": [
+      "self"
+    ],
     "secondaries": [],
     "token_ttl_minutes": 10
   },
