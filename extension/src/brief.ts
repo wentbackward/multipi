@@ -60,6 +60,39 @@ function resolvePreamblePath(p: string, baseDir: string): string {
 	return path.resolve(baseDir, p);
 }
 
+/** The outcome of reading the configured preamble: the text with its hash, the named ERROR
+ * of an unreadable set path, or neither when the key is unset — no file is touched. */
+interface PreambleRead {
+	text?: string;
+	sha?: string;
+	error?: string;
+}
+
+/** Read the configured preamble, if any. The error line is the dispatch refusal's one
+ * contract sentence; the gate probe and resolveChildContext share it, so the two never drift. */
+function readPreamble(preamblePath: string | undefined, baseDir: string): PreambleRead {
+	if (preamblePath === undefined || preamblePath === "") return {};
+	const p = resolvePreamblePath(preamblePath, baseDir);
+	try {
+		const text = readFileSync(p, "utf8");
+		return { text, sha: sha256(text) };
+	} catch (e) {
+		return { error: `children.preamble cannot be read: ${p} (${e instanceof Error ? e.message : String(e)}). No child is dispatched — fix the path or unset children.preamble.` };
+	}
+}
+
+/**
+ * The dispatch gate's probe (ticket #306): reads ONLY the configured children.preamble.
+ * Unset — the common case — it touches no file at all: the gate gates the preamble, and the
+ * directory's AGENTS.md belongs to the brief wrap at spawn, where resolveChildContext reads
+ * it. A set path that cannot be read returns the same named error resolveChildContext
+ * returns, byte for byte: the refusal-before-side-effects contract of #285 is unchanged.
+ */
+export function probePreamble(preamblePath: string | undefined, baseDir: string): { ok: true } | { ok: false; error: string } {
+	const pre = readPreamble(preamblePath, baseDir);
+	return pre.error === undefined ? { ok: true } : { ok: false, error: pre.error };
+}
+
 /**
  * Resolve what a child reads around its role brief. `preamblePath` is the configured
  * `children.preamble` value — absolute, `~/`, or relative to `baseDir` (the repo root). A set
@@ -69,17 +102,8 @@ function resolvePreamblePath(p: string, baseDir: string): string {
  * project rules are guidance, like the style block: a repo without one dispatches fine).
  */
 export function resolveChildContext(cwd: string, preamblePath: string | undefined, baseDir: string): ChildContextResolution {
-	let preamble: string | undefined;
-	let preambleSha: string | undefined;
-	if (preamblePath !== undefined && preamblePath !== "") {
-		const p = resolvePreamblePath(preamblePath, baseDir);
-		try {
-			preamble = readFileSync(p, "utf8");
-			preambleSha = sha256(preamble);
-		} catch (e) {
-			return { ok: false, error: `children.preamble cannot be read: ${p} (${e instanceof Error ? e.message : String(e)}). No child is dispatched — fix the path or unset children.preamble.` };
-		}
-	}
+	const pre = readPreamble(preamblePath, baseDir);
+	if (pre.error !== undefined) return { ok: false, error: pre.error };
 	let agents: string | undefined;
 	let agentsSha: string | undefined;
 	try {
@@ -88,7 +112,7 @@ export function resolveChildContext(cwd: string, preamblePath: string | undefine
 	} catch {
 		/* missing or unreadable: the child runs without project rules */
 	}
-	return { ok: true, context: { preamble, preambleSha, agents, agentsSha } };
+	return { ok: true, context: { preamble: pre.text, preambleSha: pre.sha, agents, agentsSha } };
 }
 
 /**
