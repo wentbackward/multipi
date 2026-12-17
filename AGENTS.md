@@ -35,6 +35,11 @@ the journal by hand.
   push to the base branch, never force-push, never open or merge a PR.
 - Read the ticket and its latest comment first. Then the cited spec sections
   and the code you touch.
+- Look for evidence. Test your assumptions with the tools you have.
+- For a large task, write a short TODO list. Do one step at a time.
+  Save finished work to files as you go.
+- When the work is final, check the real result with the tools: run it,
+  read the file. Do not trust your memory of what you wrote.
 - Tests first. Every behavioural criterion gets a named test that fails before
   the code exists. A criterion phrased as a grep is verified once, at review.
 - Tests verify behaviour through public interfaces. Parse or execute config to
