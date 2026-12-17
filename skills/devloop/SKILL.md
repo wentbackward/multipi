@@ -328,6 +328,13 @@ stage, once the code review is APPROVE:
 
 ## 5. Gate the train (batch, never per-branch)
 
+**Fill the train before you gate it** (#286). The stop gate holds an approved branch while a
+related ticket is `dl/in-review` — one sharing a `dl/area/*` label or a dependency edge. The
+hold lifts at `gate.train_max` waiting branches (default 3); a full train never waits. When
+the related review ends the gate clause nudges again: both branches when both are approved,
+the approved one alone otherwise. A related ticket back in `dl/in-progress` never holds. You
+may gate at once when you have a reason — say the reason in a ticket comment.
+
 When the set of `dl/approved` branches stabilises (nothing new expected this pass):
 1. Choose the merge order: foundations first, dependents later; pairs from different areas adjacent.
 2. `devloop_gate {branches: [...]}` in that order. Green: label every covered ticket `dl/gated` and
