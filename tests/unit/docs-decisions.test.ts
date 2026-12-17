@@ -141,14 +141,16 @@ test("vars-cli path docs.decisions prints the resolved journal with no docs.prd;
 // --- the writer: the acceptance behaviour test ---------------------------------------
 
 test("decision.sh add lands the entry in the configured journal and leaves docs/DECISIONS.md byte-identical", () => {
-	// The reported defect, end to end through the SHIPPED script: a sandboxed child's
-	// decision must land in the sandbox journal, and the root journal must not move.
+	// The reported defect, end to end through the SHIPPED script: the entry must land in
+	// the sandbox journal, and the root journal must not move. The leg pins MULTIPI_CHILD
+	// off — the fixture is one main-checkout-shaped repo, and the stamped-child leg
+	// (main-checkout refusal, worktree append) belongs to #281 in decision.test.ts.
 	const fx = cfgFor({ decisions: "models/{{sandbox}}/docs/DECISIONS.md" }, { vars: { sandbox: "alpha" } });
 	try {
 		mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
 		writeFileSync(path.join(fx.repo, "docs", "DECISIONS.md"), BASE_JOURNAL);
 		const before = readFileSync(path.join(fx.repo, "docs", "DECISIONS.md"));
-		const r = runScript(DECISION_SH, fx.repo, ["add", "--ticket", "99", "Pick the simplest option that fits."], { MULTIPI_DECISION_NOW: "2030-01-01" });
+		const r = runScript(DECISION_SH, fx.repo, ["add", "--ticket", "99", "Pick the simplest option that fits."], { MULTIPI_CHILD: "", MULTIPI_DECISION_NOW: "2030-01-01" });
 		assert.equal(r.status, 0, `rc ${r.status}: ${r.stderr}`);
 		assert.equal(r.stdout.trim(), "- 2030-01-01 — #99 Pick the simplest option that fits.");
 		const sandbox = path.join(fx.repo, "models", "alpha", "docs", "DECISIONS.md");
@@ -160,7 +162,7 @@ test("decision.sh add lands the entry in the configured journal and leaves docs/
 test("decision.sh add fails rc 2 naming the key when the journal path has an unresolved placeholder", () => {
 	const fx = cfgFor({ decisions: "models/{{nope}}/docs/DECISIONS.md" });
 	try {
-		const r = runScript(DECISION_SH, fx.repo, ["add", "--ticket", "99", "Pick the simplest option that fits."], { MULTIPI_DECISION_NOW: "2030-01-01" });
+		const r = runScript(DECISION_SH, fx.repo, ["add", "--ticket", "99", "Pick the simplest option that fits."], { MULTIPI_CHILD: "", MULTIPI_DECISION_NOW: "2030-01-01" });
 		assert.equal(r.status, 2, `rc ${r.status}: ${r.stdout} ${r.stderr}`);
 		assert.ok((r.stdout + r.stderr).includes("docs.decisions") && (r.stdout + r.stderr).includes("{{nope}}"), "the refusal names the key and the variable");
 	} finally { fx.cleanup(); }

@@ -10658,6 +10658,9 @@ cd "$work/project" || exit 1
 # refusal, and the configured decision_words budget. fake-gh plays no part; the config
 # is the fixture repo's own .devloop.json (backed up and restored, the polish-tail
 # rule); the journal is restored afterwards (the appended entries are uncommitted).
+# Every leg pins MULTIPI_CHILD off: an ad-hoc run from a stamped session must not
+# turn the rc-0 legs into the #281 child refusal. The child legs (main-checkout
+# refusal, worktree append) live in tests/unit/decision.test.ts.
 if ! command -v node >/dev/null 2>&1; then
   echo "SKIP the decision.sh section (node not found; the engine cannot run)"
 else
@@ -10668,7 +10671,7 @@ else
 
   # Append: the seam date, the entry at the end, the old bytes a prefix, rc 0.
   before_size=$(wc -c <"$work/.smoke-dec-before")
-  out=$(MULTIPI_DECISION_NOW=2030-01-01 bash "$DSHAPE" add --ticket 99 "Pick the simplest option." 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW=2030-01-01 env -u MULTIPI_CHILD bash "$DSHAPE" add --ticket 99 "Pick the simplest option." 2>&1); rc=$?
   echo "$out"
   expect "decision.sh appends with the seam date" "0" "$rc"
   tail -n 1 "$DEC_JOURNAL" | grep -qxF -- '- 2030-01-01 — #99 Pick the simplest option.' &&
@@ -10680,7 +10683,7 @@ else
   cp "$DEC_JOURNAL" "$work/.smoke-dec-snap"
 
   # Refusal: a banned word — rc 1, the finding printed, the journal byte-unchanged.
-  out=$(MULTIPI_DECISION_NOW=2030-01-02 bash "$DSHAPE" add --ticket 99 "We utilize a banned term." 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW=2030-01-02 env -u MULTIPI_CHILD bash "$DSHAPE" add --ticket 99 "We utilize a banned term." 2>&1); rc=$?
   echo "$out"
   expect "decision.sh refuses a banned-word entry with rc 1" "1" "$rc"
   echo "$out" | grep -qF "banned-word" &&
@@ -10699,18 +10702,18 @@ else
   )
   for shape in "${usage_shapes[@]}"; do
     # shellcheck disable=SC2086 # the shape is intentionally word-split into arguments
-    out=$(MULTIPI_DECISION_NOW='' bash "$DSHAPE" $shape 2>&1); rc=$?
+    out=$(MULTIPI_DECISION_NOW='' env -u MULTIPI_CHILD bash "$DSHAPE" $shape 2>&1); rc=$?
     expect "decision.sh usage error: $shape" "2" "$rc"
     cmp -s "$DEC_JOURNAL" "$work/.smoke-dec-snap" || fail "the usage error touched the journal: $shape"
   done
   # Empty text and a multi-line text are usage errors too.
-  out=$(MULTIPI_DECISION_NOW='' bash "$DSHAPE" add --ticket 99 "" 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW='' env -u MULTIPI_CHILD bash "$DSHAPE" add --ticket 99 "" 2>&1); rc=$?
   expect "decision.sh refuses empty text with rc 2" "2" "$rc"
-  out=$(MULTIPI_DECISION_NOW='' bash "$DSHAPE" add --ticket 99 $'two\nlines' 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW='' env -u MULTIPI_CHILD bash "$DSHAPE" add --ticket 99 $'two\nlines' 2>&1); rc=$?
   expect "decision.sh refuses a multi-line text with rc 2" "2" "$rc"
   # A malformed seam date is a usage error, not a silent default: a bad date would
   # poison the journal's order.
-  out=$(MULTIPI_DECISION_NOW=yesterday bash "$DSHAPE" add --ticket 99 "Pick the simplest option." 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW=yesterday env -u MULTIPI_CHILD bash "$DSHAPE" add --ticket 99 "Pick the simplest option." 2>&1); rc=$?
   expect "decision.sh refuses a malformed seam date with rc 2" "2" "$rc"
   cmp -s "$DEC_JOURNAL" "$work/.smoke-dec-snap" &&
     pass "every usage error leaves the journal untouched" ||
@@ -10718,7 +10721,7 @@ else
 
   # The configured budget: decision_words 5 refuses a longer entry, accepts a shorter.
   printf '{"prose": {"decision_words": 5}}' >.devloop.json
-  out=$(MULTIPI_DECISION_NOW=2030-01-03 bash "$DSHAPE" add --ticket 99 "alpha beta gamma delta epsilon" 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW=2030-01-03 env -u MULTIPI_CHILD bash "$DSHAPE" add --ticket 99 "alpha beta gamma delta epsilon" 2>&1); rc=$?
   echo "$out"
   expect "the configured decision_words budget refuses with rc 1" "1" "$rc"
   echo "$out" | grep -qF "over the prose.decision_words budget" &&
@@ -10727,7 +10730,7 @@ else
   cmp -s "$DEC_JOURNAL" "$work/.smoke-dec-snap" &&
     pass "the journal is byte-unchanged after the budget refusal" ||
     fail "the budget refusal touched the journal"
-  out=$(MULTIPI_DECISION_NOW=2030-01-03 bash "$DSHAPE" add --ticket 99 "alpha beta" 2>&1); rc=$?
+  out=$(MULTIPI_DECISION_NOW=2030-01-03 env -u MULTIPI_CHILD bash "$DSHAPE" add --ticket 99 "alpha beta" 2>&1); rc=$?
   expect "an entry under the budget appends" "0" "$rc"
 
   # Restore the fixture: the config back, the journal back to its committed state.
