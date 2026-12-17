@@ -1,0 +1,134 @@
+// Regression guards (#308): the smoke suite runs as parallel parts under a runner that
+// aggregates rc and leg counts, and the fixture-config snapshot/restore pair restores
+// LOUDLY instead of silently consuming a stale backup.
+//
+// What each test prevents:
+//   1. an aggregated run that stays GREEN while a part failed (the aggregation blind spot
+//      that made the monolith's silent restore survivable), or hides WHICH part failed;
+//   2. a leg lost or added between parts without the manifest noticing (the parity gate);
+//   3. the #308 bug class itself: a restore that writes nothing because its backup was
+//      consumed earlier — the entry config must come back after a mid-run dirty;
+//   4. a restore whose failure is silent — a missing snapshot must redden loudly.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const RUNNER = path.join(REPO, "tests", "smoke-runner.sh");
+const LIB = path.join(REPO, "tests", "smoke-lib.sh");
+
+/** Run a command, capturing stdout+stderr and the exit code. */
+function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }): Promise<{ rc: number | null; out: string }> {
+	return new Promise((resolve) => {
+		const child = spawn(cmd, args, { ...opts, stdio: ["ignore", "pipe", "pipe"] });
+		let out = "";
+		child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+		child.stderr.on("data", (d: Buffer) => (out += d.toString()));
+		child.on("exit", (rc) => resolve({ rc, out }));
+	});
+}
+
+/** A fake part that exercises the real lib contract: init, legs, trailer, exit code. */
+function writePart(dir: string, name: string, legs: { ok: boolean; text: string }[]): void {
+	const script = [
+		"#!/usr/bin/env bash",
+		"set -u",
+		`. "${LIB}"`,
+		`smoke_part_init "${name}"`,
+		...legs.map((l) => `${l.ok ? "pass" : "fail"} "${l.text}"`),
+		"smoke_part_done",
+		"",
+	].join("\n");
+	writeFileSync(path.join(dir, `${name}.sh`), script);
+}
+
+function writeManifest(dir: string, entries: [string, number][]): void {
+	writeFileSync(path.join(dir, "manifest"), entries.map(([n, c]) => `${n} ${c}`).join("\n") + "\n");
+}
+
+function makePartsFixture(): { fx: string; parts: string; env: NodeJS.ProcessEnv } {
+	const fx = mkdtempSync(path.join(tmpdir(), "smoke-split-308-"));
+	const parts = path.join(fx, "parts");
+	const tmp = path.join(fx, "tmp");
+	mkdirSync(parts, { recursive: true });
+	mkdirSync(tmp, { recursive: true });
+	return { fx, parts, env: { ...process.env, TMPDIR: tmp } };
+}
+
+test("the runner reddens a single failing part, naming that part's legs", async () => {
+	const { fx, parts, env } = makePartsFixture();
+	writePart(parts, "01-good", [{ ok: true, text: "good leg one" }, { ok: true, text: "good leg two" }]);
+	writePart(parts, "02-bad", [{ ok: true, text: "bad leg ok" }, { ok: false, text: "bad leg that must fail" }]);
+	writeManifest(parts, [["01-good", 2], ["02-bad", 2]]);
+	try {
+		const { rc, out } = await run("bash", [RUNNER, parts], { cwd: REPO, env });
+		assert.notEqual(rc, 0, "one failing part must redden the whole run");
+		assert.match(out, /02-bad/, "the failing part is named");
+		assert.match(out, /FAIL bad leg that must fail/, "the failing part's legs are named");
+		assert.match(out, /PASS good leg one/, "the healthy part's legs survive the report");
+		assert.match(out, /^smoke: 3 passed, 1 failed$/m, "the summary keeps the pinned shape");
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+test("the runner reddens when a part's leg count drifts from the manifest", async () => {
+	const { fx, parts, env } = makePartsFixture();
+	writePart(parts, "01-drift", [{ ok: true, text: "one leg ran" }]);
+	writeManifest(parts, [["01-drift", 3]]);
+	try {
+		const { rc, out } = await run("bash", [RUNNER, parts], { cwd: REPO, env });
+		assert.notEqual(rc, 0, "a lost or unannounced leg must redden the run");
+		assert.match(out, /01-drift/, "the drifting part is named");
+		assert.match(out, /manifest/i, "the report names the manifest as the contract");
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+test("the config snapshot survives a mid-run dirty: the entry config comes back", async () => {
+	const script = `
+set -u
+. "${LIB}"
+d=$(mktemp -d)
+printf '{"base_branch":"main"}' >"$d/.devloop.json"
+cp "$d/.devloop.json" "$d/entry"
+smoke_cfg_snapshot "$d/snap" || { echo SNAPSHOT_FAILED; exit 1; }
+printf '{"base_branch":"DIRTY"}' >"$d/.devloop.json"
+smoke_cfg_restore "$d/snap" || { echo RESTORE_FAILED; exit 1; }
+cmp -s "$d/.devloop.json" "$d/entry" && echo RESTORED_MATCH || echo RESTORE_MISMATCH
+`;
+	const { fx } = makePartsFixture();
+	try {
+		const { rc, out } = await run("bash", ["-c", script], { cwd: fx, env: { ...process.env, TMPDIR: fx } });
+		assert.equal(rc, 0, `the round-trip succeeds (output: ${out})`);
+		assert.match(out, /RESTORED_MATCH/, "the entry config bytes are back after the dirty");
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+test("a restore with no snapshot fails loudly instead of writing nothing", async () => {
+	const script = `
+set -u
+. "${LIB}"
+d=$(mktemp -d)
+printf '{"base_branch":"main"}' >"$d/.devloop.json"
+msg=$(smoke_cfg_restore "$d/no-such-snapshot" 2>&1); rc=$?
+if [ "$rc" -eq 0 ]; then echo SILENT_SUCCESS; exit 1; fi
+printf '%s' "$msg" | grep -qi snapshot || { echo NO_NAMED_SNAPSHOT; exit 1; }
+echo LOUD_FAILURE_OK
+`;
+	const { fx } = makePartsFixture();
+	try {
+		const { rc, out } = await run("bash", ["-c", script], { cwd: fx, env: { ...process.env, TMPDIR: fx } });
+		assert.equal(rc, 0, `the guard itself passes (output: ${out})`);
+		assert.match(out, /LOUD_FAILURE_OK/, "the restore reported a non-zero rc and named the snapshot");
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
