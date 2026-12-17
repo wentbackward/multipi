@@ -596,8 +596,12 @@ core_check() {
 # spurious wake, never a crash). The ledger stance is the same on BOTH readers, case by
 # case. A MISSING ledger books nothing — every terminal is due. A ledger PRESENT BUT
 # UNREADABLE (chmod 000, IO error) reads as NO REPORTS. The jq pipe feeds jq EMPTY stdin
-# (rc 0, zero lines); python returns None. An UNPARSEABLE ledger reads as NO REPORTS the
-# same way: a silenced jq parse error, python None. A PARSEABLE NON-OBJECT ledger (a
+# (rc 0, zero lines); python returns None. A WHOLLY unparseable ledger reads as NO REPORTS
+# on both readers. A PARTIALLY parseable ledger splits: jq STREAMS, so it prints the
+# parseable PREFIX's due terminals, then dies on the trailing junk with stderr silenced.
+# python fails atomically and prints nothing. The split wake is bounded and self-
+# suppressing, and no writer emits the shape: every writer renames atomically
+# (review-269 r2). A PARSEABLE NON-OBJECT ledger (a
 # stray JSON array) folds to {} on BOTH readers — every terminal is due. The fold is
 # parity, not silence (ticket #269). jq first, python3 second (the common.sh rule).
 report_scan() {
@@ -632,9 +636,10 @@ def load_state(p):
         return {}
 def load_ledger(p):
     # The ledger stance mirrors the jq reader. A MISSING ledger reads as {}: every
-    # terminal is due. A ledger present but unreadable or unparseable yields None:
-    # the scan reports NOTHING (the jq path fails silent on the same input) — never
-    # every terminal at once.
+    # terminal is due. A ledger present but unreadable or wholly unparseable yields
+    # None: the scan reports NOTHING — never every terminal at once. A PARTIALLY
+    # parseable ledger splits: python prints nothing, while jq prints the parseable
+    # PREFIX's terminals before its silenced parse error (review-269 r2).
     try:
         with open(p) as f:
             d = json.load(f)
