@@ -28,23 +28,38 @@ expect "heavy.sh: an emptied PATH still reaches the named usage error (pure-buil
 echo "$hout" | grep -qF "usage: heavy.sh" && pass "heavy.sh: the usage line is printed under an empty PATH" ||
   fail "heavy.sh usage under an empty PATH: $hout"
 
-# Three 3-second jobs on two slots: the third must wait for a slot to free.
+# Three 6-second jobs on two slots: the third must wait for a slot to free. The first
+# two START MARKERS are waited on before job 3 launches: under the split's parallel load
+# a wall-clock stagger can reorder the jobs' ends, and the fixture must pin the slot
+# contract (job 3 never overlaps two holders, and it reports the busy state), not the
+# scheduler's order. The 6-second window keeps job 3's slot attempt inside the hold
+# window even under heavy fork storms.
 start=$(date +%s)
-for n in 1 2 3; do
-  bash "$plugin/scripts/heavy.sh" bash -c "echo start $n \$(date +%s) slot \$MULTIPI_SLOT; sleep 3; echo end $n \$(date +%s)" \
+for n in 1 2; do
+  bash "$plugin/scripts/heavy.sh" bash -c "echo start $n \$(date +%s) slot \$MULTIPI_SLOT; sleep 6; echo end $n \$(date +%s)" \
     >"$work/heavy-$n.out" 2>"$work/heavy-$n.err" &
   sleep 0.3
 done
+wait_for 30000 grep -q "^start 1 " "$work/heavy-1.out"
+wait_for 30000 grep -q "^start 2 " "$work/heavy-2.out"
+bash "$plugin/scripts/heavy.sh" bash -c "echo start 3 \$(date +%s) slot \$MULTIPI_SLOT; sleep 6; echo end 3 \$(date +%s)" \
+  >"$work/heavy-3.out" 2>"$work/heavy-3.err" &
 wait
 cat "$work"/heavy-*.out
 grep -q "all 2 slots busy" "$work/heavy-3.err" && pass "third heavy job reports that it waits" ||
   fail "third heavy job did not wait"
 third_start=$(awk '/^start 3/ {print $3}' "$work/heavy-3.out")
 first_end=$(awk '/^end 1/ {print $3}' "$work/heavy-1.out")
-[ -n "$third_start" ] && [ "$third_start" -ge "$first_end" ] &&
-  pass "third heavy job starts only after a slot frees" ||
-  fail "third heavy job started at ${third_start:-?} before the first ended at ${first_end:-?}"
-echo "heavy: 3x3s jobs on 2 slots took $(($(date +%s) - start))s"
+second_end=$(awk '/^end 2/ {print $3}' "$work/heavy-2.out")
+if [ -n "$third_start" ] && [ -n "$first_end" ] && [ -n "$second_end" ]; then
+  earliest_end=$([ "$first_end" -le "$second_end" ] && echo "$first_end" || echo "$second_end")
+  [ "$third_start" -ge "$earliest_end" ] &&
+    pass "third heavy job starts only after a slot frees" ||
+    fail "third heavy job started at $third_start before the earliest of the first two ended at $earliest_end"
+else
+  fail "third heavy job starts only after a slot frees (markers missing: start=${third_start:-?} end1=${first_end:-?} end2=${second_end:-?})"
+fi
+echo "heavy: 3x6s jobs on 2 slots took $(($(date +%s) - start))s"
 
 # --- heavy.sh: a dead holder's lock is FREE (ticket #68 secondary hygiene) ----------
 # The incident's spin was killed mid-hold, leaving the slot lock on disk. (a) flock path:
