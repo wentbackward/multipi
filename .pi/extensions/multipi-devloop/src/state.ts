@@ -146,6 +146,27 @@ export function updateState<T>(stateDir: string, fn: (state: DispatchState) => T
 }
 
 /**
+ * Exclusive read-modify-write that DELETES every entry the predicate matches (ticket #282:
+ * the doctor's dispatch repair). Same lock and atomic write as updateState; the predicate is
+ * RE-EVALUATED under the lock on the freshly read state, so a concurrent writer's newer status
+ * spares an entry that stopped matching between plan and lock. Write-only-on-change: a run
+ * that removes nothing rewrites nothing (the state file's mtime feeds the watchdog's staleness
+ * axes, and a dry run must never create or touch the file). Returns the keys actually removed.
+ */
+export function removeEntries(stateDir: string, isMatched: (key: string, e: DispatchEntry) => boolean): string[] {
+	return lockedJson(stateDir, FILE, () => readState(stateDir), (s) => writeState(stateDir, s), (s) => {
+		const removed: string[] = [];
+		for (const [k, e] of Object.entries(s)) {
+			if (isMatched(k, e)) {
+				delete s[k];
+				removed.push(k);
+			}
+		}
+		return { result: removed, write: removed.length > 0 };
+	});
+}
+
+/**
  * Reclaim dead running entries (ticket #121): a child whose status says `running` but whose
  * pid is dead has crashed out from under the loop (or lost its pid entirely past the spawn
  * grace, the #104 shape). It is reclassified `crashed` with `endedAt` stamped — the slot

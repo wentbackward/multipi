@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { mkdtempSync, writeFileSync, statSync } from "node:fs";
+import { mkdtempSync, writeFileSync, statSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
-import { readState, writeState, updateState, pruneDead, reapDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, FOCUSED_WINDOW_MS, type DispatchEntry, type DispatchState } from "../../extension/src/state.ts";
+import { readState, writeState, updateState, removeEntries, pruneDead, reapDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, FOCUSED_WINDOW_MS, type DispatchEntry, type DispatchState } from "../../extension/src/state.ts";
 
 test("write then read round-trips", () => {
 	const dir = mkdtempSync(path.join(tmpdir(), "st-"));
@@ -220,6 +220,37 @@ test("ackTerminals: a no-op ack does not rewrite the ledger (write-only-on-chang
 });
 
 // --- focused render filter (ticket #167): the default status render keeps current work ----
+
+test("removeEntries deletes only the matched keys and writes only on change (#282)", () => {
+	const dir = mkdtempSync(path.join(tmpdir(), "st-remove-"));
+	const f = path.join(dir, "dispatch.json");
+	const e = (status: DispatchEntry["status"]): DispatchEntry => ({ pid: 1, role: "implementer", worktree: "/w", startedAt: 1, status });
+	writeState(dir, {
+		"104": e("interrupted"),
+		"108": e("crashed"),
+		"162": e("done"), // a done entry is never touched
+		"7": e("crashed"), // an OPEN ticket keeps its entry
+		custom: e("interrupted"), // a non-numeric key has no ticket: no match
+	});
+	// The doctor's predicate: a numeric key whose ticket is closed and whose status is
+	// interrupted or crashed.
+	const closed = new Set(["104", "108", "162"]);
+	const doomed = (k: string, x: DispatchEntry) => /^\d+$/.test(k) && closed.has(k) && (x.status === "interrupted" || x.status === "crashed");
+	const removed = removeEntries(dir, doomed);
+	assert.deepEqual([...removed].sort(), ["104", "108"], "only the matched keys are removed");
+	const rest = readState(dir);
+	assert.deepEqual(Object.keys(rest).sort(), ["162", "7", "custom"], "done, open and keyless entries survive");
+	// Write-only-on-change: a no-match call rewrites nothing (the mtime feeds the watchdog).
+	const before = statSync(f);
+	assert.deepEqual(removeEntries(dir, () => false), []);
+	const after = statSync(f);
+	assert.equal(after.ino, before.ino, "a no-match call leaves the file alone (no rename over it)");
+	assert.equal(after.mtimeMs, before.mtimeMs, "a no-match call does not churn the mtime");
+	// A missing dispatch state reads as empty and stays uncreated (a dry run never writes).
+	const empty = mkdtempSync(path.join(tmpdir(), "st-remove-empty-"));
+	assert.deepEqual(removeEntries(empty, () => true), []);
+	assert.ok(!existsSync(path.join(empty, "dispatch.json")), "no state file is created by a removal that removes nothing");
+});
 
 test("focused filter: running and anomalous terminals are always current work; done only within the window (#167)", () => {
 	const now = 1_000_000_000_000;

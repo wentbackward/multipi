@@ -221,3 +221,16 @@ round stalled the train on a manual operator push.
 `heavy.slots` sized two limits at once: the in-flight implementers and the machine-wide heavy test jobs. The two costs differ. An implementer is a pi child; a heavy job loads the machine. The new `implementers.max` (default `heavy.slots`) is the implementer capacity. `devloop_dispatch`, the stop gate, the board census, the plan-loop ticket review and the ledger slice cap (2 ×) read it. `heavy.slots` is now only the heavy-job limit of `heavy.sh` and the gate.
 
 - **If your project runs this loop:** nothing changes by default — `implementers.max` follows `heavy.slots` until you set it. To run more implementers than heavy jobs, set `implementers.max` above `heavy.slots` in `.devloop.json`.
+
+### The doctor gains a repair pass (#282)
+
+`scripts/doctor.sh --fix` lists the repairs for the loop state outside git, one line each,
+and changes nothing. `--fix --apply` performs them. The repairs: stale labels on closed
+tickets; interrupted/crashed dispatch entries for closed tickets; HANDOFF.md rows for closed
+tickets; detached scratch worktrees with provably safe heads. A live orchestrator session
+holding the state is refused, and the session itself is exempt — skill §0 now runs the apply
+once at session start. When the tracker is unreachable, the tracker repairs skip and the
+worktree repair still runs. The exit codes are in the spec §12 table.
+
+**If your project runs this loop:** no action is required. `--fix` is opt-in, and skill §0
+runs it once at session start.

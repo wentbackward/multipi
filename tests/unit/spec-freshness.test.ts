@@ -112,6 +112,7 @@ test("no loop code uses a label outside the documented vocabulary (drift sweep)"
 
 /** The pinned per-script rc tables, mirroring each script's header (design spec §2.3). */
 const EXIT_CONTRACTS: { script: string; codes: [number, string][] }[] = [
+	{ script: "doctor.sh", codes: [[0, "ready"], [1, "problem"], [0, "completed"], [1, "failed"], [2, "usage"], [3, "refused"]] },
 	{ script: "gate-train.sh", codes: [[0, "green"], [1, "red"], [2, "usage"], [3, "conflict"]] },
 	{
 		script: "merge-train.sh",

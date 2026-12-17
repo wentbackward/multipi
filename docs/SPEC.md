@@ -1148,6 +1148,35 @@ own rc 2. The named scripts remain fully standalone.
   It shows the trend so the operator can raise a one-time cleanup ticket for a file that
   stays bad.
 
+  **The repair pass (ticket #282).** `doctor.sh --fix` lists each repair it would make, one line
+  each, and changes nothing. `doctor.sh --fix --apply` makes them. Plain `doctor.sh` is unchanged.
+  The four repairs:
+
+  1. A lifecycle label (`dl/in-progress`, `dl/in-review`, `dl/approved`, `dl/gated`, `dl/blocked`)
+     on a CLOSED ticket is removed. `dl/merged` is the correct terminal label of a closed ticket
+     and stays.
+  2. A `dispatch.json` entry with status `interrupted` or `crashed` whose ticket is CLOSED is
+     removed. A `done` entry is never touched. The write goes through the extension's own state
+     module. `removeEntries` in `state.ts` holds the same lock the extension uses and renames
+     atomically. A run that removes nothing rewrites nothing — the file's mtime feeds the
+     watchdog's staleness axes.
+  3. A row of the notes-dir `HANDOFF.md` whose first table cell is a CLOSED ticket number is
+     removed. The children table and the board snapshot alike lose their rows. The rest of the
+     document is kept, and the file is rewritten atomically (tmp + rename).
+  4. A registered worktree outside the loop worktree dir is a target when its HEAD is detached.
+     Its commit must be reachable from `origin/<base>` or from a closed ticket's branch. Such a
+     worktree is removed with `git worktree remove --force`, and the incident shape includes a
+     mid-merge worktree. The main checkout, the configured gate worktree and the loop worktree
+     dir are never touched. An unverifiable head is kept — fail closed, the cleanup-worktrees
+     discipline.
+
+  A live orchestrator session holding the state (the sessions registry) refuses the run, naming
+  the pid. The session itself is exempt: skill §0 runs `--fix --apply` at its own session start,
+  and that session is an ancestor of the script. When the tracker is unreachable, repairs 1-3
+  skip with a message. Repair 4 still runs. Its closed-ticket branch leg needs the closed set;
+  origin reachability does not. The exit codes are in §12; skill §0 step 3 runs the apply once
+  per session, before `devloop_status`.
+
 ## 12. Exit-code contracts
 
 Pinned in each script's header and the design spec §2.3; a contract change is a spec change in
@@ -1155,6 +1184,7 @@ BOTH places plus this table (the freshness check scans it).
 
 | Script | Exit codes |
 |---|---|
+| `scripts/doctor.sh` | plain: 0 ready · 1 ≥1 problem. `--fix`: 0 completed — a dry run lists the repairs, an offline skip is not a failure. 1 a repair FAILED to apply, named. 2 usage or config. 3 refused — a live orchestrator session holds the state (pid named) |
 | `scripts/gate-train.sh` | 0 green (train recorded) · 1 red (incl. `gate_setup` failure; log kept) · 2 usage/config · 3 rebase conflict (branch named) |
 | `scripts/merge-train.sh` | 0 all merged · 2 usage/config · 3 replay conflict · 4 tree differs from the gated one (re-gate) · 5 notes file missing · 6 branch changed since the gate · 7 PR not merged / gh failed · 8 not gated green |
 | `scripts/scenario-stage.sh` | 0 green (store off: `scenarios skipped`, still 0) · 1 red (invalid/empty store, failing scenarios) · 2 usage/config |
