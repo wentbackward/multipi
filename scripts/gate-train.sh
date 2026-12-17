@@ -25,7 +25,8 @@
 # archive holds verbatim old journal text, and the skip is that directory and nothing
 # else. Whenever the
 # config's `prose` block is not `false` a BUILT-IN check named `decisions` runs on the stacked train too
-# (ticket #211, spec 2026-12-13-plain-language §7.1): the journal docs/DECISIONS.md is append-only —
+# (ticket #211, spec 2026-12-13-plain-language §7.1): the journal — the RESOLVED
+# docs.decisions path (default docs/DECISIONS.md, ticket #274) — is append-only —
 # green exactly when the train's change to it only adds lines at the end, red naming the first changed
 # old line otherwise; `prose: false` removes it entirely like the prose step; its output lands in
 # $logs/train-decisions.log and a red step joins the failing list. The gate's own git work and every check run with
@@ -145,6 +146,49 @@ if [ -n "$(cfg docs.prd "")" ]; then
   fi
 fi
 
+# --- the decisions-journal surface (ticket #274) -----------------------------------------
+# docs.decisions (default docs/DECISIONS.md) resolves through the ONE resolver (vars-cli
+# path docs.decisions) from the MAIN worktree's config — the same single source the
+# writer, the doctor and docs-archive read. DECISIONS_MODE: active (DECISIONS_REL = the
+# repo-relative journal path, DECISIONS_ARCH = the archive dir beside it) | error (the
+# decisions check reddens naming DECISIONS_ERR — an undeterminable journal path is never
+# a green light — and no conflict rule covers the journal).
+DECISIONS_MODE=active
+DECISIONS_REL=""
+DECISIONS_ERR=""
+DECISIONS_ARCH=""
+if ! command -v node >/dev/null 2>&1; then
+  DECISIONS_MODE=error
+  DECISIONS_ERR="node is not installed — the decisions journal path cannot resolve"
+elif ! dec_src=$(dl_ext_src 2>/dev/null); then
+  DECISIONS_MODE=error
+  DECISIONS_ERR="the extension source (vars-cli.ts) was not found — the decisions journal path cannot resolve"
+else
+  dec_abs=$(cd "$DL_ROOT" && node "$dec_src/vars-cli.ts" path docs.decisions 2>&1); dec_rc=$?
+  if [ "$dec_rc" -ne 0 ]; then
+    DECISIONS_MODE=error
+    DECISIONS_ERR="${dec_abs#multipi: }"
+  else
+    case "$dec_abs" in
+      "$DL_ROOT"/*)
+        DECISIONS_MODE=active
+        DECISIONS_REL=${dec_abs#"$DL_ROOT"/}
+        dec_jdir=$(dirname "$DECISIONS_REL")
+        [ "$dec_jdir" = "." ] && dec_jdir=""
+        DECISIONS_ARCH="${dec_jdir:+$dec_jdir/}archive"
+        ;;
+      /*)
+        DECISIONS_MODE=error
+        DECISIONS_ERR="docs.decisions resolves outside the repository ($dec_abs) — the journal must ride a branch inside it"
+        ;;
+      *)
+        DECISIONS_MODE=error
+        DECISIONS_ERR="docs.decisions resolved to an unexpected form ($dec_abs)"
+        ;;
+    esac
+  fi
+fi
+
 # The train's branch names in stacking order (ticket #176): filled BEFORE each branch stacks,
 # so a rebase-conflict record names the conflicting branch too — "the current/last train".
 stacked=()
@@ -186,7 +230,8 @@ upstream_of() {
 # The rebase step auto-resolves a conflict only when EVERY unmerged file is covered by
 # a deterministic rule; a single uncovered file refuses exactly as before (exit 3,
 # branch named). The rules:
-#   docs/DECISIONS.md — decisions-chronological-union: keep both additions, ordered by
+#   the resolved docs.decisions path (default docs/DECISIONS.md, ticket #274) —
+#     decisions-chronological-union: keep both additions, ordered by
 #     the date line (`- YYYY-MM-DD …`), the lower train branch breaking ties; entries
 #     already present in the shared context collapse (union, not concatenation) — and a
 #     context entry that the upper side rewrote to a same-dated amendment is dropped
@@ -221,10 +266,11 @@ RULE_LEDGER="ledger-row-union"
 # conflict_rule FILE — echo the rule covering FILE, or nothing.
 conflict_rule() {
   case "$1" in
-    docs/DECISIONS.md) printf '%s\n' "$RULE_DECISIONS" ;;
     tests/smoke.sh) printf '%s\n' "$RULE_SMOKE" ;;
     *)
-      if [ "$LEDGER_MODE" = active ] && [ -n "$LEDGER_UNION" ] && [ "$1" = "$LEDGER_REL" ]; then
+      if [ "$DECISIONS_MODE" = active ] && [ -n "$DECISIONS_REL" ] && [ "$1" = "$DECISIONS_REL" ]; then
+        printf '%s\n' "$RULE_DECISIONS"
+      elif [ "$LEDGER_MODE" = active ] && [ -n "$LEDGER_UNION" ] && [ "$1" = "$LEDGER_REL" ]; then
         printf '%s\n' "$RULE_LEDGER"
       fi
       ;;
@@ -866,18 +912,20 @@ else
   [ "$prose_sel_stderr" != /dev/null ] && rm -f "$prose_sel_stderr"
 fi
 
-# The compaction-archive skip (ticket #213): docs-archive.sh moves the OLDEST journal
-# entries VERBATIM to docs/archive/DECISIONS-*.md, and the old text carries banned
+# The compaction-archive skip (ticket #213; derived archive dir, ticket #274):
+# docs-archive.sh moves the OLDEST journal entries VERBATIM to the archive dir beside
+# the journal (<journal-dir>/archive/, DECISIONS-*.md — docs/archive/ with the default
+# path), and the old text carries banned
 # words and over-limit sentences — they are the archive's content, never new prose.
-# Every file under docs/archive/ is dropped from the lint set BEFORE the lint runs.
-# The skip is pinned to that directory (the smoke's legs 5/6 of the #206 section):
+# Every file under that directory is dropped from the lint set BEFORE the lint runs.
+# The skip is pinned to the directory (the smoke's legs 5/6 of the #206 section):
 # the same text at any other path still reddens the check.
 prose_skipped=0
 if [ "$prose_mode" = on ] && [ ${#prose_files[@]} -gt 0 ]; then
   prose_kept=()
   for prose_pf in "${prose_files[@]}"; do
     case $prose_pf in
-      docs/archive/*) prose_skipped=$((prose_skipped + 1)) ;;
+      "$DECISIONS_ARCH"/*) prose_skipped=$((prose_skipped + 1)) ;;
       *) prose_kept+=("$prose_pf") ;;
     esac
   done
@@ -894,7 +942,7 @@ run_prose_step() {
   local n=${#prose_files[@]} out rc=0
   if [ "$n" -eq 0 ]; then
     if [ "$prose_skipped" -gt 0 ]; then
-      echo "prose ok ($prose_skipped docs/archive/ file(s) skipped — the compaction archive holds verbatim old text)"
+      echo "prose ok ($prose_skipped $DECISIONS_ARCH/ file(s) skipped — the compaction archive holds verbatim old text)"
     else
       echo "prose ok (no prose.paths file changed in the train)"
     fi
@@ -905,7 +953,7 @@ run_prose_step() {
   case "$rc" in
     0)
       if [ "$prose_skipped" -gt 0 ]; then
-        echo "prose ok ($n file(s) checked, no findings; $prose_skipped docs/archive/ file(s) skipped)"
+        echo "prose ok ($n file(s) checked, no findings; $prose_skipped $DECISIONS_ARCH/ file(s) skipped)"
       else
         echo "prose ok ($n file(s) checked, no findings)"
       fi
@@ -931,19 +979,19 @@ fi
 
 # --- the built-in decisions step (ticket #211) --------------------------------------
 # A BUILT-IN check named `decisions` riding the SAME on/off as the prose check
-# (plain-language spec §7.1): the journal docs/DECISIONS.md is append-only, and the
-# check is green exactly when the train's change to it only adds lines at the end.
-# A mid-file edit, a deletion or a reorder reddens it, naming the first changed old
-# line — UNLESS the train carries a verified compaction (ticket #212): a red append
-# verdict accepts when the train ADDS docs/archive/DECISIONS-*.md files whose entries,
-# put back in date order, plus the surviving live entries, carry every base entry in
-# order (decisions_compact_ok below; SPEC §14). The base blob comes from the gate's own base
-# ref; the train side is the
-# working-tree file (the train top, checked out here). `docs/DECISIONS.md` absent OR
+# (plain-language spec §7.1): the journal — the RESOLVED docs.decisions path (ticket
+# #274) — is append-only, and the check is green exactly when the train's change to it
+# only adds lines at the end. A mid-file edit, a deletion or a reorder reddens it, naming
+# the first changed old line — UNLESS the train carries a verified compaction (ticket
+# #212): a red append verdict accepts when the train ADDS archive files under the
+# directory beside the journal (decisions_compact_ok below; SPEC §14). The base blob comes
+# from the gate's own base ref; the train side is the
+# working-tree file (the train top, checked out here). The journal absent OR
 # EMPTY on the base passes — there is no old line to preserve, so every line of the
 # train is an append. `prose: false` removes
 # the check entirely (no line, no log file), exactly like the prose step; the
-# undeterminable case (the selector errored) reddens naming the same cause.
+# undeterminable case (the selector errored, or the journal path cannot resolve) reddens
+# naming the same cause.
 # The base blob's EXISTENCE is settled with `git cat-file -e` before the absent/
 # empty green applies (review-211 round 2 finding 2): a present-but-unreadable
 # journal is a crash, never an absent journal — fail-closed.
@@ -952,24 +1000,30 @@ run_decisions_step() {
     echo "decisions: $prose_err"
     return 1
   fi
-  local base_file head_file=docs/DECISIONS.md out
+  # The journal path resolved at the top (ticket #274): an undeterminable path reddens
+  # fail-closed, exactly like an undeterminable selector.
+  if [ "$DECISIONS_MODE" = error ]; then
+    echo "decisions: $DECISIONS_ERR"
+    return 1
+  fi
+  local base_file head_file="$DECISIONS_REL" out
   base_file=$(mktemp) || { echo "decisions: the check could not build its temp file"; return 1; }
-  if ! git cat-file -e "$DL_REMOTE/$DL_BASE:docs/DECISIONS.md" 2>/dev/null; then
+  if ! git cat-file -e "$DL_REMOTE/$DL_BASE:$DECISIONS_REL" 2>/dev/null; then
     # Absent on the base: there is no old line to preserve, so every train line
     # is an append.
     rm -f "$base_file"
     if [ -e "$head_file" ]; then
-      echo "decisions ok (docs/DECISIONS.md is new on the base — every line is an append)"
+      echo "decisions ok ($DECISIONS_REL is new on the base — every line is an append)"
     else
-      echo "decisions ok (no docs/DECISIONS.md in the train)"
+      echo "decisions ok (no $DECISIONS_REL in the train)"
     fi
     return 0
   fi
-  if ! git show "$DL_REMOTE/$DL_BASE:docs/DECISIONS.md" >"$base_file" 2>/dev/null; then
+  if ! git show "$DL_REMOTE/$DL_BASE:$DECISIONS_REL" >"$base_file" 2>/dev/null; then
     # The path EXISTS on the base but could not be read: undeterminable, not
     # absent. An object-store crash must never green the check (review-211
     # round 2 finding 2 — the fail-open posture the old folded condition carried).
-    echo "decisions: docs/DECISIONS.md exists on $DL_REMOTE/$DL_BASE but could not be read — the check is undeterminable (fail-closed)"
+    echo "decisions: $DECISIONS_REL exists on $DL_REMOTE/$DL_BASE but could not be read — the check is undeterminable (fail-closed)"
     rm -f "$base_file"
     return 1
   fi
@@ -980,15 +1034,15 @@ run_decisions_step() {
     # The guard keeps "green exactly when only appends" true in that state.
     rm -f "$base_file"
     if [ -e "$head_file" ]; then
-      echo "decisions ok (docs/DECISIONS.md is empty on the base — every line is an append)"
+      echo "decisions ok ($DECISIONS_REL is empty on the base — every line is an append)"
     else
-      echo "decisions ok (no docs/DECISIONS.md in the train)"
+      echo "decisions ok (no $DECISIONS_REL in the train)"
     fi
     return 0
   fi
   if [ ! -e "$head_file" ]; then
     rm -f "$base_file"
-    echo "decisions: the train deleted docs/DECISIONS.md — the journal is append-only (scripts/decision.sh)"
+    echo "decisions: the train deleted $DECISIONS_REL — the journal is append-only (scripts/decision.sh)"
     return 1
   fi
   # The first changed old line: the first line where base and train-top differ, or the
@@ -1016,26 +1070,27 @@ run_decisions_step() {
   esac
   if [ -n "$compact_ok" ]; then
     rm -f "$base_file"
-    echo "decisions ok (the train compacted docs/DECISIONS.md — every base entry survives in the archive files the train adds, in order)"
+    echo "decisions ok (the train compacted $DECISIONS_REL — every base entry survives in the archive files the train adds, in order)"
     return 0
   fi
   case "$out" in
     *" c")
       rm -f "$base_file"
-      echo "decisions: the train changed docs/DECISIONS.md at old line ${out%% *} — the journal is append-only (scripts/decision.sh)"
+      echo "decisions: the train changed $DECISIONS_REL at old line ${out%% *} — the journal is append-only (scripts/decision.sh)"
       return 1 ;;
     *" r")
       rm -f "$base_file"
-      echo "decisions: the train removed docs/DECISIONS.md old line ${out%% *} — the journal is append-only (scripts/decision.sh)"
+      echo "decisions: the train removed $DECISIONS_REL old line ${out%% *} — the journal is append-only (scripts/decision.sh)"
       return 1 ;;
   esac
   rm -f "$base_file"
-  echo "decisions ok (the train only appends to docs/DECISIONS.md)"
+  echo "decisions ok (the train only appends to $DECISIONS_REL)"
   return 0
 }
 # decisions_compact_ok BASE_FILE — the compaction leg of the decisions check (ticket
-# #212). Green exactly when the train ADDS at least one docs/archive/DECISIONS-*.md
-# file AND the entries of those archives — put back in filename-date order, the name
+# #212; derived archive dir, ticket #274). Green exactly when the train ADDS at least
+# one archive file under the directory beside the journal (DECISIONS-*.md) AND the
+# entries of those archives — put back in filename-date order, the name
 # breaking ties, a name the script did not mint sorting first — followed by the
 # surviving entries of the train-top journal, carry every entry of the base journal IN
 # ORDER (a prefix of the reconstruction). Entries appended at the tail of the same
@@ -1043,10 +1098,10 @@ run_decisions_step() {
 # reconstruction. A dropped or altered old entry breaks the prefix and stays red. No
 # added archive is no compaction: the caller keeps leg one's verdict.
 decisions_compact_ok() {
-  local base_file=$1 head_file=docs/DECISIONS.md f date comb bfile rc
+  local base_file=$1 head_file="$DECISIONS_REL" f date comb bfile rest rc
   local -a archives=()
   # The archive files the train ADDS: present on the train top, absent on the base.
-  for f in docs/archive/DECISIONS-*.md; do
+  for f in "$DECISIONS_ARCH"/DECISIONS-*.md; do
     [ -e "$f" ] || continue
     git cat-file -e "$DL_REMOTE/$DL_BASE:$f" 2>/dev/null && continue
     archives+=("$f")
@@ -1056,7 +1111,8 @@ decisions_compact_ok() {
   # hand-minted names read 0000-00-00 and sort first, deterministically).
   local sorted
   sorted=$(for f in "${archives[@]}"; do
-    date=$(printf '%s\n' "$f" | sed -E 's#^docs/archive/DECISIONS-([0-9]{4}-[0-9]{2}-[0-9]{2})--.*#\1#')
+    rest=${f#"$DECISIONS_ARCH"/DECISIONS-}
+    date=${rest%%--*}
     case $date in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) date=0000-00-00 ;; esac
     printf '%s\t%s\n' "$date" "$f"
   done | LC_ALL=C sort -t$'\t' -k1,1 -k2,2 | cut -f2-)
