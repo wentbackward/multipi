@@ -463,6 +463,23 @@ test("dispatch refuses the (slots+1)-th concurrent implementer and lists in-flig
 	} finally { fx.cleanup(); }
 });
 
+test("dispatch capacity follows implementers.max, not heavy.slots", async () => {
+	// Regression guard (#287): with implementers.max=1 the capacity is 1 even though
+	// heavy.slots=2 — reading heavy.slots here would let a second implementer through.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", heavy: { slots: 2 }, implementers: { max: 1 } }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const state = ctx.stateDir;
+		mkdirSync(state, { recursive: true });
+		const mk = (k: string, br: string) => ({ pid: process.pid, role: "implementer", branch: br, worktree: `/wt/${k}`, startedAt: 1, status: "running" });
+		writeFileSync(path.join(state, "dispatch.json"), JSON.stringify({ "11": mk("11", "feat/11-a") }));
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: 13 });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), /capacity full: 1\/1/);
+	} finally { fx.cleanup(); }
+});
+
 test("cancel marks the entry interrupted and kills via the controller registry (fake slow child)", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
 	setupEnv(fx);
@@ -3419,6 +3436,19 @@ test("plan loop: ticket review per ticket, then plan review, then APPROVED; plan
 		const ok = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
 		assert.ok(!/plan-pending/.test(textOf(ok)), textOf(ok));
 		if (!ok.isError) await waitTerminal(ctx, String(n));
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: the ticket-review pool is sized by implementers.max, not heavy.slots", async () => {
+	// Regression guard (#287): the plan-loop ticket review runs model children, so its
+	// pool reads implementers.max (3 here) while heavy.slots stays the job limit (2).
+	const fx = planFixture({ heavy: { slots: 2 }, implementers: { max: 3 } });
+	try {
+		const ctx = ctxWithAgents(fx);
+		createIssue(fx, "Store notes");
+		await runAnalyst(fx, ctx, PLAN_GOOD);
+		const receipt = await runPlanStage(fx, ctx, "ticket-review", SCORE_OK(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		assert.match(receipt, /2 ticket review\(s\), at most 3 at a time/);
 	} finally { fx.cleanup(); }
 });
 
