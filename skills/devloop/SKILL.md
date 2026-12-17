@@ -18,10 +18,14 @@ and act on them.
    (`git show origin/<base>:<path>`). The ledger is the ground truth of the build: `[x]`
    rows are BUILT, numbered rows are TICKETED, unnumbered `- [ ]` rows are the GAP.
    The labels, `dispatch.json` and `HANDOFF.md` then describe only the work IN FLIGHT.
-   No ledger on the base means no seed yet — run the Phase 0 self-seeding (step 7),
+   No ledger on the base means no seed yet — run the Phase 0 self-seeding (step 8),
    then drive the next slice per §1.1's ledger slicing.
 2. Read `AGENTS.md`, the spec it names, `.devloop.json`, `docs/DECISIONS.md` and the repo's spec docs.
-3. `devloop_status` — in-flight children, open tickets with their `dl/` labels, capacity, last green
+3. **Loop-state repair:** run `scripts/doctor.sh --fix --apply` once (ticket #282). It repairs the
+   loop state outside git: stale lifecycle labels on closed tickets, dead dispatch entries, handoff
+   rows for closed tickets, detached scratch worktrees. It refuses while another live session holds
+   the state. rc 2 means the config is missing or broken — the devloop-setup step below handles it.
+4. `devloop_status` — in-flight children, open tickets with their `dl/` labels, capacity, last green
    gate. It RECONCILES as it runs: a child whose pid is dead is re-marked `crashed` (its slot frees
    and a re-dispatch is allowed — a "refused: already running" after a lost report means the child
    died unannounced), and children that finished since your last status are listed under
@@ -30,15 +34,15 @@ and act on them.
    with a live worktree → re-dispatch; `no-status` (the child ended normally, but its report has
    no valid STATUS line and its work did not prove the run) → read the report, then re-dispatch. Then `git worktree list`
    and `git fetch` for anything the state file misses.
-4. **Handoff:** if `HANDOFF.md` exists in the loop notes dir, read it — the loop was paused by the
+5. **Handoff:** if `HANDOFF.md` exists in the loop notes dir, read it — the loop was paused by the
    operator. Re-dispatch the listed interrupted children (same ticket -> same worktree; their
    committed and uncommitted work is intact) and continue the pipeline from the labels.
-5. Recover: a child marked `crashed`/`interrupted`/`no-status` with a live worktree is a RE-DISPATCH (it resumes
+6. Recover: a child marked `crashed`/`interrupted`/`no-status` with a live worktree is a RE-DISPATCH (it resumes
    from git state). A ticket labelled `dl/in-review` with a green branch is ready for the reviewer.
    A gated-but-unmerged train may be mergeable now.
-6. If `.devloop.json` is missing or `scripts/doctor.sh` reports MISSING items, run the `devloop-setup`
+7. If `.devloop.json` is missing or `scripts/doctor.sh` reports MISSING items, run the `devloop-setup`
    skill before anything else.
-7. **Self-seeding (Phase 0):** if there are NO open tickets and the spec named by `AGENTS.md`
+8. **Self-seeding (Phase 0):** if there are NO open tickets and the spec named by `AGENTS.md`
    exists, the loop seeds itself. Dispatch the analyst on the spec (§1.1), raise the tickets it
    plans, and continue. The user never has to pre-populate the board.
 
@@ -410,7 +414,7 @@ and where, and stop ONLY then.
 - **Pausing:** when the user asks to pause, stop, or checkpoint the loop, call `devloop_pause`:
   it interrupts every running child (worktrees kept), writes `HANDOFF.md` (per-child positions
   plus the board snapshot), and comments each interrupted ticket. Then settle — a fresh session
-  resumes from the handoff (step 0.4). It is also a safe checkpoint before an expected
+  resumes from the handoff (step 0.5). It is also a safe checkpoint before an expected
   interruption (lunch, overnight, laptop lid).
 - A requirement changes while a child runs: edit the ISSUE first (the child re-reads it on resume),
   then cancel, then re-dispatch. There is no live messaging into a running child.
