@@ -238,7 +238,7 @@ test("analyst brief: the first-slice mode states ONLY the first-slice rule, with
 	assert.ok(brief.includes("out of scope: <reason>"), "the excluded-heading form");
 	assert.ok(brief.includes("one `Ledger:` line per named row"), "the Ledger: grammar");
 	assert.ok(brief.includes("Ledger: none"), "the exception form");
-	assert.ok(brief.includes("at most 8 tickets"), "the slice cap is 2 × heavy.slots");
+	assert.ok(brief.includes("at most 8 tickets"), "the slice cap is 2 × implementers.max");
 	assert.ok(!/coverage/i.test(brief), "the coverage rule stepped aside for the ledger");
 });
 
@@ -250,7 +250,7 @@ test("analyst brief: the later-slice mode states ONLY the later-slice rule, with
 	assert.ok(!brief.includes("One entry per PRD heading"), "a later slice must not carry the section");
 	assert.ok(!brief.includes("out of scope: <reason>"), "no section format at all");
 	assert.ok(brief.includes("one `Ledger:` line per named row"), "the grammar is required on every slice");
-	assert.ok(/at most 4 tickets/i.test(brief), "the slice cap is 2 × heavy.slots");
+	assert.ok(/at most 4 tickets/i.test(brief), "the slice cap is 2 × implementers.max");
 });
 
 test("analyst brief: a focus dispatch carries no ledger material — no sentence, no slice rule, no format block", () => {
