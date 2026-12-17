@@ -28,8 +28,10 @@ function exitCode(child: ReturnType<typeof spawn>): Promise<number | null> {
 test("heavy.sh sizes the queue from heavy.slots and ignores implementers.max", async () => {
 	// Config: heavy.slots=2, implementers.max=1. If heavy.sh honoured implementers.max the
 	// queue would clamp to ONE job and job B could not overlap job A. Job A holds its slot
-	// for 2 s; B must start (and finish) INSIDE that window — the overlap proves the queue
-	// holds heavy.slots jobs. The lock dir and TMPDIR are fixture-local: the run touches
+	// for 5 s; B must start (and finish) INSIDE that window — the overlap proves the queue
+	// holds heavy.slots jobs. The 5 s hold widens the overlap window fivefold over the 1 s
+	// poll latency (#299): a loaded batch-gate machine cannot expire it before B starts.
+	// The lock dir and TMPDIR are fixture-local: the run touches
 	// nothing of the machine's (no shared slot locks, no stray pytest base dirs).
 	const fx = makeFixture(JSON.stringify({
 		base_branch: "main",
@@ -47,7 +49,7 @@ test("heavy.sh sizes the queue from heavy.slots and ignores implementers.max", a
 	mkdirSync(env.TMPDIR, { recursive: true });
 	const run = (script: string) => spawn("bash", [HEAVY_SH, "bash", "-c", script], { cwd: fx.repo, env, stdio: "ignore" });
 	try {
-		const a = run(`touch "$FLAG_DIR/a.start"; sleep 2; touch "$FLAG_DIR/a.end"`);
+		const a = run(`touch "$FLAG_DIR/a.start"; sleep 5; touch "$FLAG_DIR/a.end"`);
 		waitForFile(path.join(flags, "a.start"), 10_000);
 		const b = run(`touch "$FLAG_DIR/b.start"; touch "$FLAG_DIR/b.end"`);
 		waitForFile(path.join(flags, "b.start"), 10_000);
