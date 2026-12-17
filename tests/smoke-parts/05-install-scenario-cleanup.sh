@@ -1,0 +1,1041 @@
+#!/usr/bin/env bash
+# tests/smoke-parts/05-install-scenario-cleanup.sh — install.sh ownership, the extension runtime, scenario-stage.sh and cleanup-worktrees.sh.
+# Migrated verbatim from the tests/smoke.sh monolith by #308; the legs are unchanged.
+# $plugin / $work / $smoke_real_git are set by smoke_part_init (smoke-lib.sh); the checker
+# cannot see assignments across the source boundary — the SC2154 wiki's own remedy applies.
+# shellcheck disable=SC2154
+set -u
+. "${BASH_SOURCE[0]%/*}/../smoke-lib.sh"
+smoke_part_init "05-install-scenario-cleanup"
+smoke_seed_project
+
+# --- install.sh: the extension package.json is installer-owned (#37) --------
+# A stale npm-init'd type:commonjs manifest in the target's extension dir used
+# to SURVIVE the sync (the best-effort copy pointed at a source file that does
+# not exist), forcing CJS parsing of the ESM .ts sources and silently disabling
+# the factory report. The installer now OWNS the manifest: it rewrites it on
+# every sync, fresh install and upgrade alike.
+INSTALL_PROJ="$work/installproj"
+git init -q "$INSTALL_PROJ"
+mkdir -p "$INSTALL_PROJ/.pi/extensions/multipi-devloop"
+printf '{\n  "name": "multipi-devloop",\n  "version": "0.0.1",\n  "type": "commonjs"\n}\n' \
+  >"$INSTALL_PROJ/.pi/extensions/multipi-devloop/package.json"
+bash "$plugin/scripts/install.sh" "$INSTALL_PROJ" >/dev/null 2>&1 &&
+  pass "install runs over a target with a pre-existing extension dir" ||
+  fail "install failed over a pre-existing extension dir"
+MANIFEST="$INSTALL_PROJ/.pi/extensions/multipi-devloop/package.json"
+grep -q '"type": "module"' "$MANIFEST" &&
+  pass "a stale type:commonjs manifest is rewritten to type:module" ||
+  fail "the stale type:commonjs manifest survived the install"
+grep -q '"type": "commonjs"' "$MANIFEST" &&
+  fail "a commonjs declaration survived the install" || pass "no commonjs declaration remains"
+grep -q 'typebox' "$MANIFEST" && grep -q '@earendil-works/pi-coding-agent' "$MANIFEST" &&
+  pass "the owned manifest carries the two extension deps" ||
+  fail "the owned manifest is missing an extension dep"
+# Fresh install (no pre-existing manifest) writes the same owned ESM bytes.
+rm -rf "$INSTALL_PROJ"
+git init -q "$INSTALL_PROJ"
+bash "$plugin/scripts/install.sh" "$INSTALL_PROJ" >/dev/null 2>&1
+grep -q '"type": "module"' "$MANIFEST" &&
+  pass "a fresh install writes the ESM manifest" ||
+  fail "a fresh install wrote no ESM manifest"
+# doctor IN THE INSTALLED TARGET computes the factory report from the installed
+# copy (candidate 1), so the owned manifest is what keeps the factory line alive.
+cat >"$INSTALL_PROJ/.devloop.json" <<'EOF'
+{
+  "base_branch": "main",
+  "checks": [{"name": "unit", "command": "true"}]
+}
+EOF
+git -C "$INSTALL_PROJ" remote add origin "$work/origin.git"
+# A git WORKTREE (a .git file, not a directory) is a valid target: the dogfood
+# checkouts themselves are worktrees, and an installer that refuses them cannot
+# upgrade its own instance.
+( cd "$INSTALL_PROJ" && git add -A >/dev/null && git commit -qm "chore: installed" )
+git -C "$INSTALL_PROJ" worktree add -q "$work/installwt"
+bash "$plugin/scripts/install.sh" "$work/installwt" >/dev/null 2>&1 &&
+  pass "install runs over a worktree target (.git file)" ||
+  fail "install refused a worktree target"
+grep -q '"type": "module"' "$work/installwt/.pi/extensions/multipi-devloop/package.json" &&
+  pass "the worktree target receives the owned ESM manifest" ||
+  fail "no owned ESM manifest in the worktree target"
+git -C "$INSTALL_PROJ" worktree remove --force "$work/installwt"
+out=$(cd "$INSTALL_PROJ" && bash "$plugin/scripts/doctor.sh" 2>&1)
+echo "$out" | grep -qF "factory collaborative, scenarios off (default)" &&
+  pass "doctor prints the factory line in the installed target" ||
+  fail "no factory line in the installed target (got: $(echo "$out" | grep -F 'factory' || echo '<no factory line at all>'))"
+rm -rf "$INSTALL_PROJ"
+
+# --- doctor.sh: extension runtime -------------------------------------------
+# Stub the installed extension and a stub node_modules (offline stand-ins for the
+# real packages; doctor must only see that they resolve).
+EXT=.pi/extensions/multipi-devloop
+mkdir -p "$EXT" node_modules
+echo 'export default function () {}; ' >"$EXT/index.ts"
+stub_pkg() { # stub_pkg DIR: a minimal importable package
+  local dir="node_modules$1"
+  mkdir -p "$dir"
+  printf '{"name":"%s","version":"0.0.0","main":"index.js"}' "$1" >"$dir/package.json"
+  echo 'module.exports = {}; ' >"$dir/index.js"
+}
+
+# All present: one ok line (with the node version) and the run stays healthy.
+stub_pkg /typebox
+stub_pkg /@earendil-works/pi-coding-agent
+out=$(bash "$plugin/scripts/doctor.sh" 2>&1)
+rc=$?
+echo "$out"
+expect "doctor stays ready when the extension runtime is complete" "0" "$rc"
+echo "$out" | grep -q "doctor: ready" && pass "extension runtime adds no problems" ||
+  fail "doctor not ready with the extension runtime complete"
+echo "$out" | grep -Eq "ok      extension runtime \(node v[^,]+, typebox, pi-coding-agent\)" &&
+  pass "doctor prints the extension runtime ok line" ||
+  fail "no extension runtime ok line (want: ok  extension runtime (node v..., typebox, pi-coding-agent))"
+
+# One package missing: exactly that one is named, with the npm remedy, exit non-zero.
+rm -rf node_modules/@earendil-works
+out=$(bash "$plugin/scripts/doctor.sh" 2>&1)
+rc=$?
+echo "$out"
+[ "$rc" -ne 0 ] && pass "doctor fails with one extension package missing" ||
+  fail "doctor passed with one extension package missing"
+[ "$(echo "$out" | grep -c '^MISSING')" = 1 ] && pass "only the missing package is flagged" ||
+  fail "expected exactly one MISSING line"
+echo "$out" | grep -q "^MISSING @earendil-works/pi-coding-agent" &&
+  pass "doctor names the one missing package" || fail "the missing package was not named"
+echo "$out" | grep -q "cannot be loaded from .pi/extensions/multipi-devloop" &&
+  pass "missing package line carries the load wording" ||
+  fail "missing package line lacks the load wording (want: 'cannot be loaded')"
+echo "$out" | grep -q "cannot be resolved" &&
+  fail "stale resolution wording in the missing package line" ||
+  pass "no stale resolution wording in the missing package line"
+echo "$out" | grep -q "npm i -D typebox @earendil-works/pi-coding-agent" &&
+  pass "doctor offers the npm remedy" || fail "no npm remedy"
+
+# Both packages missing: each gets its own MISSING line.
+rm -rf node_modules
+out=$(bash "$plugin/scripts/doctor.sh" 2>&1)
+rc=$?
+echo "$out"
+[ "$rc" -ne 0 ] && pass "doctor fails when both extension packages are missing" ||
+  fail "doctor passed with both extension packages missing"
+[ "$(echo "$out" | grep -c '^MISSING')" = 2 ] && pass "each missing package gets its own MISSING line" ||
+  fail "expected two MISSING lines"
+echo "$out" | grep -q "^MISSING typebox" && pass "doctor names typebox (both missing)" ||
+  fail "typebox not named (both missing)"
+echo "$out" | grep -q "^MISSING @earendil-works/pi-coding-agent" &&
+  pass "doctor names pi-coding-agent (both missing)" ||
+  fail "pi-coding-agent not named (both missing)"
+echo "$out" | grep -q "doctor: 2 problem(s)" && pass "problem tally counts the missing packages" ||
+  fail "problem tally does not count the missing packages"
+
+# A dependency that crashes the probe must not yield a false ok line: nothing was verified.
+mkdir -p node_modules/typebox
+printf '{"name":"typebox","version":"0.0.0","main":"index.js"}' >node_modules/typebox/package.json
+echo 'process.exit(1); ' >node_modules/typebox/index.js
+out=$(bash "$plugin/scripts/doctor.sh" 2>&1)
+rc=$?
+echo "$out"
+[ "$rc" -ne 0 ] && pass "doctor fails when a dependency crashes the runtime probe" ||
+  fail "doctor passed although a dependency crashed the probe"
+echo "$out" | grep -q '^ok      extension runtime' &&
+  fail "false ok line from a crashed probe" ||
+  pass "no false ok line when the probe crashes"
+echo "$out" | grep -q '^MISSING extension runtime' &&
+  pass "crashed probe is reported as a MISSING line" ||
+  fail "crashed probe was not reported as MISSING"
+
+# A package that RESOLVES but throws at evaluation: the probe's import rejects,
+# so the package is named — with the LOAD wording (resolution was not what failed).
+mkdir -p node_modules/typebox
+printf '{"name":"typebox","version":"0.0.0","main":"index.js"}' >node_modules/typebox/package.json
+echo 'throw new Error("evaluation failed"); ' >node_modules/typebox/index.js
+stub_pkg /@earendil-works/pi-coding-agent
+out=$(bash "$plugin/scripts/doctor.sh" 2>&1)
+rc=$?
+echo "$out"
+[ "$rc" -ne 0 ] && pass "doctor fails when a package throws at evaluation" ||
+  fail "doctor passed although a package threw at evaluation"
+[ "$(echo "$out" | grep -c '^MISSING')" = 1 ] &&
+  pass "eval-time throw flags exactly one problem" ||
+  fail "expected exactly one MISSING line for the eval-time throw"
+echo "$out" | grep -q "^MISSING typebox" &&
+  pass "eval-time throw names the throwing package" ||
+  fail "eval-time throw did not name the package"
+echo "$out" | grep -q "cannot be loaded from .pi/extensions/multipi-devloop" &&
+  pass "eval-time failure carries the load wording" ||
+  fail "eval-time failure missing the load wording (want: 'cannot be loaded')"
+echo "$out" | grep -q "cannot be resolved" &&
+  fail "stale resolution wording remains beside the eval-time throw" ||
+  pass "no stale resolution wording beside the eval-time throw"
+echo "$out" | grep -q '^ok      extension runtime' &&
+  fail "false ok line when a package throws at evaluation" ||
+  pass "no false ok line for the eval-time throw"
+
+# A dependency that prints noise but resolves must stay healthy: doctor reads only its own
+# verdict lines, not the imported package's side effects.
+mkdir -p node_modules/typebox
+printf '{"name":"typebox","version":"0.0.0","main":"index.js"}' >node_modules/typebox/package.json
+echo 'console.log("hello"); module.exports = {}; ' >node_modules/typebox/index.js
+stub_pkg /@earendil-works/pi-coding-agent
+out=$(bash "$plugin/scripts/doctor.sh" 2>&1)
+rc=$?
+echo "$out"
+expect "doctor stays ready when a dependency prints during import" "0" "$rc"
+echo "$out" | grep -q "doctor: ready" && pass "noisy-but-resolving import adds no problems" ||
+  fail "noisy-but-resolving import broke the run"
+echo "$out" | grep -Eq "ok      extension runtime \(node v[^,]+, typebox, pi-coding-agent\)" &&
+  pass "noisy-but-resolving import still yields the ok line" ||
+  fail "no ok line although the import succeeded"
+echo "$out" | grep -q '^MISSING' &&
+  fail "noise from a successful import was flagged as MISSING" ||
+  pass "no MISSING line from a noisy import"
+echo "$out" | grep -q 'hello' &&
+  fail "dependency noise leaked into doctor output" ||
+  pass "dependency noise does not leak into doctor output"
+
+# A dependency that prints then hard-crashes (unreachable even by try/catch) plus a genuinely
+# missing package: doctor must name the real miss AND flag the probe, and must not mistake
+# the crashed dependency's output for a missing package name.
+rm -rf node_modules
+mkdir -p node_modules/@earendil-works/pi-coding-agent
+printf '{"name":"@earendil-works/pi-coding-agent","version":"0.0.0","main":"index.js"}' \
+  >node_modules/@earendil-works/pi-coding-agent/package.json
+echo 'console.log("boom"); process.exit(1); ' >node_modules/@earendil-works/pi-coding-agent/index.js
+out=$(bash "$plugin/scripts/doctor.sh" 2>&1)
+rc=$?
+echo "$out"
+[ "$rc" -ne 0 ] && pass "doctor fails when a dependency prints then hard-crashes" ||
+  fail "doctor passed although a dependency crashed the probe mid-run"
+echo "$out" | grep -q '^MISSING typebox' &&
+  pass "genuinely missing package is still named beside the crashed probe" ||
+  fail "genuinely missing package was lost when the probe crashed"
+echo "$out" | grep -q '^MISSING extension runtime' &&
+  pass "mid-run crash is reported as a probe MISSING line" ||
+  fail "mid-run crash was not reported as a probe MISSING line"
+echo "$out" | grep -q '^MISSING boom' &&
+  fail "dependency output was mistaken for a missing package" ||
+  pass "dependency output is not mistaken for a missing package"
+echo "$out" | grep -q '^ok      extension runtime' &&
+  fail "false ok line from a mid-run crashed probe" ||
+  pass "no false ok line when the probe crashes mid-run"
+[ "$(echo "$out" | grep -c '^MISSING')" = 2 ] &&
+  pass "exactly two problems: the real miss and the probe" ||
+  fail "expected exactly two MISSING lines (package + probe)"
+
+# node not on PATH: named, and the run fails even with the packages present.
+stub_pkg /typebox
+stub_pkg /@earendil-works/pi-coding-agent
+# Split PATH into dirs (quoted); collect the ones that put node on PATH.
+IFS=: read -ra path_dirs <<<"$PATH"
+node_dirs=()
+for d in "${path_dirs[@]}"; do [ -x "$d/node" ] && node_dirs+=("$d"); done
+[ "${#node_dirs[@]}" -gt 0 ] || { echo "smoke: no node on PATH; cannot test the node-missing case"; exit 1; }
+# path_nonode: the same dirs minus the node-bearing ones.
+path_nonode=""
+for d in "${path_dirs[@]}"; do
+  skip=0
+  for nd in "${node_dirs[@]}"; do [ "$d" = "$nd" ] && skip=1; done
+  [ "$skip" -ne 1 ] && path_nonode+="${path_nonode:+:}$d"
+done
+mkdir -p "$work/bin-nonode"
+# Re-provide what doctor.sh, common.sh and fake-gh need under the filtered PATH, deriving
+# each location from `command -v` (no hardcoded bin dirs); node itself is left out.
+# #68: git comes from the shared resolution, NOT `command -v` — under a dogfood-armed PATH
+# the latter is the shim itself, and the symlanted shim loses its lib (broken install).
+for tool in env bash sh jq python3 cut dirname basename realpath mkdir; do
+  d=$(command -v "$tool" 2>/dev/null) || continue
+  ln -sf "$d" "$work/bin-nonode/$tool"
+done
+ln -sf "$smoke_real_git" "$work/bin-nonode/git"
+ln -sf "$work/bin/gh" "$work/bin-nonode/gh"
+out=$(PATH="$work/bin-nonode:$path_nonode" bash "$plugin/scripts/doctor.sh" 2>&1)
+rc=$?
+echo "$out"
+[ "$rc" -ne 0 ] && pass "doctor fails when node is not on PATH" ||
+  fail "doctor passed without node on PATH"
+echo "$out" | grep -q "^MISSING node" && pass "doctor names the missing node" ||
+  fail "node not named"
+echo "$out" | grep -q "extension runtime" &&
+  fail "doctor printed the runtime ok line without node" ||
+  pass "no false ok line without node"
+
+# A node on PATH that is itself broken (#!/bin/sh, exit 1): the probe cannot run,
+# so no ok line, the probe problem line is present (reporting the node exit),
+# and the run fails.
+mkdir -p "$work/bin-badnode"
+printf '#!/bin/sh\nexit 1\n' >"$work/bin-badnode/node"
+chmod +x "$work/bin-badnode/node"
+out=$(PATH="$work/bin-badnode:$PATH" bash "$plugin/scripts/doctor.sh" 2>&1)
+rc=$?
+echo "$out"
+[ "$rc" -ne 0 ] && pass "doctor fails when node on PATH is broken" ||
+  fail "doctor passed with a broken node on PATH"
+echo "$out" | grep -q '^ok      extension runtime' &&
+  fail "false ok line from a broken node" ||
+  pass "no false ok line when node on PATH is broken"
+echo "$out" | grep -q '^MISSING extension runtime probe (import check did not run cleanly; node exit 1)' &&
+  pass "broken node yields the probe problem line" ||
+  fail "broken node missing the probe problem line (want: MISSING extension runtime probe ... node exit 1)"
+
+rm -rf "$EXT" node_modules "$work/bin-nonode" "$work/bin-badnode"
+
+# --- scenario-stage.sh (dark-factory spec §5) ------------------------------------
+# The stage is a script that decides green/red itself: run the system in its own process
+# group (first line = target), judge every scenario with a CANNED bash judge (deterministic,
+# no network), rejudge once (better run counts), seal, score. The leak sentinels in the
+# scenario bodies and judge evidence must never reach the stage's stdout.
+store_dir="$work/home/project/scenarios"
+rm -rf "$store_dir" && mkdir -p "$store_dir" "$work/judge-rules"
+ss_logs="$work/home/project/logs"
+
+# write_ss FILE ID TITLE REQUIRED: a scenario file whose body carries the leak sentinel.
+write_ss() {
+  printf -- '---\nid: %s\ntitle: %s\nrequired: %s\n---\n## Steps\ndo the SENTINEL-SCENE-13 thing\n' "$2" "$3" "$4" >"$store_dir/$1"
+}
+
+# ss_cfg RUNCMD [JUDGECMD [JUDGE_SECS [RUN_SECS [SEALED]]]]: a project config whose scenarios
+# block drives the stage. An empty JUDGECMD omits the judge key (default pi judge).
+ss_cfg() {
+  local js=${3:-5} rs=${4:-5} seal=${5:-0} judge_entry=""
+  [ -n "${2:-}" ] && judge_entry=", \"judge\": \"$2\""
+  cat >.devloop.json <<EOF
+{
+  "base_branch": "main",
+  "fast_check": "test ! -e fast-fail",
+  "checks": [{"name": "unit", "command": "./check.sh", "summary": "passed|failed"}],
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "scenarios": {"run_seconds": $rs, "judge_seconds": $js, "pass": 0.8, "min_satisfaction": 0.9, "sealed": $seal, "run": "$1"$judge_entry}
+}
+EOF
+}
+
+# Canned judge: deterministic verdicts keyed by $work/judge-rules/<id>; counts its own
+# invocations per id; records the env seams it received. Evidence carries the leak sentinel.
+cat >"$work/judge.sh" <<EOF
+#!/bin/sh
+WORK=$work
+id="\$MULTIPI_SCENARIO_ID"
+cnt="\$WORK/judge-count-\$id"; n=\$(cat "\$cnt" 2>/dev/null || echo 0); n=\$((n + 1)); echo \$n >"\$cnt"
+echo "\$id|\$MULTIPI_SCENARIO_TARGET|\$MULTIPI_SCENARIO_FILE" >"\$WORK/judge-seams-\$id"
+rule=\$(cat "\$WORK/judge-rules/\$id" 2>/dev/null || echo pass)
+case "\$rule" in
+  rerun)   if [ "\$n" -ge 2 ]; then
+             printf '{"id":"%s","satisfied":1.0,"required":true,"evidence":"second run ok SENTINEL-EVID-13","missing":""}\n' "\$id"
+           else
+             printf '{"id":"%s","satisfied":0.4,"required":true,"evidence":"SENTINEL-EVID-13","missing":"the alert stayed active"}\n' "\$id"
+           fi ;;
+  pass)    printf '{"id":"%s","satisfied":0.9,"required":true,"evidence":"SENTINEL-EVID-13 all fine","missing":""}\n' "\$id" ;;
+  half)    printf '{"id":"%s","satisfied":0.8,"required":true,"evidence":"SENTINEL-EVID-13 marginal","missing":""}\n' "\$id" ;;
+  full)    printf '{"id":"%s","satisfied":1.0,"required":true,"evidence":"SENTINEL-EVID-13 all fine","missing":""}\n' "\$id" ;;
+  fail)    printf '{"id":"%s","satisfied":0.2,"required":true,"evidence":"SENTINEL-EVID-13","missing":"the alert stayed active"}\n' "\$id" ;;
+  badjson) echo "the judge gave up, no verdict" ;;
+  wrongid) printf '{"id":"some-other-scenario","satisfied":1.0,"required":true,"evidence":"e","missing":""}\n' ;;
+  range)   printf '{"id":"%s","satisfied":1.5,"required":true,"evidence":"e","missing":""}\n' "\$id" ;;
+  exit3)   echo "about to die" >&2; exit 3 ;;
+esac
+exit 0
+EOF
+
+# System-under-test stand-ins: cooperative and TERM-resistant sleepers, a silent and an
+# immediate-exit run. The leader pid lands in a file so the "no sleeper survives" assertion
+# can kill -0 the exact process.
+cat >"$work/run-ok.sh" <<EOF
+#!/bin/sh
+echo "target-line-13"
+echo \\$\$ >"$work/run-leader.pid"
+exec sleep 30
+EOF
+cat >"$work/run-stubborn.sh" <<EOF
+#!/bin/sh
+echo "target-stubborn-13"
+echo \\$\$ >"$work/run-leader.pid"
+trap '' TERM
+exec sleep 30
+EOF
+cat >"$work/run-silent.sh" <<EOF
+#!/bin/sh
+echo \\$\$ >"$work/run-leader.pid"
+trap '' TERM
+exec sleep 30
+EOF
+cat >"$work/run-exit.sh" <<EOF
+#!/bin/sh
+exit 9
+EOF
+# Contract-checking stand-in for the default judge's pi binary: verifies -p, the
+# scenario-judge role flag and all three env seams, then emits one valid verdict.
+cat >"$work/fakepi" <<'EOF'
+#!/bin/sh
+[ "$1" = "-p" ] || exit 7
+prev=""; role=no
+for a in "$@"; do
+  [ "$prev" = "--append-system-prompt" ] && case "$a" in *scenario-judge.md) role=yes ;; esac
+  prev="$a"
+done
+[ "$role" = "yes" ] || exit 8
+[ -n "$MULTIPI_SCENARIO_ID" ] && [ -n "$MULTIPI_SCENARIO_FILE" ] && [ -n "$MULTIPI_SCENARIO_TARGET" ] || exit 9
+printf '{"id":"%s","satisfied":0.95,"required":true,"evidence":"fake ok SENTINEL-EVID-13","missing":""}\n' "$MULTIPI_SCENARIO_ID"
+exit 0
+EOF
+chmod +x "$work/fakepi" "$work/run-ok.sh" "$work/run-stubborn.sh" "$work/run-silent.sh" "$work/run-exit.sh"
+
+stage() { bash "$plugin/scripts/scenario-stage.sh" 2>&1; }
+reset_ss() { # fresh counters/seams/rules and store between cases
+  rm -f "$work"/judge-count-* "$work"/judge-seams-* "$work"/judge-rules/* "$work/run-leader.pid" "$work/judge-cap.pid"
+  rm -rf "$store_dir" && mkdir -p "$store_dir"
+}
+
+# Usage and config errors.
+out=$(bash "$plugin/scripts/scenario-stage.sh" bogus 2>&1); rc=$?
+expect "stage with an argument is a usage error" "2" "$rc"
+echo "$out" | grep -q "usage: scenario-stage.sh" && pass "stage prints its usage" || fail "no stage usage message"
+mv .devloop.json .devloop.json.ss-bak
+out=$(stage); rc=$?
+expect "stage without a config is a usage/config error" "2" "$rc"
+mv .devloop.json.ss-bak .devloop.json
+
+# Store off: skipped, exit 0, nothing started.
+mkcfg ''
+reset_ss
+out=$(stage); rc=$?
+expect "stage exits 0 when the store is off" "0" "$rc"
+expect "store off prints the skipped line" "scenarios skipped" "$out"
+
+# Store path exists as a REGULAR FILE: red at the named defect class (the symmetric stage
+# pin for the doctor's file-store MISSING line) — exit 1, the exact red line, and the store
+# path must not reach the stage's stdout (the no-leak rule).
+reset_ss
+ss_cfg "$work/run-ok.sh" "bash $work/judge.sh"
+rm -rf "$store_dir" && printf 'not a dir\n' >"$store_dir"
+out=$(stage); rc=$?
+expect "a file store makes the stage red" "1" "$rc"
+expect "the storeError red line is pinned" "scenarios red: cannot read the store (store path is not a directory (ENOTDIR))" "$out"
+echo "$out" | grep -qF "$store_dir" &&
+  fail "the store path leaked onto stage stdout for a file store" || pass "no store path on stage stdout for a file store"
+rm -f "$store_dir"
+
+# Green baseline: configured judge template (canned bash), TERM-resistant run proves the
+# stage-end SIGKILL escalation, all seams and log files asserted, leak sentinels must not
+# appear on the stage stdout.
+reset_ss
+ss_cfg "$work/run-stubborn.sh" "bash $work/judge.sh"
+write_ss t1-a.md t1-a "Alpha works" true
+write_ss t2-b.md t2-b "Beta works" false
+echo pass >"$work/judge-rules/t1-a"; echo pass >"$work/judge-rules/t2-b"
+out=$(stage); rc=$?
+echo "$out"
+expect "stage is green when all verdicts pass" "0" "$rc"
+expect "green summary line is pinned" "scenarios green: mean 0.90 (2 judged, 0 unsatisfied)" "$out"
+expect "the run's first line reaches the judges as MULTIPI_SCENARIO_TARGET" \
+  "target-stubborn-13" "$(cut -d'|' -f2 "$work/judge-seams-t1-a")"
+expect "the scenario file seam names the store file" \
+  "$store_dir/t1-a.md" "$(cut -d'|' -f3 "$work/judge-seams-t1-a")"
+grep -q "SENTINEL-EVID-13" "$ss_logs/train-scenario-judge/t1-a-1/transcript.log" &&
+  pass "the configured judge template runs the canned script (transcript kept)" ||
+  fail "no judge transcript from the canned judge"
+expect "a passing scenario is judged exactly once" "1 1" \
+  "$(cat "$work/judge-count-t1-a") $(cat "$work/judge-count-t2-b")"
+[ -d "$ss_logs/train-scenario-judge/t1-a-1" ] && [ -f "$ss_logs/train-scenarios.log" ] &&
+  [ -f "$ss_logs/train-scenario-results.jsonl" ] && [ -f "$ss_logs/train-scenarios-run.log" ] &&
+  pass "all four stage logs exist in the logs dir" || fail "a stage log is missing"
+grep -q "target-stubborn-13" "$ss_logs/train-scenarios-run.log" &&
+  pass "the system output lands in train-scenarios-run.log" || fail "run log wrong"
+grep -q '"scenario":"t1-a","run":1,"sealed":false' "$ss_logs/train-scenario-results.jsonl" &&
+  grep '"scenario":"t1-a","run":1' "$ss_logs/train-scenario-results.jsonl" | grep -q '"valid":true' &&
+  pass "results line carries scenario/run/sealed/valid/result" || fail "results line shape wrong"
+leader=$(cat "$work/run-leader.pid" 2>/dev/null)
+[ -n "$leader" ] && ! kill -0 "$leader" 2>/dev/null &&
+  pass "no TERM-resistant sleeper survives stage end (kill -0 fails)" ||
+  fail "the run's process group survived the stage"
+printf '%s' "$out" | grep -q "SENTINEL-SCENE-13" &&
+  fail "scenario text leaked onto stage stdout" || pass "no scenario text on stage stdout"
+printf '%s' "$out" | grep -q "SENTINEL-EVID-13" &&
+  fail "judge evidence leaked onto stage stdout" || pass "no judge evidence on stage stdout"
+printf '%s' "$out" | grep -qF "$store_dir" &&
+  fail "the store path leaked onto stage stdout" || pass "no store path on stage stdout"
+
+# Rejudge-once: run 1 scores below pass, run 2 passes -> green, BETTER run counts, exactly
+# two judge runs for that scenario, one for the already-passing one.
+reset_ss
+ss_cfg "$work/run-ok.sh" "bash $work/judge.sh"
+write_ss t1-a.md t1-a "Alpha works" true
+write_ss t2-b.md t2-b "Beta works" false
+echo rerun >"$work/judge-rules/t1-a"; echo pass >"$work/judge-rules/t2-b"
+out=$(stage); rc=$?
+expect "rejudge once: better run counts -> green" "0" "$rc"
+expect "the mean uses the better (second) run" "scenarios green: mean 0.95 (2 judged, 0 unsatisfied)" "$out"
+expect "the below-pass scenario was judged exactly twice" "2" "$(cat "$work/judge-count-t1-a")"
+expect "the passing scenario stayed at one judge run" "1" "$(cat "$work/judge-count-t2-b")"
+[ "$(wc -l <"$ss_logs/train-scenario-results.jsonl" | tr -d ' ')" = 3 ] &&
+  pass "results hold one line per judge run (2 + 1)" || fail "results line count wrong"
+grep -q '"scenario":"t1-a","run":2' "$ss_logs/train-scenario-results.jsonl" &&
+  pass "the second judge run is recorded" || fail "second run missing from results"
+
+# The min_satisfaction floor as the DECIDING factor (not a co-factor of an unsatisfied
+# scenario): every scenario at/above pass, mean below the floor -> red with ZERO
+# per-scenario lines; the companion at mean exactly ON the floor -> green (inclusive),
+# and its below-pass SCORED scenario is worded "below floor" so the green line cannot
+# read contradictory.
+reset_ss
+ss_cfg "$work/run-ok.sh" "bash $work/judge.sh"
+write_ss t1-a.md t1-a "Floor decider A" true
+write_ss t2-b.md t2-b "Floor decider B" false
+echo pass >"$work/judge-rules/t1-a"; echo half >"$work/judge-rules/t2-b"
+out=$(stage); rc=$?
+echo "$out"
+expect "the min_satisfaction floor alone decides red (no scenario below pass)" "1" "$rc"
+expect "the floor-red summary line is pinned" "scenarios red: mean 0.85 (2 judged, 0 unsatisfied)" \
+  "$(printf '%s\n' "$out" | tail -1)"
+[ "$(printf '%s\n' "$out" | grep -c '^scenario .* unsatisfied (')" = 0 ] &&
+  pass "no per-scenario unsatisfied line (the floor, not a scenario, is red)" ||
+  fail "an unsatisfied scenario line appeared although every scenario met pass"
+
+reset_ss
+ss_cfg "$work/run-ok.sh" "bash $work/judge.sh"
+write_ss fl-00.md fl-00 "No verdict" false
+echo badjson >"$work/judge-rules/fl-00"
+for i in 01 02 03 04 05 06 07 08 09; do
+  req=false; [ "$i" = 01 ] && req=true
+  write_ss "fl-$i.md" "fl-$i" "Full $i" "$req"
+  echo full >"$work/judge-rules/fl-$i"
+done
+out=$(stage); rc=$?
+echo "$out"
+expect "mean exactly on the floor is green (the comparison is inclusive)" "0" "$rc"
+expect "the floor-green summary words a below-pass scored scenario 'below floor'" \
+  "scenarios green: mean 0.90 (10 judged, 1 below floor)" "$(printf '%s\n' "$out" | tail -1)"
+
+# Verdict failure handling: every bad shape scores 0 with its error in the results file,
+# and each unsatisfied non-sealed scenario gets one red line.
+reset_ss
+ss_cfg "$work/run-ok.sh" "bash $work/judge.sh"
+write_ss t1-a.md t1-a "Low score" true
+write_ss t2-b.md t2-b "No JSON" false
+write_ss t3-c.md t3-c "Wrong id" false
+write_ss t4-d.md t4-d "Out of range" false
+write_ss t5-e.md t5-e "Dies anyway" false
+echo fail    >"$work/judge-rules/t1-a"
+echo badjson >"$work/judge-rules/t2-b"
+echo wrongid >"$work/judge-rules/t3-c"
+echo range   >"$work/judge-rules/t4-d"
+echo exit3   >"$work/judge-rules/t5-e"
+out=$(stage); rc=$?
+echo "$out"
+expect "invalid and failing verdicts make the stage red" "1" "$rc"
+expect "every unsatisfied scenario gets its own line" "5" \
+  "$(printf '%s\n' "$out" | grep -c '^scenario .* unsatisfied (')"
+printf '%s' "$out" | grep -qF "scenario t1-a unsatisfied (0.20, required): the alert stayed active" &&
+  pass "low-score line carries score, tag and the missing text" || fail "low-score line wrong"
+printf '%s' "$out" | grep -qF "scenario t2-b unsatisfied (0.00, scored): last line is not a JSON verdict" &&
+  pass "non-JSON transcript is named with its parse error" || fail "non-JSON line wrong"
+printf '%s' "$out" | grep -qF "scenario t4-d unsatisfied (0.00, scored): verdict satisfied out of range 0..1" &&
+  pass "out-of-range score is rejected" || fail "range rejection missing"
+grep '"scenario":"t3-c"' "$ss_logs/train-scenario-results.jsonl" | grep -q "id mismatch" &&
+  pass "wrong-id verdict is rejected with its error" || fail "wrong-id not rejected"
+grep '"scenario":"t5-e"' "$ss_logs/train-scenario-results.jsonl" | grep -q '"exitCode":3' &&
+  pass "the non-zero judge exit is recorded" || fail "judge exit code not recorded"
+grep '"scenario":"t5-e"' "$ss_logs/train-scenario-results.jsonl" | grep -q '"valid":false' &&
+  pass "the dying judge's run is scored invalid" || fail "dying judge scored valid"
+expect "red summary line is pinned" "scenarios red: mean 0.04 (5 judged, 5 unsatisfied)" \
+  "$(printf '%s\n' "$out" | tail -1)"
+
+# judge_seconds cap: a TERM-resistant judge is killed (kill -0 fails) and the run is red
+# with the cap overrun recorded.
+reset_ss
+write_ss t1-a.md t1-a "Slow judge" true
+echo pass >"$work/judge-rules/t1-a"
+cat >"$work/judge-cap.sh" <<EOF
+#!/bin/sh
+echo \\$\$ >"$work/judge-cap.pid"
+trap '' TERM
+exec sleep 30
+EOF
+ss_cfg "$work/run-ok.sh" "bash $work/judge-cap.sh" 1
+out=$(stage); rc=$?
+expect "a judge cap overrun is red" "1" "$rc"
+printf '%s' "$out" | grep -qF "scenario t1-a unsatisfied (0.00, required): judge_seconds cap (1s) exceeded" &&
+  pass "the cap overrun is recorded as the scenario error" || fail "cap overrun not recorded"
+cap_pid=$(cat "$work/judge-cap.pid" 2>/dev/null)
+[ -n "$cap_pid" ] && ! kill -0 "$cap_pid" 2>/dev/null &&
+  pass "no TERM-resistant judge survives the cap (kill -0 fails)" || fail "judge survived the cap"
+
+# run failures: silence past run_seconds and exiting before printing are both red, and the
+# run's group is stopped either way.
+reset_ss
+ss_cfg "$work/run-silent.sh" "bash $work/judge.sh" 5 1
+write_ss t1-a.md t1-a "Never heard of it" true
+out=$(stage); rc=$?
+expect "a silent run is red" "1" "$rc"
+expect "the silence reason is printed" \
+  "scenarios red: system run failed (run silent for 1s past its first-line wait)" "$out"
+sl_pid=$(cat "$work/run-leader.pid" 2>/dev/null)
+[ -n "$sl_pid" ] && ! kill -0 "$sl_pid" 2>/dev/null &&
+  pass "the silent run's sleeper was killed" || fail "silent run's group survived"
+
+reset_ss
+ss_cfg "$work/run-exit.sh" "bash $work/judge.sh"
+write_ss t1-a.md t1-a "Dies on boot" true
+out=$(stage); rc=$?
+expect "a run that exits before printing is red" "1" "$rc"
+expect "the early-exit reason is printed" \
+  "scenarios red: system run failed (run exited before printing a target)" "$out"
+
+# Invalid store files: red with the COUNT only — never a name, never the store path.
+reset_ss
+ss_cfg "$work/run-ok.sh" "bash $work/judge.sh"
+write_ss t1-a.md t1-a "Valid one" true
+printf -- '---\nid: t9-x\n' >"$store_dir/t9-x.md" # unclosed frontmatter
+out=$(stage); rc=$?
+expect "invalid store files are red" "1" "$rc"
+expect "the invalid-file line carries the count, not names" \
+  "scenarios red: 1 invalid scenario file(s)" "$out"
+printf '%s' "$out" | grep -qF "t9-x" &&
+  fail "an invalid file was named on stage stdout" || pass "invalid file not named"
+
+# Sealed share 1.0: every scenario is sealed — judged and counted, never named.
+reset_ss
+ss_cfg "$work/run-ok.sh" "bash $work/judge.sh" 5 5 1.0
+write_ss t1-a.md t1-a "Secret required" true
+write_ss t2-b.md t2-b "Secret scored" false
+echo fail >"$work/judge-rules/t1-a"; echo pass >"$work/judge-rules/t2-b"
+out=$(stage); rc=$?
+echo "$out"
+expect "an unsatisfied sealed REQUIRED scenario is red" "1" "$rc"
+printf '%s' "$out" | grep -qE 't1-a|t2-b' &&
+  fail "a sealed scenario was named on stage stdout" || pass "sealed scenarios are never named"
+expect "the sealed summary line is pinned" "scenarios sealed: 2 judged, 1 unsatisfied" \
+  "$(printf '%s\n' "$out" | grep 'scenarios sealed')"
+expect "the red summary counts sealed scenarios" "scenarios red: mean 0.55 (2 judged, 1 unsatisfied)" \
+  "$(printf '%s\n' "$out" | tail -1)"
+
+# Default judge: no judge key -> pi -p with the scenario-judge role, MULTIPI_PI_BIN honoured.
+reset_ss
+ss_cfg "$work/run-ok.sh" ""
+write_ss t1-a.md t1-a "Fake-pi judged" true
+echo pass >"$work/judge-rules/t1-a" # not read; fakepi ignores rules
+out=$(MULTIPI_PI_BIN="$work/fakepi" bash "$plugin/scripts/scenario-stage.sh" 2>&1); rc=$?
+expect "default judge runs pi -p (via MULTIPI_PI_BIN) with the scenario-judge role" "0" "$rc"
+expect "the default judge's verdict scored green" "scenarios green: mean 0.95 (1 judged, 0 unsatisfied)" "$out"
+
+# A store-on config without scenarios.run is a config error, not a red verdict.
+mkcfg '"scenarios": {"judge": "bash '$work'/judge.sh"}'
+reset_ss
+out=$(stage); rc=$?
+expect "a store without scenarios.run is a usage/config error" "2" "$rc"
+echo "$out" | grep -q "scenarios.run is not configured" &&
+  pass "the missing run command is named" || fail "missing-run message absent"
+mkcfg '' # restore the base fixture config
+rm -rf "$store_dir"
+
+# --- cleanup-worktrees.sh (dark-factory spec §6/§7) --------------------------
+# Consent semantics + fail-closed classification. WITHOUT --apply the script only
+# lists removal candidates as DRYRUN and deletes nothing; WITH --apply it removes
+# CLOSED worktrees (a PR is MERGED, or the branch's ticket is closed with no live
+# PR) and STALE ones (no live PR, no open issue, last commit older than
+# cleanup.stale_days). A branch NUMBER counts as a ticket only when that number
+# is in the tracker's open+closed issue set — chore/2026-backup is a year, not
+# ticket 2026, unless the tracker says otherwise, and is never ticket-protected.
+# Every tracker query failure KEEPS the worktree ("cannot classify"); a failure
+# is never read as "does not exist". Keep-invariants (gate/main kept, dirty kept,
+# branch-still-on-remote kept, open issue kept) hold in both modes; the scenario
+# store is owner data and survives.
+mkcfg '"cleanup": {"stale_days": 2}'
+cw() { bash "$plugin/scripts/cleanup-worktrees.sh" "$@" 2>&1; }
+gt_dir="$work/home/project/worktrees/project/gate"
+wt_base="$work/home/project/worktrees/project"
+
+# Tracker fixtures: one closed ticket and three open ones. Deliberately NO issue
+# 2026/2027/42 — those bare numbers must not count as tickets.
+cl_n=$(gh issue create "closed ticket" "closed body" | sed -nE 's#.*/issues/([0-9]+)$#\1#p')
+op_n=$(gh issue create "open ticket" "open body" | sed -nE 's#.*/issues/([0-9]+)$#\1#p')
+op2_n=$(gh issue create "second open ticket" "open body 2" | sed -nE 's#.*/issues/([0-9]+)$#\1#p')
+dt_n=$(gh issue create "dirty ticket" "dirty body" | sed -nE 's#.*/issues/([0-9]+)$#\1#p')
+gh issue close "$cl_n" >/dev/null
+
+# Candidates (all clean, branch off the remote): one CLOSED, three STALE (last
+# commit years old via GIT_COMMITTER_DATE, far past the 2-day limit).
+git worktree add -q "$wt_base/issue-$cl_n" -b "feat/$cl_n-closed" origin/main
+git worktree add -q "$wt_base/issue-stale-old" -b feat/stale-old origin/main
+GIT_COMMITTER_DATE="2020-01-05T00:00:00Z" \
+  git -C "$wt_base/issue-stale-old" commit -q --allow-empty -m "chore: old commit"
+# Numeric-looking branch whose number is ABSENT from the tracker: STALE.
+git worktree add -q "$wt_base/issue-2026-backup" -b chore/2026-backup origin/main
+GIT_COMMITTER_DATE="2020-01-05T00:00:00Z" \
+  git -C "$wt_base/issue-2026-backup" commit -q --allow-empty -m "chore: old backup commit"
+# Stale candidate whose WORKTREE PATH CONTAINS SPACES (porcelain parsing must be safe).
+git worktree add -q "$wt_base/issue 42 spaced" -b feat/42-spaced-old origin/main
+GIT_COMMITTER_DATE="2020-01-05T00:00:00Z" \
+  git -C "$wt_base/issue 42 spaced" commit -q --allow-empty -m "chore: old spaced-path commit"
+# Keep cases (all survive --apply):
+git worktree add -q "$wt_base/issue-stale-young" -b feat/stale-young origin/main
+GIT_COMMITTER_DATE="$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  git -C "$wt_base/issue-stale-young" commit -q --allow-empty -m "chore: young commit"
+git worktree add -q "$wt_base/issue-2027-backup" -b chore/2027-backup origin/main
+GIT_COMMITTER_DATE="$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  git -C "$wt_base/issue-2027-backup" commit -q --allow-empty -m "chore: young backup commit"
+git worktree add -q "$wt_base/issue-$op_n" -b "feat/$op_n-open" origin/main
+git worktree add -q "$wt_base/issue-$op2_n" -b "feat/$op2_n-open2" origin/main
+git worktree add -q "$wt_base/issue-$dt_n" -b "feat/$dt_n-dirty" origin/main
+echo scratch >"$wt_base/issue-$dt_n/scratch.txt"
+git worktree add -q "$wt_base/issue-remote" -b feat/remote-kept origin/main
+git push -q origin feat/remote-kept
+# A merged PR whose issue is still OPEN (close lag): kept — "closed" means merged-and-CLOSED.
+lag_n=$(gh issue create "merged but issue still open" "lag body" | sed -nE 's#.*/issues/([0-9]+)$#\1#p')
+git worktree add -q "$wt_base/issue-$lag_n" -b "feat/$lag_n-merged" origin/main
+gh pr create --head "feat/$lag_n-merged" --base main --title "feat: lag ($lag_n)" >/dev/null
+echo MERGED >"$FAKE_GH_DIR/feat_${lag_n}-merged.state"
+# A MERGED PR with no live issue is CLOSED immediately: FRESH last commit, which
+# would keep the worktree "too young" if the merged arm were routed through the
+# age gate (round-2 must-fix: gh pr list defaults to open without --state all).
+git worktree add -q "$wt_base/issue-merged-now" -b feat/merged-now origin/main
+gh pr create --head feat/merged-now --base main --title "feat: merged now" >/dev/null
+echo MERGED >"$FAKE_GH_DIR/feat_merged-now.state"
+# An OPEN PR keeps its worktree (the keep arm the reviewer found unpinned):
+# branch numberless, so protection comes from the PR alone.
+git worktree add -q "$wt_base/issue-pr-open" -b feat/pr-open-kept origin/main
+gh pr create --head feat/pr-open-kept --base main --title "feat: open PR keeps its worktree" >/dev/null
+
+# The tracker feed is ONE compact array line (real-CLI shape), and every open
+# ticket in it protects its worktree. Four tickets are open right now.
+raw_list=$(gh issue list --state open --json number)
+expect "fake gh issue list is one compact line (real-CLI shape)" \
+  "1" "$(printf '%s\n' "$raw_list" | wc -l | tr -d ' ')"
+[ "${raw_list:0:1}" = "[" ] && [ "${raw_list: -1}" = "]" ] &&
+  pass "the issue list is a single JSON array" || fail "the issue list is not one JSON array"
+expect "the compact line carries all four open numbers" \
+  "4" "$(printf '%s' "$raw_list" | grep -oE '"number"[[:space:]]*:[[:space:]]*[0-9]+' | wc -l | tr -d ' ')"
+
+# DRYRUN mode: candidates listed, nothing deleted.
+out=$(cw); rc=$?
+echo "$out"
+expect "cleanup without --apply exits 0" "0" "$rc"
+printf '%s\n' "$out" | grep -q "^DRYRUN $wt_base/issue-$cl_n  (closed: no live PR" &&
+  pass "the closed worktree is listed as DRYRUN with a closed reason" ||
+  fail "no closed DRYRUN line (want: DRYRUN $wt_base/issue-$cl_n  (closed: no live PR))"
+printf '%s\n' "$out" | grep -q "^DRYRUN $wt_base/issue-stale-old  (stale: " &&
+  pass "the stale worktree is listed as DRYRUN with a stale reason" ||
+  fail "no stale DRYRUN line"
+printf '%s\n' "$out" | grep -q "^DRYRUN $wt_base/issue-2026-backup  (stale: " &&
+  pass "chore/2026-backup with no tracker ticket 2026 is STALE, never ticket-protected" ||
+  fail "the untracked number 2026 was treated as a ticket or dodged the age gate"
+printf '%s\n' "$out" | grep -qF "DRYRUN $wt_base/issue 42 spaced  (stale:" &&
+  pass "the spaced-path candidate is classified and listed" ||
+  fail "the spaced-path worktree was not listed (porcelain parsing lost it)"
+[ "$(printf '%s\n' "$out" | grep -c '^REMOVED')" = 0 ] &&
+  pass "the dry run removes nothing" || fail "the dry run removed something"
+[ "$(printf '%s\n' "$out" | grep -c '^DRYRUN')" = 5 ] &&
+  pass "exactly the five candidates are listed" || fail "dry-run candidate count wrong"
+printf '%s\n' "$out" | grep -qF "DRYRUN $wt_base/issue-merged-now  (closed: merged-and-closed)" &&
+  pass "a merged-PR worktree with no live issue is a CLOSED candidate despite a fresh commit" ||
+  fail "the merged-PR candidate was not closed immediately (routed through the age gate?)"
+printf '%s\n' "$out" | grep -q "^KEPT  $gt_dir  (gate worktree)" &&
+  pass "the gate worktree is kept" || fail "the gate worktree was not kept"
+[ -n "$(printf '%s\n' "$out" | grep "^KEPT  $wt_base/issue-stale-young")" ] &&
+  pass "a too-young worktree is kept (idle < stale_days)" || fail "the young worktree was not kept"
+[ -n "$(printf '%s\n' "$out" | grep "^KEPT  $wt_base/issue-2027-backup")" ] &&
+  pass "a too-young untracked-number worktree is kept (age-gated)" ||
+  fail "the young untracked-number worktree was not kept"
+printf '%s\n' "$out" | grep -q "^KEPT  $wt_base/issue-$op_n  (open issue #$op_n)" &&
+  pass "a worktree whose branch has an open issue is kept" || fail "the open-issue worktree was not kept"
+printf '%s\n' "$out" | grep -q "^KEPT  $wt_base/issue-$op2_n  (open issue #$op2_n)" &&
+  pass "every open ticket in the compact list protects its worktree" ||
+  fail "a second open ticket did not protect its worktree"
+printf '%s\n' "$out" | grep -q "^KEPT  $wt_base/issue-$dt_n  (dirty" &&
+  pass "a dirty worktree is kept" || fail "the dirty worktree was not kept"
+printf '%s\n' "$out" | grep -q "^KEPT  $wt_base/issue-remote  (branch feat/remote-kept still on origin)" &&
+  pass "a worktree whose branch is still on the remote is kept" || fail "the remote-branch worktree was not kept"
+printf '%s\n' "$out" | grep -q "^KEPT  $wt_base/issue-$lag_n  (open issue #$lag_n)" &&
+  pass "a merged-PR worktree with a still-open issue is kept (merged-and-closed only)" ||
+  fail "the merged-but-open worktree was not kept"
+printf '%s\n' "$out" | grep -q "^KEPT  $wt_base/issue-pr-open  (open PR for feat/pr-open-kept)" &&
+  pass "a worktree with an open PR is kept" || fail "the open-PR worktree was not kept"
+printf '%s' "$out" | grep -qF " $work/project" &&
+  fail "the main worktree was listed" || pass "the main worktree is never listed"
+[ -d "$wt_base/issue-$cl_n" ] && [ -d "$wt_base/issue-stale-old" ] &&
+  [ -d "$wt_base/issue-2026-backup" ] && [ -d "$wt_base/issue 42 spaced" ] &&
+  [ -d "$wt_base/issue-merged-now" ] && [ -d "$wt_base/issue-pr-open" ] &&
+  pass "the dry run leaves the candidate worktrees in place" || fail "the dry run touched a candidate"
+expect "the dry-run summary counts removed/dry-run/kept" \
+  "cleanup: 0 removed, 5 dry-run, 9 kept" "$(printf '%s\n' "$out" | tail -1)"
+
+# Fail-closed (review must-fix 1a): a FAILED issue-list fetch is read as
+# "cannot classify", never as "the ticket does not exist" — no candidates arise.
+export FAKE_GH_FAIL_ISSUE_LIST=1
+out=$(cw)
+echo "$out"
+unset FAKE_GH_FAIL_ISSUE_LIST
+[ "$(printf '%s\n' "$out" | grep -c '^DRYRUN')" = 0 ] &&
+  [ "$(printf '%s\n' "$out" | grep -c '^REMOVED')" = 0 ] &&
+  pass "an issue-list failure produces no removal candidates" ||
+  fail "an issue-list failure produced candidates (fail-open!)"
+printf '%s\n' "$out" | grep -qF "KEPT  $wt_base/issue-stale-old  (tracker unreachable — cannot classify)" &&
+  pass "under an issue-list failure the stale candidate is KEPT (cannot classify)" ||
+  fail "the stale candidate was not kept as unclassifiable"
+printf '%s\n' "$out" | grep -qF "KEPT  $wt_base/issue-2026-backup  (tracker unreachable — cannot classify)" &&
+  pass "under an issue-list failure the untracked-number candidate is KEPT" ||
+  fail "the untracked-number candidate was not kept as unclassifiable"
+printf '%s\n' "$out" | grep -qF "WARN  tracker fetch failed (issue list --state open): fake gh: simulated transient failure (issue list)" &&
+  pass "a tracker fetch failure warns on one line carrying gh's stderr (diagnostics for the dark cycle)" ||
+  fail "no one-line WARN carried gh's stderr on the tracker fetch failure"
+expect "the issue-list-failure summary lists nothing for removal" \
+  "cleanup: 0 removed, 0 dry-run, 14 kept" "$(printf '%s\n' "$out" | tail -1)"
+
+# Fail-closed (review must-fix 1b): a FAILED pr query is not read as "no PR".
+export FAKE_GH_FAIL_PR_LIST=1
+out=$(cw)
+unset FAKE_GH_FAIL_PR_LIST
+[ "$(printf '%s\n' "$out" | grep -c '^DRYRUN')" = 0 ] &&
+  [ "$(printf '%s\n' "$out" | grep -c '^REMOVED')" = 0 ] &&
+  pass "a pr-query failure produces no removal candidates" ||
+  fail "a pr-query failure produced candidates (fail-open!)"
+printf '%s\n' "$out" | grep -qF "KEPT  $wt_base/issue-$cl_n  (pr query failed — cannot classify)" &&
+  pass "under a pr-query failure the closed-ticket candidate is KEPT (cannot classify)" ||
+  fail "the closed-ticket candidate was not kept as unclassifiable"
+# Diagnostics (symmetric with the issue-list fetch WARN): every per-branch pr-query
+# failure gets its own one-line WARN carrying gh's stderr — 8 worktrees reach the pr
+# query in this fixture (open-issue/dirty/on-remote keeps all happen before it; the
+# open-PR keep happens ON the pr query, so its worktree reaches it too).
+[ "$(printf '%s\n' "$out" | grep -c '^WARN  pr query failed')" = 8 ] &&
+  pass "every per-branch pr-query failure warns on its own line" ||
+  fail "the pr-query failure WARN count is wrong (diagnostics lost?)"
+printf '%s\n' "$out" | grep -qF "WARN  pr query failed (feat/stale-old): fake gh: simulated transient failure (pr list)" &&
+  pass "the pr-query WARN carries gh's stderr" ||
+  fail "the pr-query WARN is missing gh's stderr"
+expect "the pr-query-failure summary lists nothing for removal" \
+  "cleanup: 0 removed, 0 dry-run, 14 kept" "$(printf '%s\n' "$out" | tail -1)"
+
+# Fail-closed (review round-3 must-fix): a FAILED local age probe is
+# unclassifiable, NEVER "ancient" — a negative signal must not drive deletion,
+# the same rule as the tracker. A git shim makes `log -1 --format=%ct` fail.
+logshim_dir="$work/git-log-shim"
+logshim_real=$smoke_real_git
+mkdir -p "$logshim_dir"
+cat >"$logshim_dir/git" <<EOF
+#!/usr/bin/env bash
+# Fail ONLY the age probe (git [-C <wt>] log ...); every other invocation
+# passes through to the real git with its arguments untouched.
+args=("\$@")
+subcmd="\${args[0]:-}"
+[ "\$subcmd" = "-C" ] && subcmd="\${args[2]:-}"
+if [ "\$subcmd" = "log" ]; then
+  echo "fatal: simulated unreadable history (log)" >&2
+  exit 1
+fi
+exec "$logshim_real" "\$@"
+EOF
+chmod +x "$logshim_dir/git"
+out=$(PATH="$logshim_dir:$PATH" cw)
+echo "$out"
+[ "$(printf '%s\n' "$out" | grep -c '^REMOVED')" = 0 ] &&
+  [ "$(printf '%s\n' "$out" | grep -c '^DRYRUN')" = 2 ] &&
+  pass "a failing age probe demotes exactly the age-gated candidates (closed classifications stay positive)" ||
+  fail "the failing age probe leaked beyond the candidates whose age it could not read"
+printf '%s\n' "$out" | grep -qF "KEPT  $wt_base/issue-stale-old  (commit age unreadable — cannot classify)" &&
+  pass "under a failing age probe the stale candidate is KEPT (cannot classify)" ||
+  fail "the stale candidate was not kept as unclassifiable under a failing age probe"
+printf '%s\n' "$out" | grep -qF "KEPT  $wt_base/issue-2026-backup  (commit age unreadable — cannot classify)" &&
+  pass "under a failing age probe the untracked-number candidate is KEPT" ||
+  fail "the untracked-number candidate was not kept as unclassifiable under a failing age probe"
+printf '%s\n' "$out" | grep -qF "KEPT  $wt_base/issue 42 spaced  (commit age unreadable — cannot classify)" &&
+  pass "under a failing age probe the spaced-path candidate is KEPT" ||
+  fail "the spaced-path candidate was not kept as unclassifiable under a failing age probe"
+[ -n "$(printf '%s\n' "$out" | grep "^KEPT  $wt_base/issue-stale-young")" ] &&
+  printf '%s\n' "$out" | grep "^KEPT  $wt_base/issue-stale-young" | grep -qF "commit age unreadable — cannot classify" &&
+  pass "even the too-young worktree cannot prove its age, so it is kept (a negative signal never deletes)" ||
+  fail "the young worktree was not kept as unclassifiable under a failing age probe"
+printf '%s\n' "$out" | grep -qF "DRYRUN $wt_base/issue-$cl_n  (closed: no live PR" &&
+  pass "a failing age probe does not demote the closed-ticket classification (the failure stays local)" ||
+  fail "the failing age probe demoted an unrelated positive classification"
+expect "the failing-age-probe summary lists nothing for removal" \
+  "cleanup: 0 removed, 2 dry-run, 12 kept" "$(printf '%s\n' "$out" | tail -1)"
+
+# A FAILED `git status --porcelain` probe is unclassifiable, NEVER "clean" (reading
+# empty-on-failure as clean would let a negative signal drive deletion). A git shim
+# makes status fail.
+statshim_dir="$work/git-status-shim"
+statshim_real=$smoke_real_git
+mkdir -p "$statshim_dir"
+cat >"$statshim_dir/git" <<EOF
+#!/usr/bin/env bash
+args=("\$@")
+subcmd="\${args[0]:-}"
+[ "\$subcmd" = "-C" ] && subcmd="\${args[2]:-}"
+if [ "\$subcmd" = "status" ]; then
+  echo "fatal: simulated status probe failure" >&2
+  exit 1
+fi
+exec "$statshim_real" "\$@"
+EOF
+chmod +x "$statshim_dir/git"
+out=$(PATH="$statshim_dir:$PATH" cw)
+echo "$out"
+[ "$(printf '%s\n' "$out" | grep -c '^DRYRUN')" = 0 ] &&
+  [ "$(printf '%s\n' "$out" | grep -c '^REMOVED')" = 0 ] &&
+  pass "a failing status probe produces no removal candidates" ||
+  fail "a failing status probe produced candidates (fail-open!)"
+printf '%s\n' "$out" | grep -qF "KEPT  $wt_base/issue-stale-old  (status probe failed — cannot classify)" &&
+  pass "under a failing status probe the candidate is KEPT (cannot classify)" ||
+  fail "the failing status probe was not read as unclassifiable"
+printf '%s\n' "$out" | grep -qF "KEPT  $wt_base/issue-$dt_n  (status probe failed — cannot classify)" &&
+  pass "even the dirty worktree reads unclassifiable when its status probe fails" ||
+  fail "the dirty worktree was not kept as unclassifiable under a failing status probe"
+printf '%s' "$out" | grep -q "dirty — uncommitted work" &&
+  fail "a failing status probe was read as dirty (or clean)" ||
+  pass "a failing status probe is neither clean nor dirty"
+expect "the status-probe-failure summary lists nothing for removal" \
+  "cleanup: 0 removed, 0 dry-run, 14 kept" "$(printf '%s\n' "$out" | tail -1)"
+
+# The scenario store is owner data: populate it, then --apply must leave every file.
+mkdir -p "$store_dir"
+write_scen c1-delta.md c1-delta "Delta works" true
+write_scen c2-omega.md c2-omega "Omega works" false
+store_count_before=$(find "$store_dir" -mindepth 1 -maxdepth 1 -name '*.md' | wc -l | tr -d ' ')
+
+# --apply mode: removes exactly the five candidates, keeps everything else.
+out=$(cw --apply); rc=$?
+echo "$out"
+expect "cleanup --apply exits 0" "0" "$rc"
+[ "$(printf '%s\n' "$out" | grep -c '^REMOVED')" = 5 ] &&
+  pass "exactly the five candidates are removed" || fail "--apply removed the wrong set"
+ok=1
+for cand in "issue-$cl_n" "issue-stale-old" "issue-2026-backup" "issue 42 spaced" "issue-merged-now"; do
+  printf '%s\n' "$out" | grep -qF "REMOVED $wt_base/$cand" || ok=0
+done
+[ "$ok" = 1 ] && pass "each candidate worktree got a REMOVED line" || fail "a candidate worktree has no REMOVED line"
+printf '%s\n' "$out" | grep -qF "REMOVED $wt_base/issue-merged-now  (closed: merged-and-closed; branch feat/merged-now)" &&
+  pass "the merged-PR worktree is removed as closed, not as stale" ||
+  fail "the merged-PR worktree was not removed with the closed reason"
+printf '%s\n' "$out" | grep -qF "REMOVED $wt_base/issue-$cl_n  (closed: no live PR; branch feat/$cl_n-closed)" &&
+  pass "the closed-ticket worktree's reason names the no-live-PR logic" ||
+  fail "the closed-ticket REMOVED line does not say no live PR"
+[ -z "$(git branch --list "feat/$cl_n-closed" feat/stale-old chore/2026-backup feat/42-spaced-old feat/merged-now)" ] &&
+  pass "the removed branches are deleted locally" || fail "a removed branch remains"
+[ ! -d "$wt_base/issue-$cl_n" ] && [ ! -d "$wt_base/issue-stale-old" ] &&
+  [ ! -d "$wt_base/issue-2026-backup" ] && [ ! -d "$wt_base/issue 42 spaced" ] &&
+  [ ! -d "$wt_base/issue-merged-now" ] &&
+  pass "the removed worktrees are gone from disk" || fail "a removed worktree dir remains"
+[ -d "$wt_base/issue-$op_n" ] && [ -d "$wt_base/issue-$op2_n" ] && [ -d "$wt_base/issue-$dt_n" ] &&
+  [ -d "$wt_base/issue-stale-young" ] && [ -d "$wt_base/issue-2027-backup" ] &&
+  [ -d "$wt_base/issue-remote" ] && [ -d "$wt_base/issue-$lag_n" ] && [ -d "$wt_base/issue-pr-open" ] && [ -d "$gt_dir" ] &&
+  pass "the kept worktrees survive --apply" || fail "--apply removed a kept worktree"
+store_count_after=$(find "$store_dir" -mindepth 1 -maxdepth 1 -name '*.md' | wc -l | tr -d ' ')
+[ "$store_count_before" = "$store_count_after" ] && [ -f "$store_dir/c1-delta.md" ] &&
+  [ -f "$store_dir/c2-omega.md" ] &&
+  pass "every scenario store file survives --apply" || fail "the scenario store was damaged"
+expect "the applied summary counts removed/dry-run/kept" \
+  "cleanup: 5 removed, 0 dry-run, 9 kept" "$(printf '%s\n' "$out" | tail -1)"
+
+# Idempotent: a second --apply finds nothing to do.
+out=$(cw --apply)
+expect "a second --apply changes nothing (idempotent)" "cleanup: 0 removed, 0 dry-run, 9 kept" \
+  "$(printf '%s\n' "$out" | tail -1)"
+
+# Failed local branch delete (review folded 4): the worktree goes, and the
+# SURVIVING BRANCH is reported — never swallowed.
+real_git=$smoke_real_git
+shim_dir="$work/git-shim"
+mkdir -p "$shim_dir"
+cat >"$shim_dir/git" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "branch" ] && [ "\${2:-}" = "-q" ] && [ "\${3:-}" = "-D" ]; then
+  echo "fatal: simulated local branch delete failure" >&2
+  exit 1
+fi
+exec "$real_git" "\$@"
+EOF
+chmod +x "$shim_dir/git"
+git worktree add -q "$wt_base/issue-branchdel" -b feat/branchdel-old origin/main
+GIT_COMMITTER_DATE="2020-01-05T00:00:00Z" \
+  git -C "$wt_base/issue-branchdel" commit -q --allow-empty -m "chore: old commit"
+out=$(PATH="$shim_dir:$PATH" cw --apply)
+echo "$out"
+printf '%s\n' "$out" | grep -qF "REMOVED $wt_base/issue-branchdel" &&
+  pass "the stale worktree is still removed when the branch delete fails" ||
+  fail "the worktree was not removed under the branch-delete failure"
+printf '%s\n' "$out" | grep -qF "WARN  feat/branchdel-old: local branch delete FAILED" &&
+  pass "the surviving branch is reported, not swallowed" ||
+  fail "no WARN line for the surviving branch"
+[ ! -d "$wt_base/issue-branchdel" ] &&
+  pass "the worktree dir is gone despite the branch-delete failure" ||
+  fail "the worktree dir remains"
+[ -n "$(git branch --list feat/branchdel-old)" ] &&
+  pass "the undeletable branch really survives" || fail "the branch vanished anyway"
+expect "the branch-delete-failure summary" \
+  "cleanup: 1 removed, 0 dry-run, 9 kept" "$(printf '%s\n' "$out" | tail -1)"
+git branch -q -D feat/branchdel-old  # tidy the simulated survivor
+
+# Abandoned-PR corner (review round-3 folded 3, pinned): a branch whose only PR
+# is CLOSED (unmerged) has NO LIVE PR — it is not ticket-protected; after the
+# idle window it is a plain STALE candidate (rationale: docs/DECISIONS.md).
+git worktree add -q "$wt_base/issue-abandoned" -b feat/abandoned-old origin/main
+GIT_COMMITTER_DATE="2020-01-05T00:00:00Z" \
+  git -C "$wt_base/issue-abandoned" commit -q --allow-empty -m "chore: abandoned commit"
+gh pr create --head feat/abandoned-old --base main --title "feat: abandoned" >/dev/null
+echo CLOSED >"$FAKE_GH_DIR/feat_abandoned-old.state"
+out=$(cw)
+printf '%s\n' "$out" | grep -qE "DRYRUN $wt_base/issue-abandoned  \(stale: last commit [0-9]+d old \(> 2d limit\)\)" &&
+  pass "a closed-unmerged PR does not protect: the branch falls into the STALE age gate" ||
+  fail "the abandoned-PR branch was not classified as a stale candidate (protected by a dead PR?)"
+expect "the abandoned-PR summary (only the new candidate)" \
+  "cleanup: 0 removed, 1 dry-run, 9 kept" "$(printf '%s\n' "$out" | tail -1)"
+out=$(cw --apply)
+printf '%s\n' "$out" | grep -qF "REMOVED $wt_base/issue-abandoned  (stale:" &&
+  pass "--apply removes the idle abandoned-PR branch as stale" ||
+  fail "the idle abandoned-PR branch was not removed as stale"
+[ ! -d "$wt_base/issue-abandoned" ] && [ -z "$(git branch --list feat/abandoned-old)" ] &&
+  pass "the abandoned-PR worktree and its branch are gone" ||
+  fail "the abandoned-PR worktree or branch remains"
+expect "the abandoned-PR applied summary" "cleanup: 1 removed, 0 dry-run, 9 kept" \
+  "$(printf '%s\n' "$out" | tail -1)"
+
+# Default stale_days=14, config-FREE (review round-3 folded 2): with NO cleanup
+# key at all the age gate must run at the 14-day default, not the 2-day override.
+mkcfg ''
+git worktree add -q "$wt_base/issue-default-3d" -b feat/default-3d origin/main
+GIT_COMMITTER_DATE="$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  git -C "$wt_base/issue-default-3d" commit -q --allow-empty -m "chore: three days old"
+git worktree add -q "$wt_base/issue-default-30d" -b feat/default-30d origin/main
+GIT_COMMITTER_DATE="2020-01-05T00:00:00Z" \
+  git -C "$wt_base/issue-default-30d" commit -q --allow-empty -m "chore: thirty-plus days old"
+out=$(cw)
+printf '%s\n' "$out" | grep -qF "KEPT  $wt_base/issue-default-3d  (idle 3d within 14d — too young to be stale)" &&
+  pass "without a config the age gate defaults to 14d: a 3-day-old branch is kept" ||
+  fail "the age gate did not default to 14 days (a 3-day-old branch was stale-removable)"
+printf '%s\n' "$out" | grep -qE "DRYRUN $wt_base/issue-default-30d  \(stale: last commit [0-9]+d old \(> 14d limit\)\)" &&
+  pass "without a config the 14d default still bites: an ancient branch is a stale candidate" ||
+  fail "an ancient branch was not stale-classified under the 14d default"
+expect "the default-stale-days summary" "cleanup: 0 removed, 1 dry-run, 10 kept" \
+  "$(printf '%s\n' "$out" | tail -1)"
+git worktree remove -q "$wt_base/issue-default-3d"; git branch -q -D feat/default-3d
+git worktree remove -q "$wt_base/issue-default-30d"; git branch -q -D feat/default-30d
+
+# Operator errors: an unknown flag is a usage error.
+cw --bogus >/dev/null 2>&1
+expect "an unknown flag is a usage error" "2" "$?"
+
+# Absorbed #32 should-fix: the tracker's gh-error temp file must not outlive the run.
+# Scoping TMPDIR lands every mktemp of the script in an auditable dir (the normal
+# path deletes it; an EXIT trap owns it against a mid-run death).
+trap_line="trap 'rm -f \"\$gh_err_file\"' EXIT"
+grep -qF "$trap_line" "$plugin/scripts/cleanup-worktrees.sh" &&
+  pass "an EXIT trap owns the gh-error temp file (a mid-run death cannot leak it)" ||
+  fail "no EXIT trap for the gh-error temp file in cleanup-worktrees.sh"
+rm -rf "$work/ctmp" && mkdir -p "$work/ctmp"
+out=$(TMPDIR="$work/ctmp" cw)
+[ -z "$(ls -A "$work/ctmp" 2>/dev/null)" ] &&
+  pass "the tracker temp file leaves no TMPDIR litter after a clean run" ||
+  fail "the tracker temp file leaked into TMPDIR: $(ls -A "$work/ctmp" | tr '\n' ' ')"
+
+# The per-cycle step is pinned in the devloop skill (both copies, in sync).
+grep -q 'cleanup-worktrees.sh --apply' "$plugin/skills/devloop/SKILL.md" &&
+  grep -qF '"dark"' "$plugin/skills/devloop/SKILL.md" &&
+  pass "skills/devloop/SKILL.md pins the dark per-cycle cleanup step" ||
+  fail "the source skill is missing the dark per-cycle cleanup step"
+grep -q 'cleanup-worktrees.sh --apply' "$plugin/.pi/skills/devloop/SKILL.md" &&
+  pass ".pi/skills/devloop/SKILL.md carries the dark per-cycle cleanup step" ||
+  fail "the .pi skill copy is missing the dark per-cycle cleanup step"
+diff -q "$plugin/skills/devloop/SKILL.md" "$plugin/.pi/skills/devloop/SKILL.md" >/dev/null &&
+  pass "the skill copies stay in sync" || fail "the skill copies diverged"
+
+smoke_part_done
