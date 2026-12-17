@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, realpathSync, openSync, readSync, closeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,11 +40,65 @@ function makeRepo(config = "{}"): string {
 function run(dir: string, args: string[], env: Record<string, string> = {}) {
 	return spawnSync(process.execPath, [CLI, ...args], {
 		cwd: dir, encoding: "utf8",
-		env: { ...process.env, MULTIPI_DECISION_NOW: "", ...env },
+		// Both seams are pinned per leg: an ambient MULTIPI_CHILD (the suite runs inside a
+		// stamped child) or MULTIPI_DECISION_NOW must not leak into a leg that did not ask.
+		// The PATH is the scrubbed one — the CLI's git calls are read-only, but the scrub
+		// keeps the whole leg independent of an armed ambient environment.
+		env: { ...process.env, PATH: SCRUBBED_PATH, MULTIPI_DECISION_NOW: "", MULTIPI_CHILD: "", ...env },
 	});
 }
 
+function gitOk(cwd: string, args: string[]): void {
+	const r = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, PATH: SCRUBBED_PATH } });
+	assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+}
+
+/**
+ * The main checkout (committed, so a worktree can anchor on HEAD) and one linked
+ * worktree, siblings under one temp base. Paths come back realpath'd — git reports
+ * real paths, the assertions compare against them. Removed after the test.
+ */
+function makeMainAndWorktree(): { base: string; main: string; wt: string } {
+	const base = mkdtempSync(path.join(os.tmpdir(), "decision-wt-"));
+	const main = path.join(base, "main");
+	mkdirSync(main);
+	gitOk(main, ["init", "-q"]);
+	writeFileSync(path.join(main, ".devloop.json"), "{}");
+	mkdirSync(path.join(main, "docs"), { recursive: true });
+	writeFileSync(path.join(main, "docs", "DECISIONS.md"), BASE_JOURNAL);
+	gitOk(main, ["add", "-A"]);
+	gitOk(main, ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "init"]);
+	const wt = path.join(base, "wt");
+	gitOk(main, ["worktree", "add", "-q", "--detach", wt, "HEAD"]);
+	return { base, main: realpathSync(main), wt: realpathSync(wt) };
+}
+
 const journal = (dir: string): string => readFileSync(path.join(dir, "docs", "DECISIONS.md"), "utf8");
+
+/**
+ * Authority separation (ticket #70/#151 precedent — tests/smoke.sh opens the same way):
+ * an ad-hoc run inherited from a dogfood loop session arrives ARMED — its PATH carries
+ * the policy-shims dir, and every fixture mutation died `DENIED oneshot:foreign-repo`.
+ * The scrub rule is the gate's (dl_scrub_policy_shims): drop a PATH entry whose git or
+ * gh is an interpreted script. The shims never adjudicate the loop's own verification,
+ * and the fixture repo is this file's own — created and removed by the test.
+ */
+const SCRUBBED_PATH = (process.env.PATH ?? "").split(":").filter((entry) => {
+	if (entry === "") return false;
+	for (const bin of ["git", "gh"]) {
+		let head = "";
+		try {
+			const fd = openSync(path.join(entry, bin), "r");
+			try {
+				const buf = Buffer.alloc(2);
+				readSync(fd, buf, 0, 2, 0);
+				head = buf.toString("latin1");
+			} finally { closeSync(fd); }
+		} catch { /* the binary is not there — the entry stays */ }
+		if (head === "#!") return false;
+	}
+	return true;
+}).join(":");
 
 test("a short clean entry passes the decision checks", () => {
 	const entry = buildDecisionEntry("2030-01-01", "99", "Pick the simplest option that fits.");
@@ -205,6 +259,40 @@ test("an unwritable journal path is an IO failure (rc 2), never a content refusa
 		assert.match(r.stderr, /could not read or write/, "the failure names the cause");
 		assert.doesNotMatch(r.stderr, /\n\s+at /, `no stack trace: ${r.stderr}`);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+// --- #281: a stamped child never writes the main checkout -------------------------
+
+test("a child writing from the main checkout is refused — rc 2, both paths named, nothing written", () => {
+	// Regression prevented: the #274 incident replayed — a child appended to the MAIN
+	// checkout's journal, the entry left the branch, and the main tree went dirty.
+	const { base, main } = makeMainAndWorktree();
+	try {
+		const r = run(main, ["add", "--ticket", "99", "Pick the simplest option."], { MULTIPI_CHILD: "1", MULTIPI_DECISION_NOW: "2030-01-01" });
+		assert.equal(r.status, 2, `the child refusal exits 2: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /main checkout/, "the refusal names the situation");
+		assert.ok(r.stderr.includes(main), `the refusal names the main checkout path: ${r.stderr}`);
+		assert.ok(r.stderr.includes(path.join(main, "docs", "DECISIONS.md")), `the refusal names the journal: ${r.stderr}`);
+		assert.equal(journal(main), BASE_JOURNAL, "the main journal is byte-unchanged");
+	} finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("a child in a linked worktree appends to its own journal and leaves the main checkout clean", () => {
+	const { base, main, wt } = makeMainAndWorktree();
+	try {
+		const r = run(wt, ["add", "--ticket", "99", "Pick the simplest option."], { MULTIPI_CHILD: "1", MULTIPI_DECISION_NOW: "2030-01-01" });
+		assert.equal(r.status, 0, `the worktree child appends: ${r.stderr}`);
+		assert.equal(journal(wt), BASE_JOURNAL + "- 2030-01-01 — #99 Pick the simplest option.\n", "the entry rides the worktree's journal");
+		assert.equal(journal(main), BASE_JOURNAL, "the main checkout stays clean");
+	} finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("without MULTIPI_CHILD an append from the main checkout succeeds (operator unchanged)", () => {
+	const { base, main } = makeMainAndWorktree();
+	try {
+		const r = run(main, ["add", "--ticket", "99", "Pick the simplest option."], { MULTIPI_CHILD: "", MULTIPI_DECISION_NOW: "2030-01-01" });
+		assert.equal(r.status, 0, `the operator append works: ${r.stderr}`);
+		assert.equal(journal(main), BASE_JOURNAL + "- 2030-01-01 — #99 Pick the simplest option.\n");
+	} finally { rmSync(base, { recursive: true, force: true }); }
 });
 // --- #212: the compaction grammar and the trigger boundary ------------------------
 
