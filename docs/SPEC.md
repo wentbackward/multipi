@@ -266,7 +266,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `checks[].command` | string | — | what to run (a plain-string entry sets only this) |
 | `checks[].heavy` | boolean | `true` | route through `heavy.sh` (machine-wide slots) |
 | `checks[].serial` | boolean | `false` | keeps the check out of the gate's parallel set — it runs alone, after the parallel set drains (for a check that cannot share the machine) |
-| `checks[].stall_minutes` | number | (unset) | stall guard: the check is stopped when its log goes quiet for this many minutes (a fraction is allowed, 0.05 = 3 s); the whole process group is killed and the check is red (rc 124). 0, negative or malformed ⇒ no guard |
+| `checks[].stall_minutes` | number | (unset) | stall guard. The check is stopped when its log goes quiet this many minutes; a fraction is allowed (0.05 = 3 s). The whole process group is killed and the check turns red (rc 124). 0, negative or malformed ⇒ no guard |
 | `checks[].summary` | string | — | regex that extracts the one-line summary from the check output |
 | `gate_setup` | string | (unset) | run in the gate worktree before the checks |
 | `gate_worktree` | path | `<worktree_dir>/gate` | absolute, `~/`, or relative to the repo root |
