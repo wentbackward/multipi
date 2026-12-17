@@ -85,6 +85,30 @@ test("implementers.max falls back to heavy.slots when unset or invalid", () => {
 	}
 });
 
+test("gate.train_max sets the train bound: default 3, an explicit positive integer wins, an invalid value warns and falls back", () => {
+	// Regression guard (#286): the fill rule reads gate.train_max; the default is 3 and a
+	// malformed value must never become a bogus bound (0 would hold nothing, negative worse).
+	const def = makeFixture("{}");
+	const explicit = makeFixture('{"gate": {"train_max": 5}}');
+	const zero = makeFixture('{"gate": {"train_max": 0}}');
+	const str = makeFixture('{"gate": {"train_max": "two"}}');
+	const malformed = makeFixture('{"gate": "x"}');
+	const warns: string[] = [];
+	const origWarn = console.warn;
+	console.warn = (m: unknown) => { warns.push(String(m)); };
+	try {
+		assert.equal(loadConfig(def.repo)?.gate.trainMax, 3, "an absent block defaults to 3");
+		assert.equal(loadConfig(explicit.repo)?.gate.trainMax, 5, "an explicit positive integer wins");
+		assert.equal(loadConfig(zero.repo)?.gate.trainMax, 3, "zero falls back to the default");
+		assert.equal(loadConfig(str.repo)?.gate.trainMax, 3, "a non-integer falls back to the default");
+		assert.equal(loadConfig(malformed.repo)?.gate.trainMax, 3, "a malformed block falls back silently");
+		assert.ok(warns.some((w) => w.includes("gate.train_max")), "the rejected values warn");
+	} finally {
+		console.warn = origWarn;
+		def.cleanup(); explicit.cleanup(); zero.cleanup(); str.cleanup(); malformed.cleanup();
+	}
+});
+
 test("loadConfig parses child_silence_minutes (watchdog)", () => {
 	const fx = makeFixture('{"child_silence_minutes": 45}');
 	try {

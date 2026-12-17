@@ -682,6 +682,24 @@ test("a bounded devloop_* call builds the tool context exactly ONCE (bound probe
 	} finally { fx.cleanup(); }
 });
 
+test("#286 devloop_status shows the train fill state while a related review runs", async () => {
+	// Regression guard: the fill state (an approved branch held for a related in-review
+	// ticket, below gate.train_max) must be visible in the status — the orchestrator's
+	// only window onto WHY the gate clause is quiet.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", gate: { train_max: 3 } }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const a = createIssue(fx, "Fill A");
+		const b = createIssue(fx, "Fill B");
+		const labels: Array<[number, string[]]> = [[a, ["dl/approved", "dl/area/x"]], [b, ["dl/in-review", "dl/area/x"]]];
+		for (const [n, ls] of labels) for (const l of ls) execFileSync("gh", ["issue", "edit", String(n), "--add-label", l], { cwd: fx.repo, stdio: "pipe" });
+		const res = await call(ctx, "devloop_status", {});
+		assert.equal(res.isError ?? false, false, textOf(res));
+		assert.match(textOf(res), new RegExp(`train: filling #${a} \\(waiting on review of #${b}\\)`));
+	} finally { fx.cleanup(); }
+});
+
 test("gate and merge tools drive the trains through the real scripts", async () => {
 	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], fast_check: "true" }));
 	setupEnv(fx);
