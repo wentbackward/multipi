@@ -67,7 +67,9 @@ function makeMainAndWorktree(): { base: string; main: string; wt: string } {
 	mkdirSync(path.join(main, "docs"), { recursive: true });
 	writeFileSync(path.join(main, "docs", "DECISIONS.md"), BASE_JOURNAL);
 	gitOk(main, ["add", "-A"]);
-	gitOk(main, ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "init"]);
+	// The gpgsign=false pin mirrors tests/fixtures.ts: a host global config with
+	// commit.gpgsign=true must not kill fixture setup (review-281, ticket #297).
+	gitOk(main, ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "init"]);
 	const wt = path.join(base, "wt");
 	gitOk(main, ["worktree", "add", "-q", "--detach", wt, "HEAD"]);
 	return { base, main: realpathSync(main), wt: realpathSync(wt) };
@@ -293,6 +295,31 @@ test("without MULTIPI_CHILD an append from the main checkout succeeds (operator 
 		assert.equal(r.status, 0, `the operator append works: ${r.stderr}`);
 		assert.equal(journal(main), BASE_JOURNAL + "- 2030-01-01 — #99 Pick the simplest option.\n");
 	} finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("the #281 scenario survives a global commit.gpgsign=true host", () => {
+	// Regression prevented (review-281): a host with global commit.gpgsign=true killed
+	// all three #281 tests at fixture setup — the init commit died "gpg failed to sign
+	// the data". The fixture commit pins gpgsign=false for itself, the way
+	// tests/fixtures.ts pins it for its repos. Tests in this file run sequentially, so
+	// the env swap below is restored in finally and leaks into no other leg.
+	const cfgDir = mkdtempSync(path.join(os.tmpdir(), "decision-gpgsign-"));
+	const cfg = path.join(cfgDir, "gitconfig");
+	writeFileSync(cfg, "[commit]\n\tgpgsign = true\n");
+	const prev = process.env.GIT_CONFIG_GLOBAL;
+	process.env.GIT_CONFIG_GLOBAL = cfg;
+	try {
+		const { base, wt } = makeMainAndWorktree();
+		try {
+			const r = run(wt, ["add", "--ticket", "99", "Pick the simplest option."], { MULTIPI_CHILD: "1", MULTIPI_DECISION_NOW: "2030-01-01" });
+			assert.equal(r.status, 0, `the worktree child appends under a signing host: ${r.stderr}`);
+			assert.equal(journal(wt), BASE_JOURNAL + "- 2030-01-01 — #99 Pick the simplest option.\n", "the entry rides the worktree's journal");
+		} finally { rmSync(base, { recursive: true, force: true }); }
+	} finally {
+		if (prev === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+		else process.env.GIT_CONFIG_GLOBAL = prev;
+		rmSync(cfgDir, { recursive: true, force: true });
+	}
 });
 // --- #212: the compaction grammar and the trigger boundary ------------------------
 
