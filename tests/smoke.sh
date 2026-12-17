@@ -9091,6 +9091,24 @@ vb_t4_json=$(gh issue view "$VB_T4" --json comments)
 echo "$vb_t4_json" | grep -q "Post-merge verification — PASS" && fail "prose set the PASS header" || pass "no PASS header from a quoted PASSING mention"
 echo "$vb_t4_json" | grep -q "Post-merge verification — FAIL" && fail "prose set the FAIL header" || pass "no FAIL header from a mid-line mention"
 echo "$vb_t4_json" | grep -qF "## Post-merge verification" && pass "the plain header still rides" || fail "no plain header on the ticket"
+# The attach-step warning (ticket #273, the Dec-16 regression): budget-compressed
+# reports dropped the verdict line, and the bare header hid the absence silently.
+# The attach step must NAME the defect and the template contract — and STILL
+# attach (rc 0): the trail is never lost over a hygiene defect. A body WITH the
+# line-anchored marker draws no warning.
+VB_T5=$(gh issue create "Contract train five" "acceptance" | sed 's|.*/issues/||')
+out=$(printf 'step 1 fresh clone rc 0\nstep 3 make check rc 0\n\nSTATUS: DONE\n' | bash "$plugin/scripts/verify-brief.sh" report "$VB_T5" 2>&1); rc=$?
+expect "a marker-less report still attaches (rc 0)" "0" "$rc"
+echo "$out" | grep -q "WARNING" && pass "the marker-less body draws the attach-step warning" || fail "no warning for the marker-less body: $out"
+echo "$out" | grep -qF "VERIFICATION: PASS" && pass "the warning names the template contract" || fail "the warning does not quote the verdict-line contract: $out"
+expect "the marker-less comment attaches exactly once" "1" "$(gh issue view "$VB_T5" --json comments | grep -o 'Post-merge verification' | wc -l | tr -d '[:space:]')"
+vb_t5_json=$(gh issue view "$VB_T5" --json comments)
+echo "$vb_t5_json" | grep -q "Post-merge verification — " && fail "the marker-less body set a verdict header" || pass "the marker-less comment carries the plain header"
+VB_T6=$(gh issue create "Contract train six" "acceptance" | sed 's|.*/issues/||')
+out=$(printf 'step 1 fresh clone rc 0\nVERIFICATION: PASS\n\nSTATUS: DONE\n' | bash "$plugin/scripts/verify-brief.sh" report "$VB_T6" 2>&1); rc=$?
+expect "a marked report attaches with no warning (rc 0)" "0" "$rc"
+echo "$out" | grep -q "WARNING" && fail "a marked body drew a warning: $out" || pass "the marked body carries no warning"
+gh issue view "$VB_T6" --json comments | grep -q "Post-merge verification — PASS" && pass "the marked header carries the verdict" || fail "the marked header lost the verdict"
 out=$(bash "$plugin/scripts/verify-brief.sh" report "$VB_T1" </dev/null 2>&1); rc=$?
 expect "an empty report body is a usage error (rc 2)" "2" "$rc"
 out=$(bash "$plugin/scripts/verify-brief.sh" report 2>&1); rc=$?
@@ -9099,6 +9117,8 @@ gh issue close "$VB_T1" >/dev/null
 gh issue close "$VB_T2" >/dev/null
 gh issue close "$VB_T3" >/dev/null
 gh issue close "$VB_T4" >/dev/null
+gh issue close "$VB_T5" >/dev/null
+gh issue close "$VB_T6" >/dev/null
 cd "$work/project" || exit 1
 
 # --- extension: registration + hook wiring (stub ExtensionAPI, offline) ------
