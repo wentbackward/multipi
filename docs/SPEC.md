@@ -417,19 +417,22 @@ resolved path per line (array order for a multi-entry `docs.prd`). Nothing print
 too. An unresolved placeholder answers rc 2 naming the key and the variable. No
 session-record semantics: the `paths` subcommand is unchanged.
 
-`path docs.decisions` NEVER prints nothing: the journal has no dormancy — the default
-`docs/DECISIONS.md` applies with or without `docs.prd` (ticket #274). Every journal
-consumer reads that resolved path. The consumers: `scripts/decision.sh` (the writer), the
-implementer brief, the gate's `decisions` check (§14), the `decisions: compact` lines of
-`devloop_status` and `scripts/doctor.sh`, and `scripts/docs-archive.sh journal`. The writer
-and the compaction carrier map an in-repo journal into the checkout they run in. A linked
-worktree's child writes and compacts its OWN copy — the ledger's tick precedent. The entry
-rides the child's branch; the main root stays clean. The gate
-check carries its `decisions-chronological-union` conflict rule and its compaction-archive
-leg. The archive directory derives from the journal path:
-`<journal-dir>/archive/DECISIONS-<from>--<to>.md` (`docs/archive/` with the default path).
-A `docs.decisions` value that resolves outside the repository is refused by the gate and
-the compaction carrier (the journal must ride a branch inside it).
+The journal has no dormancy: `path docs.decisions` always resolves to a path.
+The default `docs/DECISIONS.md` applies with or without `docs.prd` (ticket #274).
+Every journal consumer reads that resolved path. The consumers: `scripts/decision.sh`
+(the writer), the implementer brief, the gate's `decisions` check (§14), the
+`decisions: compact` lines of `devloop_status` and `scripts/doctor.sh`, and
+`scripts/docs-archive.sh journal`.
+
+The writer and the compaction carrier map an in-repo journal into the checkout
+they run in. A linked worktree's child writes and compacts its OWN copy — the
+ledger's tick precedent. The entry rides the child's branch; the main root stays
+clean. The gate check carries the `decisions-chronological-union` conflict rule
+and the compaction-archive leg. The archive directory derives from the journal
+path: `<journal-dir>/archive/DECISIONS-<from>--<to>.md` (`docs/archive/` with
+the default path). The gate and the compaction carrier refuse a `docs.decisions`
+value that resolves outside the repository — the journal must ride a branch
+inside it.
 
 The doctor checks the docs surface only when `docs.prd` is set. A missing PRD file is a
 PROBLEM naming the file. An unparseable ledger is a PROBLEM naming the line. An absent
