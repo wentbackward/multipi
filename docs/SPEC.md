@@ -1354,11 +1354,12 @@ nested heavy call can never deadlock the pool it holds.
 
 The runner aggregates each part's rc and its leg-count trailer, and asserts leg-count parity
 against `tests/smoke-parts/manifest`. A lost or added leg, or a manifest entry without a part
-file, reddens the run. The runner fails closed on a missing or malformed trailer, and prints
-the pinned summary line `smoke: N passed, M failed`; the gate's regex sees an unchanged
-contract. The shared surface (scratch init, fixture project, config snapshot/restore, leg
-emitters, the two crossing helpers) lives in `tests/smoke-lib.sh`; sourcing it is side-effect
-free.
+file, reddens the run. The runner fails closed on a missing or malformed trailer — the run
+is red and the part is named — and counts that part's emitted legs from its PASS/FAIL log
+lines, so the summary agrees with the legs shown (#326). It prints the pinned summary line
+`smoke: N passed, M failed`; the gate's regex sees an unchanged contract. The shared surface
+(scratch init, fixture project, config snapshot/restore, leg emitters, the two crossing
+helpers) lives in `tests/smoke-lib.sh`; sourcing it is side-effect free.
 
 Every part keeps its OWN scratch root — a `TMPDIR` sibling of the runner's own root. It
 carries the lifecycle the monolith's single root had: traps remove it on every exit path —

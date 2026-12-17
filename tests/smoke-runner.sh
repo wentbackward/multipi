@@ -24,7 +24,9 @@
 # (green-run count). The runner reddens when a part's reported legs differ from the
 # manifest — a leg lost or added without a manifest update — and when a manifest entry has
 # no part file. A part that dies before writing its result trailer is red (fail-closed):
-# a check that cannot report a result is not a check that passed.
+# a check that cannot report a result is not a check that passed. Its emitted legs still count
+# in the summary (#326): a malformed or missing trailer reddens and names the part, and the
+# summary counts the part's PASS/FAIL log lines, so the counts agree with the legs shown.
 set -u
 case "${BASH_SOURCE[0]}" in
   */*) _rl=${BASH_SOURCE[0]%/*} ;;
@@ -123,6 +125,21 @@ overall=0
 total_passed=0
 total_failed=0
 
+# log_legs LOG — echo "<passed> <failed>" counted from the emitter's own PASS/FAIL marker
+# lines (#326). When the result trailer is unusable, the log lines are the only leg count
+# there is; the report prints those same lines, so the summary agrees with what the reader
+# sees. Counting only: the part is already red and named before this runs.
+log_legs() {
+  local log=$1 p=0 f=0 line
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "PASS "*) p=$((p + 1)) ;;
+      "FAIL "*) f=$((f + 1)) ;;
+    esac
+  done <"$log"
+  printf '%s %s\n' "$p" "$f"
+}
+
 # The report: part order. Legs first (one line each), then the part's own verdict, then —
 # for a red part — its full log under markers (the monolith's inline command output had
 # nowhere to go; a red part needs its context to be diagnosable).
@@ -141,6 +158,11 @@ for ((i = 0; i < n; i++)); do
     if [ -z "$trailer" ]; then
       red="produced no result trailer (exit $rc)"
       overall=1
+      # #326: the trailer is unusable — count the legs the part did emit, so the summary
+      # matches the leg lines the report shows. The red naming stays as it is.
+      read -r l_passed l_failed <<<"$(log_legs "$log")"
+      total_passed=$((total_passed + l_passed))
+      total_failed=$((total_failed + l_failed))
     else
       t_name=$(printf '%s' "$trailer" | sed -n 's/.* name=\([^ ]*\).*/\1/p')
       t_passed=$(printf '%s' "$trailer" | sed -n 's/.* passed=\([0-9]*\).*/\1/p')
@@ -149,6 +171,10 @@ for ((i = 0; i < n; i++)); do
       if [ -z "$t_name" ] || [ -z "$t_passed" ] || [ -z "$t_failed" ] || [ -z "$t_rc" ]; then
         red="its result trailer is malformed: $trailer"
         overall=1
+        # #326: the trailer is unusable — the emitted legs are the only count available.
+        read -r l_passed l_failed <<<"$(log_legs "$log")"
+        total_passed=$((total_passed + l_passed))
+        total_failed=$((total_failed + l_failed))
       else
         legs=$((t_passed + t_failed))
         expected=$(awk -v want="$name" '$1 == want {print $2; exit}' "$manifest" 2>/dev/null)
