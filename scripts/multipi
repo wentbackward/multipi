@@ -35,8 +35,8 @@ multipi — the devloop operator console: one command (ticket #109)
                                           scripts/multipi-interrupt.sh — rc 0 queued · 4 bad usage · 5 no live session · 6 no live session to target (prints the fallback)
   multipi watch [--daemon] [--interval N] wake a wedged session; nudge long-blocked tickets
                                           scripts/multipi-watch.sh — rc 0 healthy · 4 bad usage/clock · 5 nothing to wake · 6 no live session to target
-  multipi doctor                          prerequisites and the resolved config
-                                          scripts/doctor.sh — rc 0 ready · 1 ≥1 problem
+  multipi doctor                          prerequisites and the resolved config; --fix [--apply] is the repair pass (#282)
+                                          scripts/doctor.sh — rc 0 ready · 1 ≥1 problem; --fix: 0 completed · 1 a repair failed · 2 usage/config · 3 refused (live session)
   multipi help                            this summary
 
 No argument: board (status when the board script is absent). Every subcommand execs the
