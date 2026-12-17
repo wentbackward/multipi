@@ -214,3 +214,47 @@ test("the implementer brief keeps today's docs/DECISIONS.md wording when no jour
 	assert.ok(plain.includes("   docs/DECISIONS.md through"), "step 5 keeps the default path");
 	assert.equal(plain.split("docs/DECISIONS.md").length - 1, 3, "the default journal is named exactly where it is named today");
 });
+
+// --- the linked-worktree shape (review-274) ----------------------------------------------
+// The implementer children run in LINKED worktrees — that is their hot path. The resolved
+// path anchors at cfg.root, the MAIN worktree (config.ts mainRoot). The writer and the
+// compaction carrier must therefore map it into the checkout they run in, the ledger's
+// tick precedent (scripts/ledger.sh): the entry rides the child's branch, the main tree
+// stays clean.
+
+test("from a linked worktree the child's journal entry rides its branch — the writer and the compactor anchor at the current checkout, not the main root", () => {
+	// The regression (review-274): both surfaces anchored at the main root. From a
+	// worktree the writer appended the MAIN root's journal — the entry never rode the
+	// branch, the gate never saw it, and the main tree went dirty. The compactor
+	// refused with "resolves outside the repository" — a wrong diagnosis, the path IS
+	// inside the repo, just under the main root.
+	const fx = makeFixture(JSON.stringify({ ...JSON.parse(BASE_CONFIG), prose: { decision_entries: 2 } }));
+	try {
+		mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
+		const baseJournal = "# Decisions\n- 2026-01-01 — entry number 1.\n- 2026-01-02 — entry number 2.\n- 2026-01-03 — entry number 3.\n";
+		writeFileSync(path.join(fx.repo, "docs", "DECISIONS.md"), baseJournal);
+		execFileSync("git", ["add", "docs/DECISIONS.md"], { cwd: fx.repo });
+		execFileSync("git", ["commit", "-qm", "docs: the journal"], { cwd: fx.repo });
+		// The linked worktree — the implementer's shape.
+		const wt = path.join(fx.dir, "wt");
+		execFileSync("git", ["worktree", "add", "-q", wt, "-b", "feat/274-wt"], { cwd: fx.repo });
+		// The writer from the worktree: the entry lands in the WORKTREE's journal.
+		const r = runScript(DECISION_SH, wt, ["add", "--ticket", "99", "Pick the simplest option that fits."], { MULTIPI_DECISION_NOW: "2030-01-01" });
+		assert.equal(r.status, 0, `rc ${r.status}: ${r.stderr}`);
+		const wtJournal = path.join(wt, "docs", "DECISIONS.md");
+		assert.ok(readFileSync(wtJournal, "utf8").endsWith("- 2030-01-01 — #99 Pick the simplest option that fits.\n"), "the entry landed in the worktree's journal");
+		const wtStatus = execFileSync("git", ["status", "--porcelain"], { cwd: wt, encoding: "utf8" });
+		assert.match(wtStatus, /docs\/DECISIONS\.md/, "the change rides the worktree's tree — the branch carries it");
+		assert.equal(readFileSync(path.join(fx.repo, "docs", "DECISIONS.md"), "utf8"), baseJournal, "the main root's journal is byte-identical");
+		assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: fx.repo, encoding: "utf8" }), "", "the main worktree stays clean");
+		// The compaction carrier from the worktree: it acts on the WORKTREE's journal.
+		const a = runScript(DOCS_ARCHIVE_SH, wt, ["journal", "--apply"]);
+		assert.equal(a.status, 0, `rc ${a.status}: ${a.stdout} ${a.stderr}`);
+		assert.ok(existsSync(path.join(wt, "docs", "archive", "DECISIONS-2026-01-01--2026-01-02.md")), "the archive landed beside the worktree's journal");
+		const live = readFileSync(wtJournal, "utf8");
+		assert.ok(live.includes("entry number 3.") && live.includes("#99"), "the worktree's journal keeps the newest entries");
+		assert.ok(!live.includes("entry number 1."), "the moved span left the worktree's live journal");
+		assert.equal(readFileSync(path.join(fx.repo, "docs", "DECISIONS.md"), "utf8"), baseJournal, "the main root's journal is byte-identical after compaction");
+		assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: fx.repo, encoding: "utf8" }), "", "the main worktree stays clean after compaction");
+	} finally { fx.cleanup(); }
+});
