@@ -1177,6 +1177,11 @@ own rc 2. The named scripts remain fully standalone.
   It shows the trend so the operator can raise a one-time cleanup ticket for a file that
   stays bad.
 
+  An empty or absent `checks` array is the config schema's own default. The doctor
+  notes it and stays ready (ticket #312). The gate itself refuses an empty set
+  (§6: checks are required for the gate). The requirement lives at the train, not
+  in the install diagnosis.
+
   **The repair pass (ticket #282).** `doctor.sh --fix` lists each repair it would make, one line
   each, and changes nothing. `doctor.sh --fix --apply` makes them. Plain `doctor.sh` is unchanged.
   The four repairs:
