@@ -459,7 +459,8 @@ The doctor's journal lines are the exception to the `docs.prd` gate. The existen
 and the `decisions: compact` count read the resolved `docs.decisions` path in EVERY
 configuration. An unresolved placeholder there is a PROBLEM naming the key and the
 variable. A resolver that cannot run is a note carrying the reason — in every
-configuration, dormant or not.
+configuration, dormant or not. An INVALID config resolves no path at all: the compact
+line stays silent there — it never falls back to a root literal (ticket #294).
 
 The writers (`scripts/ledger.sh`:
 seed/tickets/tick/add, ticket #188) and the gate surface (ticket #189) ship. The gate surface,
@@ -1374,11 +1375,14 @@ goes red naming the cause — the ledger's fail-closed posture.
 Compaction-archive skip (ticket #213; derived archive dir, ticket #274). The check skips
 every file under the archive directory beside the journal (`docs/archive/` with the default
 path — `docs.decisions` moves with the journal). `scripts/docs-archive.sh` moves the oldest
-journal entries there verbatim. The oldest
-entries hold banned words and over-limit sentences — measured at the first compaction.
-The archive is old text, never new prose. The skip is pinned to that directory — the
-same text at any other path still reddens the check — and it is recorded through
-`scripts/decision.sh`.
+journal entries there verbatim. The oldest entries hold banned words and over-limit
+sentences — measured at the first compaction. The archive is old text, never new prose.
+
+The skip is pinned to that directory — the same text at any other path still reddens the
+check — and it is recorded through `scripts/decision.sh`. When `docs.decisions` cannot
+resolve, the derived archive dir is undeterminable. The skip then falls back to the DEFAULT
+dir, so verbatim archives are never linted. The train stays red through the `decisions`
+check anyway (ticket #294).
 
 Whenever the `prose` block is not `false`, a built-in `decisions` check runs on the train top too
 (ticket #211, plain-language spec §7.1). The journal is the resolved `docs.decisions` path

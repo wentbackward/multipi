@@ -77,7 +77,7 @@ command -v node >/dev/null 2>&1 || dl_die "node is not installed — the decisio
 dec_err=$(mktemp) || dec_err=/dev/null
 file=$(cd "$top" && node "$ext_src/vars-cli.ts" path docs.decisions 2>"$dec_err"); dec_rc=$?
 if [ "$dec_rc" -ne 0 ]; then
-  dec_cause=$(head -n 1 "$dec_err" | sed 's/^multipi: //')
+  dec_cause=$(dl_first_err "$dec_err" | sed 's/^multipi: //')
   [ -n "$dec_cause" ] || dec_cause="the decisions journal path resolver failed (rc $dec_rc)"
   if [ "$dec_err" != /dev/null ]; then rm -f "$dec_err"; fi
   dl_die "$dec_cause"

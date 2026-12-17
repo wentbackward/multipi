@@ -123,7 +123,7 @@ if [ -n "$(cfg docs.prd "")" ]; then
     lrc=$?
     if [ "$lrc" -ne 0 ]; then
       LEDGER_MODE=error
-      LEDGER_ERR=$(head -n 1 "$led_err" | sed 's/^multipi: //')
+      LEDGER_ERR=$(dl_first_err "$led_err" | sed 's/^multipi: //')
       [ -n "$LEDGER_ERR" ] || LEDGER_ERR="the docs.prd path resolver failed (rc $lrc)"
     elif [ -z "$lprd" ]; then
       : # docs.prd configured but empty — the resolver's off: dormant
@@ -132,7 +132,7 @@ if [ -n "$(cfg docs.prd "")" ]; then
       llrc=$?
       if [ "$llrc" -ne 0 ]; then
         LEDGER_MODE=error
-        LEDGER_ERR=$(head -n 1 "$led_err" | sed 's/^multipi: //')
+        LEDGER_ERR=$(dl_first_err "$led_err" | sed 's/^multipi: //')
         [ -n "$LEDGER_ERR" ] || LEDGER_ERR="the docs.ledger path resolver failed (rc $llrc)"
       elif [ -z "$lled" ]; then
         LEDGER_MODE=error
@@ -182,7 +182,7 @@ else
   dec_abs=$(cd "$DL_ROOT" && node "$dec_src/vars-cli.ts" path docs.decisions 2>"$dec_err"); dec_rc=$?
   if [ "$dec_rc" -ne 0 ]; then
     DECISIONS_MODE=error
-    DECISIONS_ERR=$(head -n 1 "$dec_err" | sed 's/^multipi: //')
+    DECISIONS_ERR=$(dl_first_err "$dec_err" | sed 's/^multipi: //')
     [ -n "$DECISIONS_ERR" ] || DECISIONS_ERR="the decisions journal path resolver failed (rc $dec_rc)"
   else
     case "$dec_abs" in
@@ -204,6 +204,14 @@ else
     esac
   fi
   if [ "$dec_err" != /dev/null ]; then rm -f "$dec_err"; fi
+fi
+# An undeterminable journal path leaves the archive dir undeterminable too (ticket #294):
+# fall back to the DEFAULT archive dir — the one location the loop can name without the
+# resolver — so verbatim archive text is never linted (the train stays red via the
+# decisions check, fail-closed). The skip stays pinned to THE directory: the same text at
+# any other path still reddens the check (the #206 section's leg 6).
+if [ "$DECISIONS_MODE" = error ] && [ -z "$DECISIONS_ARCH" ]; then
+  DECISIONS_ARCH="docs/archive"
 fi
 
 # The train's branch names in stacking order (ticket #176): filled BEFORE each branch stacks,
@@ -936,7 +944,9 @@ fi
 # words and over-limit sentences — they are the archive's content, never new prose.
 # Every file under that directory is dropped from the lint set BEFORE the lint runs.
 # The skip is pinned to the directory (the smoke's legs 5/6 of the #206 section):
-# the same text at any other path still reddens the check.
+# the same text at any other path still reddens the check. Under DECISIONS_MODE=error
+# the journal — and with it the derived archive dir — is unknown: DECISIONS_ARCH falls
+# back to the default dir at the resolution block above (ticket #294), and the skip holds.
 prose_skipped=0
 if [ "$prose_mode" = on ] && [ ${#prose_files[@]} -gt 0 ]; then
   prose_kept=()
