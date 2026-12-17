@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, existsSync, readFileSync, renameSync, chmodSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -4229,3 +4231,50 @@ test("dispatch records the sha256 of the preamble and the included AGENTS.md, an
 		fx.cleanup();
 	}
 });
+
+test("dispatch with children.preamble unset probes nothing at the gate: no preamble-path read, no root AGENTS.md re-read", async () => {
+	const fx = makeFixture(BASE_CONFIG);
+	setupEnv(fx);
+	const taskFile = path.join(fx.dir, "task.txt");
+	process.env.FAKE_PI_ECHO_TASK = taskFile;
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Ticket with no preamble configured");
+		const [res, reads] = await withReadRecorder(() => call(ctx, "devloop_dispatch", { role: "implementer", ticket: n }));
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, String(n));
+		const attempted = reads.join(", ");
+		assert.ok(!reads.includes(path.join(fx.repo, "AGENTS.md")),
+			`the gate re-read the root AGENTS.md with no preamble configured; attempted: ${attempted}`);
+		assert.ok(!reads.some((p) => p.includes("preamble")),
+			`an unset children.preamble must trigger no preamble-path read; attempted: ${attempted}`);
+	} finally {
+		delete process.env.FAKE_PI_ECHO_TASK;
+		fx.cleanup();
+	}
+});
+
+/**
+ * Record every readFileSync path attempted inside fn (ticket #306). The extension modules
+ * bind readFileSync from node:fs at import time. The recorder is pushed into the live ESM
+ * bindings with syncBuiltinESMExports, and taken back out afterwards. A FAILED read is
+ * recorded as well — the test can SEE a read of a file that does not exist. Everything else
+ * is delegated untouched, so the dispatch under test behaves exactly as it would unwatched.
+ */
+async function withReadRecorder<T>(fn: () => Promise<T>): Promise<[T, string[]]> {
+	type ReadFn = (target: unknown, ...rest: unknown[]) => unknown;
+	const mod = fs as unknown as { readFileSync: ReadFn };
+	const orig: ReadFn = mod.readFileSync;
+	const reads: string[] = [];
+	mod.readFileSync = (target: unknown, ...rest: unknown[]) => {
+		if (typeof target === "string") reads.push(target);
+		return orig(target, ...rest);
+	};
+	syncBuiltinESMExports();
+	try {
+		return [await fn(), reads];
+	} finally {
+		mod.readFileSync = orig;
+		syncBuiltinESMExports();
+	}
+}
