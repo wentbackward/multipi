@@ -161,6 +161,9 @@ renders the board (status when the board script is absent); an unknown subcomman
 make check    # tsc --noEmit + node unit tests + shellcheck (loud warning if absent) + smoke
 ```
 
+A fresh clone gets its dev dependencies on the first `make check`: the install guard runs
+`npm ci` when `node_modules` is absent. Later runs print one line and move on.
+
 Fully offline. A live end-to-end pass needs API access: open a pi session in a managed
 repo and run `devloop_status`, then dispatch a trivial ticket.
 
