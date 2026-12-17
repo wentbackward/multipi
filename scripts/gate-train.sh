@@ -110,19 +110,25 @@ if [ -n "$(cfg docs.prd "")" ]; then
     LEDGER_MODE=error
     LEDGER_ERR="node is not installed — the docs keys cannot resolve"
   else
-    lprd=$(cd "$DL_ROOT" && node "$ledger_src/vars-cli.ts" path docs.prd 2>&1)
+    # stderr is a SEPARATE stream: the config parser's fallback warnings (console.warn)
+    # must never pollute the resolved paths (the doctor's dec_err idiom, ticket #274 —
+    # these two captures carried the 2>&1 pollution shape until ticket #292).
+    led_err=$(mktemp) || led_err=/dev/null
+    lprd=$(cd "$DL_ROOT" && node "$ledger_src/vars-cli.ts" path docs.prd 2>"$led_err")
     lrc=$?
     if [ "$lrc" -ne 0 ]; then
       LEDGER_MODE=error
-      LEDGER_ERR="${lprd#multipi: }"
+      LEDGER_ERR=$(head -n 1 "$led_err" | sed 's/^multipi: //')
+      [ -n "$LEDGER_ERR" ] || LEDGER_ERR="the docs.prd path resolver failed (rc $lrc)"
     elif [ -z "$lprd" ]; then
       : # docs.prd configured but empty — the resolver's off: dormant
     else
-      lled=$(cd "$DL_ROOT" && node "$ledger_src/vars-cli.ts" path docs.ledger 2>&1)
+      lled=$(cd "$DL_ROOT" && node "$ledger_src/vars-cli.ts" path docs.ledger 2>"$led_err")
       llrc=$?
       if [ "$llrc" -ne 0 ]; then
         LEDGER_MODE=error
-        LEDGER_ERR="${lled#multipi: }"
+        LEDGER_ERR=$(head -n 1 "$led_err" | sed 's/^multipi: //')
+        [ -n "$LEDGER_ERR" ] || LEDGER_ERR="the docs.ledger path resolver failed (rc $llrc)"
       elif [ -z "$lled" ]; then
         LEDGER_MODE=error
         LEDGER_ERR="docs.ledger did not resolve although docs.prd is set"
@@ -143,6 +149,7 @@ if [ -n "$(cfg docs.prd "")" ]; then
         esac
       fi
     fi
+    if [ "$led_err" != /dev/null ]; then rm -f "$led_err"; fi
   fi
 fi
 
