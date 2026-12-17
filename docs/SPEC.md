@@ -602,7 +602,7 @@ open-ticket lookup (default 1500 ms).
 |---|---|---|---|
 | `implementer` | pi defaults | own worktree per ticket, consumes an implementer slot | one ticket end to end: tests first (each acceptance criterion a named test, failing for the right reason), small Conventional Commits ending `Refs #n`, targeted tests + fast check only, push when green, notes file, terminal `STATUS:` line |
 | `code-reviewer` | `read, grep, find, ls, bash` | the ticket's worktree | independent strict review of the branch diff vs base; must-fix / should-fix lists; terminal `VERDICT:` line; CHANGES REQUIRED re-dispatches until APPROVE |
-| `verifier` | `read, grep, find, ls, bash` | repo root, free-form task | read-only audit of real run outputs against expectations; terminal `STATUS:` line; the post-merge train verifier ends `VERIFICATION: PASS\|FAIL` |
+| `verifier` | `read, grep, find, ls, bash` | repo root, free-form task | read-only audit of real run outputs against expectations; one line-anchored `VERIFICATION: PASS\|FAIL` line before the terminal `STATUS:` line — the role file carries the contract (#273) |
 | `analyst` | `read, grep, find, ls, bash` (inspection only) | repo root, no slot | decompose a spec (`spec`) or operator feedback (`focus`) into an ordered ticket plan; the ORCHESTRATOR raises the issues — a child never creates scope |
 | `scenario-writer` | `read, write, edit, ls, bash` | repo root, no slot; reads the ticket + spec, NEVER the code | writes the ticket's holdout scenarios to the store; report lists the scenario titles and posts them as a review comment |
 | `scenario-judge` | `read, grep, find, ls, bash` (spawned by the stage script, never dispatched) | per-scenario headless run in the gate worktree | judges ONE scenario (`MULTIPI_SCENARIO_FILE/ID/TARGET`); the script decides green/red, never the agent |
@@ -1318,7 +1318,11 @@ rc 0 `VERIFY DISPATCH` (contract-touching → dispatch the verifier with the ren
 rc 10 `VERIFY SKIP` (docs/test-only; the one sanctioned skip — note a train touching only
 `docs/SPEC.md` itself is docs/test-only and skips, verify-brief.sh classifies only the
 historical spec docs). The verifier ends
-`VERIFICATION: PASS|FAIL`; the report attaches to each covered ticket.
+`VERIFICATION: PASS|FAIL` (line-anchored, before the `STATUS:` line — the verifier role
+file carries the contract); the report attaches to each covered ticket. The attach step
+warns on stderr when the body lacks the line-anchored marker. The warning names the
+defect and the template contract. The attach still succeeds (rc 0) — the trail is never
+lost over a hygiene defect (#273).
 
 ## 15. Learnings and history
 
