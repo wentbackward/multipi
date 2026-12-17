@@ -9147,7 +9147,7 @@ expect "verify-brief dispatches on a contract-touching train (rc 0)" "0" "$rc"
 echo "$out" | grep -q "VERIFY DISPATCH" && pass "the dispatch marker is printed" || fail "no VERIFY DISPATCH marker"
 expect "the touched set is reported (pathsort order)" "touched: agents/, extension/, scripts/" "$(printf '%s\n' "$out" | grep '^touched:')"
 expect "the range is named" "range: $vb_pre..$vb_post" "$(printf '%s\n' "$out" | grep '^range:')"
-for vb_needle in "Fresh clone" "make check" "scripts/doctor.sh" "scripts/install.sh" "BYTE-IDENTICAL" "Scrub PATH" "mktemp -d"; do
+for vb_needle in "Fresh clone" "make check" "scripts/doctor.sh" "scripts/install.sh" "BYTE-IDENTICAL" "Scrub PATH" "mktemp -d" "npm ci" "tsc: not found"; do
   echo "$out" | grep -q "$vb_needle" && pass "the standard brief carries: $vb_needle" || fail "the standard brief lacks: $vb_needle"
 done
 echo "$out" | grep -qF "$vb/origin.git" && pass "the brief names the repo to clone (the origin url)" || fail "no repo url in the brief"

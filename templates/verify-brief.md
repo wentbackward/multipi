@@ -13,8 +13,10 @@ the session repo, the gate worktree and the loop's state are read-only for you.
    resolves to an interpreted script (first two bytes `#!`) — the policy-shim detection
    the gate uses (ticket #70). The verification must run on real binaries, not the
    dogfood shims; record the resulting PATH entry count.
-3. **Full `make check`** in the clone (tsc, unit, smoke, hygiene, shellcheck per the
-   clone's Makefile): record each check's rc and its summary line.
+3. **Full `make check`** in the clone. First install dependencies (`npm ci`, or the
+   repo's equivalent): a fresh clone has no `node_modules`. Without them `make check`
+   fails `tsc: not found` (rc 127). Then run `make check` (tsc, unit, smoke, hygiene,
+   shellcheck per the clone's Makefile): record each check's rc and its summary line.
 4. **Doctor on the clone:** `scripts/doctor.sh`; record the rc and every ok / MISSING /
    PROBLEM line. The step-2 scrub makes a `MISSING policy shims on PATH` line expected;
    the verdict rules below classify it.
