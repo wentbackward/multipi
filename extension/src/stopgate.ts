@@ -243,11 +243,12 @@ export function countStartable(
 	return classifyDrive(issues, merged, inFlight, store).dispatchable.length;
 }
 
-/** Two tickets are RELATED (ticket #286) when they share a `dl/area/*` label or one depends
- * on the other — the fill rule's pairing. A ticket is never related to itself. */
+/** Two tickets are RELATED (ticket #286) when they share a NAMED `dl/area/*` label or one
+ * depends on the other — the fill rule's pairing. A ticket is never related to itself, and a
+ * bare `dl/area/` label (no area name, ticket #317) is not a shared area: it relates nothing. */
 export function areRelated(a: IssueInfo, b: IssueInfo): boolean {
 	if (a.number === b.number) return false;
-	const areas = new Set((a.labels ?? []).filter((l) => l.startsWith("dl/area/")));
+	const areas = new Set((a.labels ?? []).filter((l) => l.startsWith("dl/area/") && l.length > "dl/area/".length));
 	if ([...areas].some((l) => (b.labels ?? []).includes(l))) return true;
 	return a.deps.includes(b.number) || b.deps.includes(a.number);
 }
@@ -290,8 +291,11 @@ export function trainFills(approved: number[], issues: IssueInfo[], trainMax: nu
 }
 
 /** The fill state as ONE line (the settle audit and devloop_status share it):
- * `train: filling #a (waiting on review of #b)` — one segment per held branch. */
+ * `train: filling #a (waiting on review of #b)` — one segment per held branch. An EMPTY fill
+ * set renders EMPTY, never a bare `train: ` (ticket #317): both callers guard, and so does
+ * the renderer itself. */
 export function renderTrainFills(fills: TrainFill[]): string {
+	if (fills.length === 0) return "";
 	return `train: ${fills.map((f) => `filling #${f.ticket} (waiting on review of #${f.waitingOn})`).join("; ")}`;
 }
 

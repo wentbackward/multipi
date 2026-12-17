@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, clauseKey, parseLoopHolds, areRelated, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
+import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, clauseKey, parseLoopHolds, areRelated, renderTrainFills, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
 import { DEFAULT_TRAIN_MAX } from "../../extension/src/config.ts";
 import type { IssueInfo, LoopHold } from "../../extension/src/stopgate.ts";
 
@@ -833,6 +833,16 @@ test("#286 areRelated: a shared area label or a dependency edge relates two tick
 	assert.ok(areRelated(tk(3, ["dl/in-review"], { deps: [1] }), a));
 	assert.ok(!areRelated(a, tk(4, ["dl/in-review", "dl/area/y"])), "a different area and no dependency is unrelated");
 	assert.ok(!areRelated(a, a), "a ticket is never related to itself");
+});
+
+test("#317 a bare `dl/area/` label (no area name) relates nothing; a dependency edge still does", () => {
+	assert.ok(!areRelated(tk(5, ["dl/approved", "dl/area/"]), tk(6, ["dl/in-review", "dl/area/"])), "a nameless area label is not a shared area");
+	assert.ok(areRelated(tk(7, ["dl/approved", "dl/area/"], { deps: [8] }), tk(8, ["dl/in-review", "dl/area/"])), "a dependency edge relates regardless of the area labels");
+});
+
+test("#317 renderTrainFills([]) renders empty, never a bare `train: `", () => {
+	assert.equal(renderTrainFills([]), "");
+	assert.equal(renderTrainFills([{ ticket: 1, waitingOn: 2 }]), "train: filling #1 (waiting on review of #2)");
 });
 
 test("#286 the gate clause holds an approved branch while a related review runs; the settle names the fill", () => {
