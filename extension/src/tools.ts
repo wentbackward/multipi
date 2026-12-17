@@ -57,6 +57,10 @@ import {
 	readLoopHolds,
 	readGatePipeline,
 	ticketFromBranch,
+	classifyDrive,
+	trainFills,
+	renderTrainFills,
+	type IssueInfo,
 	type PlanWork,
 	type StageWork,
 } from "./stopgate.ts";
@@ -2458,6 +2462,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			stageWork,
 			planWork,
 			nextSlice,
+			trainMax: cfg.gate.trainMax,
 		});
 		// The clause counts that stay: only the keys that exist now (ticket #184). A clause
 		// whose tickets changed has a new key, so its count starts again.
@@ -2974,6 +2979,27 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				// (#186) The merged set feeds the depends column: a dependency is DONE only when
 				// its ticket is closed AND carries dl/merged (the merge bookkeeping's fact).
 				const mergedSet = new Set(listClosedIssues(ctx.repoSlug).filter((i) => i.labels.includes("dl/merged")).map((i) => i.number));
+				// (#286) The train fill state: the SAME pure rule the stop gate applies — an
+				// approved branch held from the gate clause while a related ticket (shared
+				// dl/area/* or a dependency edge) is dl/in-review, below gate.train_max. The
+				// line names why the gate clause is quiet; it never disagrees with the nudge.
+				const fillIssues: IssueInfo[] = openIssues.map((i) => {
+					const impl = state[String(i.number)];
+					return {
+						number: i.number,
+						blocked: i.labels.includes("dl/blocked"),
+						deps: depsOf(i),
+						labels: i.labels,
+						implementer: impl?.role === "implementer" ? impl.status : undefined,
+						reviewRunning: state[`review-${i.number}`]?.status === "running",
+					};
+				});
+				const inFlightNums = Object.entries(state)
+					.filter(([, e]) => e.status === "running" && e.role === "implementer")
+					.map(([k]) => Number(k))
+					.filter((n) => Number.isFinite(n));
+				const fills = trainFills(classifyDrive(fillIssues, [...mergedSet], inFlightNums).approved, fillIssues, ctx.cfg.gate.trainMax);
+				const fillLine = fills.length > 0 ? renderTrainFills(fills) : "";
 				// Review stages (spec 2026-12-09 §3.2 rule 3): per in-review ticket, each applicable
 				// stage and its state. The section exists only when a review stage is configured.
 				const stageRows: string[] = [];
@@ -3046,7 +3072,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.implementers.max}`, ...variablesLine(ctx), ...sessionFoldersLines(ctx), ...(compactNote ? [compactNote] : []), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), ...ledgerStatusBlock(ctx), `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.implementers.max}`, ...(fillLine ? [fillLine] : []), ...variablesLine(ctx), ...sessionFoldersLines(ctx), ...(compactNote ? [compactNote] : []), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), ...ledgerStatusBlock(ctx), `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});
