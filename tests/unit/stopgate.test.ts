@@ -3,7 +3,8 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, clauseKey, parseLoopHolds, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
+import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, clauseKey, parseLoopHolds, areRelated, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
+import { DEFAULT_TRAIN_MAX } from "../../extension/src/config.ts";
 import type { IssueInfo, LoopHold } from "../../extension/src/stopgate.ts";
 
 const base = {
@@ -812,4 +813,122 @@ test("hold until closed (#184): it withholds from the gate, merge, review and st
 	assert.equal(parseLoopHolds([{ ...raw, until: "closed" }])[0].until, "closed");
 	assert.equal(parseLoopHolds([raw])[0].until, undefined);
 	assert.deepEqual(parseLoopHolds([{ ...raw, until: "never" }]), [], "an unknown until value is malformed: the hold is dropped");
+});
+
+// --- Ticket #286: filling a gate train with related approved branches ------------
+//
+// The gate clause holds an approved branch while a RELATED ticket (shares a dl/area/*
+// label or a dependency edge) is dl/in-review and fewer branches wait approved than
+// gate.train_max — the related review may approve into the same train. The regressions
+// these tests guard: a solo train escaping mid-review, a hold sticking after the review
+// ended, an unrelated review freezing the train, an in-progress or blocked related ticket
+// freezing it forever, and a FULL train still waiting.
+
+const tk = (n: number, labels: string[], extra: Partial<IssueInfo> = {}): IssueInfo => ({ number: n, blocked: false, deps: [], labels, ...extra });
+
+test("#286 areRelated: a shared area label or a dependency edge relates two tickets, never self", () => {
+	const a = tk(1, ["dl/approved", "dl/area/x"]);
+	assert.ok(areRelated(a, tk(2, ["dl/in-review", "dl/area/x"])), "a shared area label relates");
+	assert.ok(areRelated(a, tk(3, ["dl/in-review"], { deps: [1] })), "a dependency edge relates, either direction");
+	assert.ok(areRelated(tk(3, ["dl/in-review"], { deps: [1] }), a));
+	assert.ok(!areRelated(a, tk(4, ["dl/in-review", "dl/area/y"])), "a different area and no dependency is unrelated");
+	assert.ok(!areRelated(a, a), "a ticket is never related to itself");
+});
+
+test("#286 the gate clause holds an approved branch while a related review runs; the settle names the fill", () => {
+	const d = evaluateStopGate({
+		...base,
+		issues: [
+			tk(1, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+			tk(2, ["dl/in-review", "dl/area/x"], { implementer: "done", reviewRunning: true }),
+		],
+	});
+	assert.equal(d.action, "pass", "the held approved branch must not nudge the gate");
+	assert.match(d.audit ?? "", /train: filling #1 \(waiting on review of #2\)/);
+});
+
+test("#286 when the related review ends APPROVE both approved branches ride the one gate nudge", () => {
+	const d = mustBlock(evaluateStopGate({
+		...base,
+		issues: [
+			tk(1, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+			tk(2, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+		],
+	}));
+	assert.match(d.message, /await the gate: #1, #2\./);
+	assert.doesNotMatch(d.message, /filling/);
+});
+
+test("#286 a related ticket back in progress never holds: the approved branch gates alone after CHANGES", () => {
+	const d = mustBlock(evaluateStopGate({
+		...base,
+		issues: [
+			tk(1, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+			tk(2, ["dl/in-progress", "dl/area/x"], { implementer: "running" }),
+		],
+	}));
+	assert.match(d.message, /await the gate: #1\./);
+	assert.doesNotMatch(d.message, /#2|filling/);
+});
+
+test("#286 no hold for an unrelated review: a different area and no dependency gates at once", () => {
+	const d = mustBlock(evaluateStopGate({
+		...base,
+		issues: [
+			tk(1, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+			tk(2, ["dl/in-review", "dl/area/y"], { implementer: "done", reviewRunning: true }),
+		],
+	}));
+	assert.match(d.message, /await the gate: #1\./);
+	assert.doesNotMatch(d.message, /filling/);
+});
+
+test("#286 a blocked related review never holds the train", () => {
+	const d = mustBlock(evaluateStopGate({
+		...base,
+		issues: [
+			tk(1, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+			tk(2, ["dl/in-review", "dl/area/x", "dl/blocked"], { blocked: true }),
+		],
+	}));
+	assert.match(d.message, /await the gate: #1\./);
+	assert.doesNotMatch(d.message, /filling/);
+});
+
+test("#286 no hold at gate.train_max: a full train gates at once (explicit and default bound)", () => {
+	const explicit = mustBlock(evaluateStopGate({
+		...base,
+		trainMax: 2,
+		issues: [
+			tk(1, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+			tk(2, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+			tk(3, ["dl/in-review", "dl/area/x"], { implementer: "done", reviewRunning: true }),
+		],
+	}));
+	assert.match(explicit.message, /await the gate: #1, #2\./);
+	assert.doesNotMatch(explicit.message, /filling/);
+	// The default bound is 3: three waiting branches fill the train, a fourth review holds nothing.
+	const def = mustBlock(evaluateStopGate({
+		...base,
+		issues: [
+			tk(1, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+			tk(2, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+			tk(3, ["dl/approved", "dl/area/x"], { implementer: "done" }),
+			tk(4, ["dl/in-review", "dl/area/x"], { implementer: "done", reviewRunning: true }),
+		],
+	}));
+	assert.match(def.message, /await the gate: #1, #2, #3\./);
+	assert.equal(DEFAULT_TRAIN_MAX, 3);
+});
+
+test("#286 the fill follows a dependency edge too: an approved ticket whose dependent is in review waits", () => {
+	const d = evaluateStopGate({
+		...base,
+		issues: [
+			tk(1, ["dl/approved"], { implementer: "done" }),
+			tk(2, ["dl/in-review"], { deps: [1], implementer: "done", reviewRunning: true }),
+		],
+	});
+	assert.equal(d.action, "pass");
+	assert.match(d.audit ?? "", /train: filling #1 \(waiting on review of #2\)/);
 });

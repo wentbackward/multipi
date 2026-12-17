@@ -25,6 +25,14 @@ export interface ImplementersConfig {
 	max: number;
 }
 export interface StopGateConfig { requireCleanTree: boolean; maxBlocks: number; }
+/** The gate block (ticket #286): train-composition settings. */
+export interface GateConfig {
+	/** The most branches in one gate train. The stop-gate fill rule holds an approved
+	 * branch while a related ticket is dl/in-review and fewer branches wait than this. */
+	trainMax: number;
+}
+/** The default gate.train_max (ticket #286): three branches per train. */
+export const DEFAULT_TRAIN_MAX = 3;
 export interface MergeConfig { method: string; deleteBranch: boolean; }
 
 /** Orchestrator-side bounds (spec 2026-11-15 §2): the devloop_* tool-call ceiling. */
@@ -79,6 +87,8 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"checks[].serial",
 	"checks[].stall_minutes",
 	"checks[].summary",
+	"gate",
+	"gate.train_max",
 	"gate_setup",
 	"gate_worktree",
 	"worktree_dir",
@@ -223,6 +233,8 @@ export interface DevloopConfig {
 	checks: CheckSpec[];
 	gateSetup?: string;
 	gateWorktree?: string;
+	/** The gate block (ticket #286); always present, defaults when the block is absent. */
+	gate: GateConfig;
 	/** Single dir holding all issue worktrees (default: <stateDir>/worktrees/<repo>; relative resolves against the repo PARENT). */
 	worktreeDir?: string;
 	/** Operating mode preset: "dark" turns scenarios on unless explicitly off; anything else is "collaborative". */
@@ -701,6 +713,16 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 	const im = (raw.implementers ?? {}) as Record<string, unknown>;
 	const sg = (raw.stop_gate ?? {}) as Record<string, unknown>;
 	const mg = (raw.merge ?? {}) as Record<string, unknown>;
+	// gate.train_max (ticket #286): only a finite positive integer arms the bound — the
+	// implementers.max discipline. A malformed BLOCK falls back silently; a present-but-invalid
+	// VALUE warns (the operator's value is heard and rejected).
+	const gt = (typeof raw.gate === "object" && raw.gate !== null && !Array.isArray(raw.gate) ? raw.gate : {}) as Record<string, unknown>;
+	let trainMax = DEFAULT_TRAIN_MAX;
+	if ("train_max" in gt) {
+		const v = gt.train_max;
+		if (typeof v === "number" && Number.isInteger(v) && v >= 1) trainMax = v;
+		else console.warn(`devloop config: gate.train_max: ${JSON.stringify(v)} is not a positive integer — falling back to ${DEFAULT_TRAIN_MAX}`);
+	}
 	let scenarios: ScenariosConfig | false | undefined;
 	if (raw.scenarios === false) {
 		scenarios = false; // explicit off — wins even in a dark factory (spec §9)
@@ -764,6 +786,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		format: str(raw.format) || undefined,
 		formatExtensions: Array.isArray(raw.format_extensions) ? (raw.format_extensions as string[]) : undefined,
 		checks,
+		gate: { trainMax },
 		gateSetup: str(raw.gate_setup) || undefined,
 		gateWorktree: str(raw.gate_worktree) || undefined,
 		worktreeDir: str(raw.worktree_dir) || undefined,

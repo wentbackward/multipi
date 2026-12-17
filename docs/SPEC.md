@@ -185,6 +185,14 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   missing/corrupt artifacts contribute nothing to the pipeline set (a broken file may not
   suppress a nudge). A broken gate never wedges the session: it
   fails open, reporting the error.
+- **Train fill** (ticket #286): a ticket is related when it shares a `dl/area/*` label or a
+  dependency edge with another ticket. While a related ticket is `dl/in-review`, the gate
+  clause holds the approved branch it would name. The hold lifts at `gate.train_max`
+  (default 3) waiting branches; a full train never waits. When the related review ends the
+  clause nudges again: both branches when both are approved, the approved one alone otherwise.
+  A related ticket back in `dl/in-progress`, or blocked, never holds the train.
+  `devloop_status` shows the fill as `train: filling #a (waiting on review of #b)`; the
+  settle line names it too, and the orchestrator may still gate at once with a stated reason.
 - **Format-on-edit** (`tool_result`): after a successful write/edit, if `format` is configured
   and the file matches `format_extensions` (plain suffix matching — list every distinct
   extension), run the format command with `{file}` substituted.
@@ -268,6 +276,8 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `checks[].serial` | boolean | `false` | keeps the check out of the gate's parallel set — it runs alone, after the parallel set drains (for a check that cannot share the machine) |
 | `checks[].stall_minutes` | number | (unset) | stall guard. The check is stopped when its log goes quiet this many minutes; a fraction is allowed (0.05 = 3 s). The whole process group is killed and the check turns red (rc 124). 0, negative or malformed ⇒ no guard |
 | `checks[].summary` | string | — | regex that extracts the one-line summary from the check output |
+| `gate` | object | — | gate-train composition (ticket #286) |
+| `gate.train_max` | number | `3` | the most branches in one train. The stop-gate fill rule (§4) holds an approved branch for a related review while the train has room. Invalid values fall back to 3 with a warning |
 | `gate_setup` | string | (unset) | run in the gate worktree before the checks |
 | `gate_worktree` | path | `<worktree_dir>/gate` | absolute, `~/`, or relative to the repo root |
 | `worktree_dir` | path | `<state_dir>/worktrees/<repo>` | one dir holds every issue worktree + the gate worktree; relative resolves against the repo parent, absolute passes through |
