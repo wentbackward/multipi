@@ -6,6 +6,10 @@ scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$scripts_dir/lib/common.sh"
 
 problems=0
+# The resolved decisions-journal path (ticket #274), filled in the config block below;
+# empty when the resolver cannot speak (the journal lines then stay silent).
+DEC_JOURNAL=""
+DEC_JOURNAL_REL=""
 ok() { echo "ok      $*"; }
 missing() {
   echo "MISSING $*"
@@ -51,6 +55,33 @@ else
   echo "        reports       $(dl_reports_dir 2>/dev/null || echo "(not resolved — see the reports_dir problem below)")"
   echo "        logs          $(dl_logs_dir)"
   echo "        heavy slots   $(cfg heavy.slots 2), memory cap $(cfg heavy.memory_max none)"
+  # The decisions-journal path (ticket #274): resolved through the ONE resolver
+  # (vars-cli path docs.decisions) — the journal is no longer pinned to docs/DECISIONS.md.
+  # An unresolved placeholder is a PROBLEM naming the key and the variable (the §6
+  # wording, like the docs.prd/docs.ledger legs below); a resolver that cannot RUN is a
+  # note carrying the reason (the factory posture).
+  if [ "$cfg_valid" -eq 1 ]; then
+    dec_src=$(dl_ext_src 2>/dev/null) || dec_src=""
+    if [ -z "$dec_src" ] || ! command -v node >/dev/null 2>&1; then
+      optional "decisions journal path unavailable (the extension source or node was not found)"
+    else
+      dec_err=$(mktemp)
+      # EXIT trap owns the temp file until the normal path resets it (the factory pattern).
+      trap 'rm -f "$dec_err"' EXIT
+      DEC_JOURNAL=$(cd "$DL_ROOT" && node "$dec_src/vars-cli.ts" path docs.decisions 2>"$dec_err"); dec_rc=$?
+      if [ "$dec_rc" -eq 2 ]; then
+        problem "$(head -n 1 "$dec_err" | sed 's/^multipi: //')"
+        DEC_JOURNAL=""
+      elif [ "$dec_rc" -ne 0 ]; then
+        optional "decisions journal path unavailable (resolver failed: $(head -n 1 "$dec_err"))"
+        DEC_JOURNAL=""
+      else
+        DEC_JOURNAL_REL=${DEC_JOURNAL#"$DL_ROOT"/}
+      fi
+      rm -f "$dec_err"
+      trap - EXIT
+    fi
+  fi
   # Factory mode and store health (dark-factory spec §2): the report is computed by
   # importing the pure modules (loadConfig/scenariosOn/resolvePaths from config.ts,
   # scanStore/storeCounts from scenarios.ts) so doctor shares exactly one notion of
@@ -234,7 +265,9 @@ process.stdout.write(JSON.stringify({ ok: policy.ok, error: policy.error ?? null
     fi
   fi
   if [ -f "$DL_ROOT/AGENTS.md" ]; then ok "AGENTS.md"; else missing "AGENTS.md (run the devloop setup skill)"; fi
-  if [ -f "$DL_ROOT/docs/DECISIONS.md" ]; then ok "docs/DECISIONS.md"; else optional "no docs/DECISIONS.md"; fi
+  if [ -n "$DEC_JOURNAL" ]; then
+    if [ -f "$DEC_JOURNAL" ]; then ok "decisions journal $DEC_JOURNAL_REL"; else optional "no decisions journal at $DEC_JOURNAL_REL"; fi
+  fi
 fi
 
 # Orphaned local branches (review of #15): a local branch with no worktree and no remote
@@ -412,7 +445,7 @@ if (cfg) {
   };
   walk(rawCfg, "");
   for (const key of literal) {
-    if (key === "notes_dir" || key === "reports_dir" || key === "plan.design_direction" || /^stages\[\d+\]\.(paths|trusted_paths)\[\d+\]$/.test(key) || key === "docs.prd" || /^docs\.prd\[\d+\]$/.test(key) || key === "docs.ledger" || key.startsWith("vars.")) continue;
+    if (key === "notes_dir" || key === "reports_dir" || key === "plan.design_direction" || /^stages\[\d+\]\.(paths|trusted_paths)\[\d+\]$/.test(key) || key === "docs.prd" || /^docs\.prd\[\d+\]$/.test(key) || key === "docs.ledger" || key === "docs.decisions" || key.startsWith("vars.")) continue;
     console.log("note\t" + key + " holds a {{name}} placeholder, but this key does not expand variables: the text is literal" + (/\.prepare$/.test(key) ? " (a prepare command reads the MULTIPI_VAR_<NAME> exports)" : ""));
   }
   const wantImage = roles.filter((r) => r.inputs === "image");
@@ -606,23 +639,24 @@ if (!cfg || cfg.prose === false) {
       rm -f "$prose_err" "$prose_issues"
       trap - EXIT
     fi
-    # --- decisions: compact (ticket #212) -------------------------------------------
+    # --- decisions: compact (ticket #212; resolved journal, ticket #274) ------------------
     # ONE information line — never a PROBLEM, never counted (the ready count and the
     # rc are untouched whatever the content): the journal's live entries past
     # prose.decision_entries name the compaction ticket the orchestrator raises. The
+    # journal is the RESOLVED docs.decisions path, resolved once at the top. The
     # count rides the ONE grammar (common.sh dl_journal_index — the same reading
     # docs-archive.sh and the gate's compaction leg use). `prose: false` prints no
-    # line; an unreadable journal prints no line and writes no stderr (the -r guard
-    # keeps the grammar reader from ever opening it); a malformed knob is a NOTE,
-    # never a problem.
-    if [ "$(cfg prose '')" != false ] && [ -f "$DL_ROOT/docs/DECISIONS.md" ] && [ -r "$DL_ROOT/docs/DECISIONS.md" ]; then
+    # line; an unresolved path, an unreadable journal prints no line and writes no
+    # stderr (the -r guard keeps the grammar reader from ever opening it); a malformed
+    # knob is a NOTE, never a problem.
+    if [ "$(cfg prose '')" != false ] && [ -n "$DEC_JOURNAL" ] && [ -f "$DEC_JOURNAL" ] && [ -r "$DEC_JOURNAL" ]; then
       dec_budget=$(cfg prose.decision_entries 60)
       case $dec_budget in
         "" | *[!0-9]* | 0)
           optional "decisions journal count skipped (prose.decision_entries: \"$dec_budget\" is not a positive integer)"
           ;;
         *)
-          dec_n=$(dl_journal_index "$DL_ROOT/docs/DECISIONS.md" | LC_ALL=C awk 'END{print NR}')
+          dec_n=$(dl_journal_index "$DEC_JOURNAL" | LC_ALL=C awk 'END{print NR}')
           if [ "$dec_n" -gt "$dec_budget" ]; then
             echo "info decisions: compact — $dec_n entries over the prose.decision_entries budget ($dec_budget) — raise one compaction ticket (scripts/docs-archive.sh journal)"
           fi
