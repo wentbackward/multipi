@@ -6,8 +6,13 @@
 # In the gate worktree, stacks each <remote>/<branch> on the latest <remote>/<base> in order, keeping each
 # branch's rebased head as train-<branch>. A branch already stacked on the previous one in the train replays
 # only its own commits (rebase --onto), so no branch ever carries foreign commits. Then it runs every check
-# of .devloop.json "checks" once on the top of the stack; heavy checks run through heavy.sh, so the
-# machine-wide slot limit and memory cap apply. Whenever docs.prd is set a BUILT-IN check named `ledger`
+# of .devloop.json "checks" once on the top of the stack (ticket #288): the checks that are not marked
+# `serial: true` run in PARALLEL, each keeping its own log file; heavy checks still take their slot through
+# heavy.sh, so the machine-wide slot limit and memory cap apply; a `serial: true` check runs alone, after
+# the parallel set drains; a check carrying `stall_minutes` is stopped when its log goes quiet for that
+# long (the whole process group is killed, rc 124) without stopping the others. The report lines keep the
+# config order and the same shape as the old sequential runner, and the result waits for every check.
+# Whenever docs.prd is set a BUILT-IN check named `ledger`
 # runs on the stacked train too (ticket #189, spec 2026-12-12-spec-ledger §5): the ledger parses and is
 # present fail-closed, every train-ticket row is ticked, no base-ticked row is unticked on the train,
 # no row is ticked whose ticket is neither in the train nor merged on the tracker, and the train-shape
@@ -1162,17 +1167,162 @@ if [ "$prose_mode" != off ]; then
 fi
 
 count=$(cfg_len checks)
-for ((i = 0; i < count; i++)); do
+
+# --- check execution (ticket #288: the configured checks run in parallel) ---------------
+# Every configured check runs on the stacked train top, each with its own log file.
+# The non-serial checks launch together and run at the same time; a heavy check still
+# takes its slot through heavy.sh, so the machine-wide heavy.slots limit holds. A
+# check carrying `serial: true` is kept out of the parallel set: it runs alone, after
+# the set drains, in config order. Every check finishes before the result is decided,
+# and the report lines keep the config order and the old shape — the first failing
+# check in config order is named first.
+check_rc_dir=$(mktemp -d) || dl_die "cannot create the check rc directory"
+# The runner pids still in flight (indexed by check position, cleared once waited).
+# Every index starts bound: a serial check is never launched in the parallel phase,
+# and `set -u` refuses an unbound ELEMENT reference even on a declared array.
+declare -a check_pids=()
+for ((i = 0; i < count; i++)); do check_pids[i]=""; done
+
+# check_stall_secs INDEX — the stall bound of checks[INDEX] in whole seconds, or ""
+# when the check carries no usable stall_minutes (absent, zero, negative, malformed).
+# A fraction is allowed (0.05 = 3 s); the bound never drops below one second.
+check_stall_secs() {
+  awk -v m="$(check_field "$1" stall_minutes "")" 'BEGIN {
+    if (m !~ /^[0-9]+([.][0-9]+)?$/) exit 1
+    if (m + 0 <= 0) exit 1
+    s = int(m * 60)
+    print (s < 1 ? 1 : s)
+  }'
+}
+
+# check_log_mtime LOG — the log's last-modification epoch seconds, "" when unreadable
+# (the stall guard then treats the log as fresh: a stat failure never stops a check).
+check_log_mtime() {
+  local mt
+  mt=$(stat -c %Y "$1" 2>/dev/null) || mt=$(stat -f %m "$1" 2>/dev/null) || true
+  printf '%s' "$mt"
+}
+
+# check_runner INDEX — run checks[INDEX] to its end and record its rc in the rc dir.
+# The check runs in its OWN process group (job control), so a stall kill reaches the
+# whole tree — a heavy check's slot fd rides with it. The wrapper writes the check's
+# rc when the check ends; the runner reads the rcfile's existence as the completion
+# signal, so no process-state probing is needed. Launched in the background for a
+# parallel check and for a serial one (waited on at once): the body is the same.
+check_runner() {
+  local i=$1
+  local name command heavy stall log rcfile inner mt idle
   name=$(check_field "$i" name "check-$((i + 1))")
   command=$(check_field "$i" command "")
   heavy=$(check_field "$i" heavy true)
+  stall=$(check_stall_secs "$i")
   log="$logs/train-${name//[^A-Za-z0-9_.-]/_}.log"
+  rcfile="$check_rc_dir/$i"
+  set -m
   if [ "$heavy" = false ]; then
-    bash -c "$command" >"$log" 2>&1
+    { bash -c "$command"; printf '%s' "$?" >"$rcfile"; } >"$log" 2>&1 &
   else
-    "$scripts_dir/heavy.sh" bash -c "$command" >"$log" 2>&1
+    { "$scripts_dir/heavy.sh" bash -c "$command"; printf '%s' "$?" >"$rcfile"; } >"$log" 2>&1 &
   fi
-  rc=$?
+  inner=$!
+  set +m
+  # A gate that is interrupted must not orphan its checks: they sit in their own
+  # process groups, so a signal to the gate alone would miss them. The runner's
+  # trap forwards the stop to the check's group, escalating TERM to KILL.
+  stop_inner() {
+    kill -TERM -- "-$inner" 2>/dev/null
+    local n=0
+    while [ "$n" -lt 5 ] && kill -0 "$inner" 2>/dev/null; do sleep 0.2; n=$((n + 1)); done
+    kill -KILL -- "-$inner" 2>/dev/null
+  }
+  trap 'stop_inner; exit 143' TERM INT HUP
+  if [ -z "$stall" ]; then
+    wait "$inner"
+    return 0
+  fi
+  # The stall guard: a log quiet for `stall` seconds stops the whole group. The
+  # quiet window opens at launch, so a heavy check queued behind a busy slot
+  # counts too — a check that cannot start is a check that cannot pass.
+  while [ ! -e "$rcfile" ]; do
+    sleep 1
+    [ -e "$rcfile" ] && break
+    mt=$(check_log_mtime "$log")
+    [ -n "$mt" ] || continue
+    idle=$(( $(date +%s) - mt ))
+    [ "$idle" -ge "$stall" ] || continue
+    stop_inner
+    printf 'stalled: no output for %s minute(s) — the check was stopped (rc 124)\n' \
+      "$(check_field "$i" stall_minutes "")" >>"$log"
+    wait "$inner" 2>/dev/null
+    # The rc is the runner's (124, the watchdog's stopped-child code) — unless the
+    # check finished inside the kill race and the wrapper wrote its own rc first.
+    [ -e "$rcfile" ] || printf '%s' 124 >"$rcfile"
+    return 0
+  done
+  wait "$inner" 2>/dev/null
+  return 0
+}
+
+# gate_stop_runners — the gate's own stop: TERM every runner in flight (each forwards
+# to its check's group), give the escalation a moment, then KILL the runners left.
+# Cleared entries keep a recycled pid out of every kill. Invoked via the traps below
+# (shellcheck cannot trace trap-by-name).
+# shellcheck disable=SC2329
+gate_stop_runners() {
+  trap - EXIT INT TERM HUP
+  local p any=""
+  for p in ${check_pids[@]+"${check_pids[@]}"}; do
+    [ -n "$p" ] && any=yes
+  done
+  rm -rf "$check_rc_dir"
+  [ -n "$any" ] || return 0
+  for p in ${check_pids[@]+"${check_pids[@]}"}; do
+    [ -n "$p" ] && kill -TERM "$p" 2>/dev/null
+  done
+  sleep 1.5
+  for p in ${check_pids[@]+"${check_pids[@]}"}; do
+    [ -n "$p" ] && kill -KILL "$p" 2>/dev/null
+  done
+}
+trap gate_stop_runners EXIT
+trap 'gate_stop_runners; exit 143' INT TERM HUP
+
+# The parallel set: every non-serial check launches at once. Heavy checks queue inside
+# heavy.sh, so the machine-wide slot limit holds without any gate-side coordination.
+for ((i = 0; i < count; i++)); do
+  if [ "$(check_field "$i" serial false)" = false ]; then
+    check_runner "$i" &
+    check_pids[i]=$!
+  fi
+done
+for ((i = 0; i < count; i++)); do
+  [ -n "${check_pids[i]}" ] || continue
+  wait "${check_pids[i]}"
+  check_pids[i]=""
+done
+# The serial set: each runs alone, after the parallel set has drained, in config order.
+# Membership comes from the config field, not from the pid array (cleared entries mark
+# "waited", not "serial").
+for ((i = 0; i < count; i++)); do
+  [ "$(check_field "$i" serial false)" = false ] && continue
+  check_runner "$i" &
+  check_pids[i]=$!
+  wait "${check_pids[i]}"
+  check_pids[i]=""
+done
+
+# The report: config order, the old line shape, the old summary extraction. A check
+# whose runner died without recording an rc is red (fail-closed).
+for ((i = 0; i < count; i++)); do
+  name=$(check_field "$i" name "check-$((i + 1))")
+  log="$logs/train-${name//[^A-Za-z0-9_.-]/_}.log"
+  rcfile="$check_rc_dir/$i"
+  if [ -e "$rcfile" ]; then
+    rc=$(cat "$rcfile")
+    [[ "$rc" =~ ^[0-9]+$ ]] || rc=1
+  else
+    rc=1
+  fi
   echo "$name rc=$rc (log: $log)"
   [ "$rc" -eq 0 ] || {
     all_green=""
