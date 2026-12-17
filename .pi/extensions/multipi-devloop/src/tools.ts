@@ -58,9 +58,11 @@ import {
 	readGatePipeline,
 	ticketFromBranch,
 	classifyDrive,
+	buildIssueInfos,
+	resolveActiveHolds,
+	terminalBlockersFrom,
 	trainFills,
 	renderTrainFills,
-	type IssueInfo,
 	type PlanWork,
 	type StageWork,
 } from "./stopgate.ts";
@@ -2387,9 +2389,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 		// Declared orchestrator holds (ticket #164): the raw registry read (missing/corrupt ⇒
 		// []) plus the expiry facts — every ticket whose dispatch entry is terminal. Expiry is
 		// evaluated inside the gate, BEFORE any suppression (the anti-masking invariant).
-		const holdBlockersTerminal = Object.keys(state)
-			.filter((k) => /^\d+$/.test(k) && state[k].status !== "running")
-			.map(Number);
+		const holdBlockersTerminal = terminalBlockersFrom(state);
 		// Required review stages (spec 2026-12-09 §3.2 rule 2): for each in-review ticket whose
 		// code review is APPROVE and whose branch is at rest, the stages that still owe work.
 		// A ticket whose implementer finished AFTER its review landed while a stage asked for
@@ -2431,17 +2431,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			requireCleanTree: cfg.stopGate.requireCleanTree,
 			maxBlocks: cfg.stopGate.maxBlocks,
 			currentBlocks: readCounter(counterPath(ctx.cfg.root)),
-			issues: issues.map((i) => {
-				const impl = state[String(i.number)];
-				return {
-					number: i.number,
-					blocked: i.labels.includes("dl/blocked"),
-					deps: depsOf(i),
-					labels: i.labels,
-					implementer: impl?.role === "implementer" ? impl.status : undefined,
-					reviewRunning: state[`review-${i.number}`]?.status === "running",
-				};
-			}),
+			issues: buildIssueInfos(issues, state, depsOf),
 			closed,
 			merged,
 			inFlight: Object.entries(state)
@@ -2976,30 +2966,26 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					.join("\n");
 				const openIssues = listOpenIssues(ctx.repoSlug);
 				const depsOf = ticketDeps(ctx.repoSlug);
+				// (#186) The closed list feeds the merged set below AND the hold-expiry axis
+				// (#164) of the fill line below.
+				const closedIssues = listClosedIssues(ctx.repoSlug);
 				// (#186) The merged set feeds the depends column: a dependency is DONE only when
 				// its ticket is closed AND carries dl/merged (the merge bookkeeping's fact).
-				const mergedSet = new Set(listClosedIssues(ctx.repoSlug).filter((i) => i.labels.includes("dl/merged")).map((i) => i.number));
-				// (#286) The train fill state: the SAME pure rule the stop gate applies — an
-				// approved branch held from the gate clause while a related ticket (shared
-				// dl/area/* or a dependency edge) is dl/in-review, below gate.train_max. The
-				// line names why the gate clause is quiet; it never disagrees with the nudge.
-				const fillIssues: IssueInfo[] = openIssues.map((i) => {
-					const impl = state[String(i.number)];
-					return {
-						number: i.number,
-						blocked: i.labels.includes("dl/blocked"),
-						deps: depsOf(i),
-						labels: i.labels,
-						implementer: impl?.role === "implementer" ? impl.status : undefined,
-						reviewRunning: state[`review-${i.number}`]?.status === "running",
-					};
-				});
+				const mergedSet = new Set(closedIssues.filter((i) => i.labels.includes("dl/merged")).map((i) => i.number));
+				// (#286, #317) The train fill state: the SAME pure rule, the SAME issue-fact
+				// builder (buildIssueInfos) and the SAME hold resolution (resolveActiveHolds)
+				// the stop gate applies. An approved branch waits while a related ticket
+				// (shared dl/area/* or a dependency edge) is dl/in-review, below gate.train_max.
+				// An active until-closed hold withholds its tickets from the set, as at the gate.
+				// The line names why the gate clause is quiet; structurally, it cannot disagree.
+				const fillIssues = buildIssueInfos(openIssues, state, depsOf);
 				const inFlightNums = Object.entries(state)
 					.filter(([, e]) => e.status === "running" && e.role === "implementer")
 					.map(([k]) => Number(k))
 					.filter((n) => Number.isFinite(n));
-				const fills = trainFills(classifyDrive(fillIssues, [...mergedSet], inFlightNums).approved, fillIssues, ctx.cfg.gate.trainMax);
-				const fillLine = fills.length > 0 ? renderTrainFills(fills) : "";
+				const holdView = resolveActiveHolds(readLoopHolds(ctx.stateDir), closedIssues.map((i) => i.number), terminalBlockersFrom(state));
+				const fills = trainFills(classifyDrive(fillIssues, [...mergedSet], inFlightNums).approved.filter((n) => !holdView.all.has(n)), fillIssues, ctx.cfg.gate.trainMax);
+				const fillLine = renderTrainFills(fills);
 				// Review stages (spec 2026-12-09 §3.2 rule 3): per in-review ticket, each applicable
 				// stage and its state. The section exists only when a review stage is configured.
 				const stageRows: string[] = [];
