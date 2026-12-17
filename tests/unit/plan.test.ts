@@ -536,9 +536,10 @@ test("#191 lint: an unresolvable docs path REPLACES the mode checks — one erro
 
 // ---- ticket #192: ONE `Ledger:` grammar on both parser sides ----------------------------
 //
-// This excerpt is quoted identically in the smoke leg of tests/smoke.sh (the "shared
-// Ledger: grammar" section of the ledger writers): the lint's named rows and the seed's
-// numbered rows must agree string for string. The regressions these guard: the two readers
+// This excerpt is quoted identically in the smoke suite: tests/smoke-parts/11-ledger.sh
+// holds the shared-grammar excerpt of the ledger writers, and part 09's board legs read
+// the same grammar: the lint's named rows and the seed's numbered rows must agree string
+// for string. The regressions these guard: the two readers
 // classifying the same `Ledger:` line differently (a row numbered on one side, a gap forever
 // on the other), the trailing-whitespace near-miss drifting (the trim exists on one side
 // only), and a refused near-miss value numbering a row the lint rejects.
@@ -595,7 +596,7 @@ test("#192 the shared grammar excerpt: the lint names exactly the rows the seed 
 			["Polish gems", ["- [ ] Caves appear below layer 10"]],
 			["Set the weather", ["Terrain is generated from a seed"]],
 		],
-		"the per-string named values drifted — keep this excerpt quote-identical to tests/smoke.sh",
+		"the per-string named values drifted — keep this excerpt quote-identical to tests/smoke-parts/11-ledger.sh",
 	);
 	// The two refused strings error and name no row; the trimmed-whitespace value is
 	// accepted — the smoke leg numbers "Terrain is generated from a seed" for it.
