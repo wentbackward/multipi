@@ -1,8 +1,58 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
+// --- policy-shim PATH scrub (ticket #369, the #70/#151 posture on the node side) ----------
+//
+// A dogfood session arms PATH with the policy-shims dir, and an unscrubbed fixture spawn
+// died `DENIED oneshot:foreign-repo` (#366's report: 11 docs-decisions deaths). The rule
+// is the gate's own (dl_scrub_policy_shims, scripts/lib/common.sh): drop every PATH entry
+// whose git or gh is an INTERPRETED script (the 2-byte `#!` magic on the resolved file).
+// The shims protect the loop's sessions and must never veto the loop's own verification —
+// the posture tests/smoke-lib.sh takes at entry. Compiled binaries, unresolvable entries
+// and plain dirs pass through; empty entries drop, as the shell scrub drops them.
+
+function interpretedScript(file: string): boolean {
+	let fd: number | undefined;
+	try {
+		fd = openSync(file, "r");
+		const buf = Buffer.alloc(2);
+		const read = readSync(fd, buf, 0, 2, 0);
+		return read === 2 && buf.toString("latin1", 0, read) === "#!";
+	} catch {
+		return false; // absent, unreadable or not a regular file: never an interpreted shim
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
+/**
+ * The PATH scrub: `pathValue` minus every entry whose git or gh resolves to an interpreted
+ * script. Pure function; the shell twin is dl_scrub_policy_shims (scripts/lib/common.sh).
+ */
+export function scrubPolicyShims(pathValue: string): string {
+	const kept: string[] = [];
+	for (const entry of pathValue.split(":")) {
+		if (entry === "") continue;
+		let real = "";
+		try {
+			real = realpathSync(entry);
+		} catch {
+			real = ""; // unresolvable: the entry passes through untouched
+		}
+		const drop = real !== "" && ["git", "gh"].some((bin) => interpretedScript(path.join(real, bin)));
+		if (!drop) kept.push(entry);
+	}
+	return kept.join(":");
+}
+
+// Armed at import, before the first fixture git can run (#369): every unit file that
+// builds fixtures — and every child it spawns — inherits the scrubbed PATH.
+if (process.env.PATH !== undefined) {
+	process.env.PATH = scrubPolicyShims(process.env.PATH);
+}
 
 // --- scratch-root policy (ticket #232, the #224 smoke policy on the node side) -------
 //
