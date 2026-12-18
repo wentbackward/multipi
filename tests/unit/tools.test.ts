@@ -4279,8 +4279,6 @@ test("dispatch records the sha256 of the preamble and the included AGENTS.md, an
 test("dispatch with children.preamble unset probes nothing at the gate: no preamble-path read, no root AGENTS.md re-read", async () => {
 	const fx = makeFixture(BASE_CONFIG);
 	setupEnv(fx);
-	const taskFile = path.join(fx.dir, "task.txt");
-	process.env.FAKE_PI_ECHO_TASK = taskFile;
 	try {
 		const ctx = ctxWithAgents(fx);
 		const n = createIssue(fx, "Ticket with no preamble configured");
@@ -4288,12 +4286,14 @@ test("dispatch with children.preamble unset probes nothing at the gate: no pream
 		assert.equal(res.isError ?? false, false, textOf(res));
 		await waitTerminal(ctx, String(n));
 		const attempted = reads.join(", ");
+		// Positive control (review-306): both negatives below pass vacuously when the spy
+		// intercepts nothing. Require the spy to have RECORDED something before trusting its silence.
+		assert.ok(reads.length > 0, "the read spy recorded nothing — it is not intercepting");
 		assert.ok(!reads.includes(path.join(fx.repo, "AGENTS.md")),
 			`the gate re-read the root AGENTS.md with no preamble configured; attempted: ${attempted}`);
 		assert.ok(!reads.some((p) => p.includes("preamble")),
 			`an unset children.preamble must trigger no preamble-path read; attempted: ${attempted}`);
 	} finally {
-		delete process.env.FAKE_PI_ECHO_TASK;
 		fx.cleanup();
 	}
 });
