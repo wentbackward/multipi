@@ -383,6 +383,78 @@ echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: the -C 
 p3git commit -q --allow-empty -m "chore: redirect control" && pass "P3 smoke: the UNredirected self commit still passes" ||
   fail "P3 smoke: the unredirected self commit was blocked"
 
+# 2c. foreign-repo `git init` (ticket #322): init CREATES a repo AT its target — the
+#     repo-scope rule applies to the INIT TARGET, never to the acting dir. Pre-fix the
+#     subcommand fell through unconsulted: a foreign init sailed through (rc 0) and left
+#     a valid repo — the shape the #286 post-merge audit caught. The verdict must land
+#     BEFORE any exec, so a denied init leaves NO side effect. The verifier's exact
+#     spelling: -q -b main before the target — the flags must not shift the target.
+init_t="$work/p3-init-foreign"
+n0_init=$(p3count '\"ruleId\":\"oneshot:foreign-repo\",\"verdict\":\"deny\"')
+out=$(PATH="$PSH:$PATH" git init -q -b main "$init_t" 2>&1); rc=$?
+expect "P3 smoke: a foreign-repo git init is denied with exit 126" "126" "$rc"
+echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: the foreign init deny carries the rule id" ||
+  fail "P3 smoke: the foreign init deny line is wrong: $out"
+[ ! -e "$init_t" ] && pass "P3 smoke: the denied foreign init leaves NO side effect (nothing at the target)" ||
+  fail "P3 smoke: the denied foreign init created the repo anyway"
+expect "P3 smoke: the foreign init deny is audited (one new foreign-repo deny line)" "$((n0_init + 1))" \
+  "$(p3count '\"ruleId\":\"oneshot:foreign-repo\",\"verdict\":\"deny\"')"
+
+# 2d. The init flag grammar cannot eat the target. The DANGEROUS direction is a flag
+#     swallowing the directory: the target would fall back to the acting dir (self) and
+#     a foreign repo would sail through. git init's option set is closed — --bare is a
+#     bare long flag, the directory is the first positional.
+init_b="$work/p3-init-bare"
+out=$(PATH="$PSH:$PATH" git init --bare "$init_b" 2>&1); rc=$?
+{ [ "$rc" = 126 ] && echo "$out" | grep -qF "DENIED oneshot:foreign-repo:"; } &&
+  pass "P3 smoke: a foreign git init --bare is denied (a bare flag cannot eat the target)" ||
+  fail "P3 smoke: the --bare init shape was not denied as foreign (rc $rc): $out"
+
+# 2e. CONTROL: a target INSIDE the self tree passes and really lands — the allowlist
+#     boundary is the tree, so a nested repo inside it is a self operation. The directory
+#     is removed right after (this pin created it): later pins git-add the fixture tree,
+#     and a nested .git there would ride those commits as a gitlink.
+init_s="$work/project/p3-init-self"
+rc=0
+PATH="$PSH:$PATH" git init -q "$init_s" >/dev/null 2>&1 || rc=$?
+{ [ "$rc" = 0 ] && [ -e "$init_s/.git" ]; } &&
+  pass "P3 smoke: an init targeting inside the self tree passes the shims and lands" ||
+  fail "P3 smoke: a self-tree init was blocked (rc $rc) or did not land"
+rm -rf "$init_s"
+
+# 2f. No positional ⇒ the ACTING dir is the target: an init run from a foreign cwd is
+#     denied on the foreign rule (the cwd resolution, not the unresolvable one).
+out=$(cd "$work/p3-foreign" && PATH="$PSH:$PATH" git init -q 2>&1); rc=$?
+{ [ "$rc" = 126 ] && echo "$out" | grep -qF "DENIED oneshot:foreign-repo:"; } &&
+  pass "P3 smoke: git init with no positional in a foreign cwd is denied (the cwd is the target)" ||
+  fail "P3 smoke: the no-positional init was not denied as foreign (rc $rc): $out"
+
+# 2g. An attached short value cannot eat the target (review-322 MUST FIX). git accepts
+#     attached short values: `-bmain` sets branch main, `-qb2` sets branch 2 (git 2.53).
+#     The scan must consume the next word ONLY when the rest after the FIRST `b` in the
+#     cluster is empty. The old arm consumed for ANY cluster carrying `b`. It ate the
+#     target, fell back to the acting dir, and ALLOWED from this self cwd. Real git then
+#     CREATED the foreign repo with rc 0 — the dangerous direction.
+for shape in -bmain -qb2; do
+  init_a="$work/p3-init-attach${shape}"
+  out=$(PATH="$PSH:$PATH" git init "$shape" "$init_a" 2>&1); rc=$?
+  expect "P3 smoke: a foreign git init $shape <foreign> is denied (the attached value cannot eat the target)" "126" "$rc"
+  echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: the attached-value init deny carries the rule id" ||
+    fail "P3 smoke: the attached-value init deny line is wrong: $out"
+  [ ! -e "$init_a" ] && pass "P3 smoke: the denied attached-value init leaves NO side effect" ||
+    fail "P3 smoke: the denied attached-value init created the repo anyway"
+done
+# Control: the attached shape aimed INSIDE the self tree must still pass and land. No
+# earlier pin drives a self-tree target behind a `b` cluster, so an over-correction would
+# be silent. The pin creates the dir; it is removed right after, as in 2e.
+init_as="$work/project/p3-init-attach-self"
+rc=0
+PATH="$PSH:$PATH" git init -bmain "$init_as" >/dev/null 2>&1 || rc=$?
+{ [ "$rc" = 0 ] && [ -e "$init_as/.git" ]; } &&
+  pass "P3 smoke: a self-tree git init -bmain passes the shims and lands" ||
+  fail "P3 smoke: the self-tree attached-value init was blocked (rc $rc)"
+rm -rf "$init_as"
+
 # 3. unresolvable acting repo ⇒ deny (spec §7.2 fail direction)
 mkdir -p "$work/p3-nr"
 out=$(cd "$work/p3-nr" && PATH="$PSH:$PATH" git commit -q --allow-empty -m x 2>&1); rc=$?
