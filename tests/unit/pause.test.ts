@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildHandoff, pauseImpl, buildContext } from "../../extension/src/tools.ts";
 import { writeState } from "../../extension/src/state.ts";
-import { makeFixture, spyProcessKill, type Fixture } from "../fixtures.ts";
+import { makeFixture, spyProcessKill, spawnGuarded, waitForChildExit, type Fixture } from "../fixtures.ts";
 
 const CFG = JSON.stringify({
 	fast_check: "true",
@@ -79,8 +79,10 @@ test("pause: interrupts the running child, writes HANDOFF.md, comments the ticke
 		execFileSync("git", ["-C", wt, "config", "user.email", "t@example.com"]);
 		execFileSync("git", ["-C", wt, "config", "user.name", "T"]);
 		writeFileSync(path.join(wt, "partial.txt"), "half-done\n"); // dirty worktree
-		// A live "child": detached so it outlives this test process (detached sync spawn is unsupported).
-		const child = spawn("sleep", ["120"], { stdio: "ignore", detached: true });
+		// A live "child": detached so it outlives this test process (detached sync spawn is
+		// unsupported). spawnGuarded names a failed spawn instead of letting the async 'error'
+		// event kill the file opaquely under load (#387).
+		const child = await spawnGuarded("pause: live child", "sleep", ["120"], { stdio: "ignore", detached: true });
 		child.unref();
 
 		const ctx = buildContext(fx.repo);
@@ -93,15 +95,9 @@ test("pause: interrupts the running child, writes HANDOFF.md, comments the ticke
 		const body = (c: { type: string; text?: string }) => c.text ?? "";
 		assert.ok(body(res.content![0] as { type: string; text?: string }).includes("interrupted 1"), body(res.content![0] as { type: string; text?: string }));
 
-		// The "child" actually exited (wait for the exit event; a fresh zombie would fool kill(pid,0)).
-		const exited = await new Promise<boolean>((resolve) => {
-			const t = setTimeout(() => resolve(false), 5000);
-			child.on("exit", () => {
-				clearTimeout(t);
-				resolve(true);
-			});
-		});
-		assert.equal(exited, true, "child process terminated by pause");
+		// The "child" actually exited (wait for the exit event; a fresh zombie would fool
+		// kill(pid,0)). The wait is bounded and its failure names the leg (#387).
+		await waitForChildExit("pause: child terminated by SIGTERM", child, 10_000);
 
 		// Entry is interrupted, worktree kept with its partial file.
 		const st = JSON.parse(readFileSync(path.join(ctx.paths.stateDir, "dispatch.json"), "utf8"));
