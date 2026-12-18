@@ -59,6 +59,13 @@ for (let i = 1; i < argv.length; i++) {
 		if (/\s/.test(a)) {
 			usage(`unknown option: ${a} — an option never carries a space. A journal line beginning "- " is entry text: pass it without that prefix — the writer adds it`);
 		}
+		// A lone dash (#356): the shell splits an unquoted pasted journal line into
+		// tokens, and "-" arrives alone. No space sits inside the token, so the spaced
+		// shape above never fires. The scanner cannot tell which shape came, so the
+		// refusal names both remedies: quote the text, or drop the pasted "- " prefix.
+		if (a === "-") {
+			usage(`unknown option: - — a lone dash is not an option. The fix is one of two: quote your entry text as ONE argument, or drop a pasted "- " prefix — the writer adds it`);
+		}
 		usage(`unknown option: ${a}`);
 	} else rest.push(a);
 }
@@ -70,7 +77,7 @@ if (rest.length > 1) {
 	// Word-split text (#354): the shell split ONE intended argument into pieces, and
 	// the bare argument count never said to QUOTE — a child can conclude the writer
 	// cannot take the text at all. The refusal names the quoted form.
-	usage(`${rest.length} text arguments given — the entry text is ONE quoted argument (the shell word-split it)`);
+	usage(`${rest.length} text arguments given — the entry text is ONE quoted argument (the shell split it apart)`);
 }
 if (/[\r\n]/.test(rest[0])) usage("the text must be a single line — one entry, one line");
 const text = rest[0].trim();
