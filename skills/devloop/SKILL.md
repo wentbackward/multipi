@@ -114,6 +114,19 @@ Focus dispatches are unchanged. A focus plan may queue `(new)` rows via
 focus path: a user steer, a verifier anomaly, a reviewer out-of-scope finding — the
 orchestrator queues the row with `add`, and it enters as a `(new)` enhancement row.
 
+**Maintenance lane: a job a script does alone is never a ticket** (ticket #283). A job a
+script finishes alone earns no ticket, no implementer and no review. It is a maintenance
+branch that joins the next gate train.
+
+Only loop scripts write one: `scripts/maint-branch.sh <name> -- <command>`, from the closed
+list of scripts in the extension (`extension/src/maint.ts`, `MAINTENANCE_LANE_SCRIPTS`; spec
+§14). The branch `dl/maint-<name>-<n>` joins the next `devloop_gate` train beside ticket
+branches — no ticket, no review, no stage record.
+
+Gate and merge it like any train member; `devloop_merge` labels and closes no ticket for it.
+Never fabricate a `dl/maint-*` branch yourself: the gate refuses one whose single commit
+lacks the writer's trailer. `ledger.sh` keeps its own `dl/ledger-*` branches.
+
 Then dispatch implementers per the normal rules. If the analyst came back `STATUS: BLOCKED`
 (spec unreadable/contradictory), label the situation, tell the user, and stop for a decision.
 
