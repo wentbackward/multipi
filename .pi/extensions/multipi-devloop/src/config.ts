@@ -721,7 +721,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 	if ("train_max" in gt) {
 		const v = gt.train_max;
 		if (typeof v === "number" && Number.isInteger(v) && v >= 1) trainMax = v;
-		else console.warn(`devloop config: gate.train_max: ${JSON.stringify(v)} is not a positive integer — falling back to ${DEFAULT_TRAIN_MAX}`);
+		else console.warn(`devloop config: gate.train_max: ${v === undefined ? "(no value)" : JSON.stringify(v)} is not a positive integer — falling back to ${DEFAULT_TRAIN_MAX}`);
 	}
 	let scenarios: ScenariosConfig | false | undefined;
 	if (raw.scenarios === false) {
