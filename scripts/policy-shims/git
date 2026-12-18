@@ -9,8 +9,10 @@
 # consults the shared evaluator (extension/src/policydriver.ts) and — only on ALLOW —
 # execs the real git with argv UNTOUCHED. `git init` is judged on its INIT TARGET (the first
 # positional, or the acting dir when absent) — the directory the repo is CREATED at, which
-# is usually not a repo yet, so rev-parse is not consulted; the verdict lands BEFORE any
-# exec, so a denied init leaves no repo behind (#322).
+# is usually not a repo yet, so rev-parse is not consulted; the redirected creation sites
+# (--git-dir, --separate-git-dir) join the judged target set and the target is physicalized
+# through symlinked ancestors (#335); the verdict lands BEFORE any exec, so a denied init
+# leaves no repo behind (#322).
 #
 # Unresolvable acting repo or unknown push destination ⇒ deny (the oneshot rule, spec
 # §7.2: the fail direction is the 2026-11-09 failure mode itself). Every exec of the real
@@ -62,6 +64,11 @@ REAL_GIT=$(shim_find_real git) || {
 args=("$@")
 acting="$PWD"
 _SIM_REDIR=()
+# The init-target scan below is the ONLY writer of _SIM_INIT_DIR: an inherited env value
+# must never steer the target when no positional exists (review-322 r2 SF1). The init arm
+# collects the redirected creation locations it judges as extra targets (#335).
+_SIM_INIT_DIR=
+_SIM_INIT_REDVAL=()
 i=0
 while [ "$i" -lt "${#args[@]}" ]; do
   a=${args[$i]}
@@ -74,9 +81,16 @@ while [ "$i" -lt "${#args[@]}" ]; do
     --git-dir | --work-tree)
       [ "$((i + 1))" -lt "${#args[@]}" ] || break
       _SIM_REDIR+=("$a" "${args[$((i + 1))]}")
+      # init judges the --git-dir location as an extra target (#335). --work-tree does not
+      # move the creation site: git rejects it without --git-dir, and init writes nothing
+      # into the work tree (verified on git 2.53) — documented, deliberately not judged.
+      [ "$a" = "--git-dir" ] && _SIM_INIT_REDVAL+=("${args[$((i + 1))]}")
       i=$((i + 2))
       ;;
-    --git-dir=* | --work-tree=*) _SIM_REDIR+=("$a"); i=$((i + 1)) ;;
+    --git-dir=* | --work-tree=*)
+      _SIM_REDIR+=("$a")
+      case "$a" in "--git-dir="*) _SIM_INIT_REDVAL+=("${a#--git-dir=}");; esac
+      i=$((i + 1)) ;;
     -c | --exec-path | --config-env | --namespace | --super-prefix | --upload-pack | --receive-pack)
       [ "$((i + 1))" -lt "${#args[@]}" ] || break   # value consumer at the end: no subcommand
       i=$((i + 2))
@@ -295,7 +309,16 @@ case "$sub" in
           # Separator: the next token, if any, is the target directory; scanning ends.
           [ "$((j + 1))" -lt "${#args[@]}" ] && _SIM_INIT_DIR="${args[$((j + 1))]}"
           break ;;
-        --initial-branch | --template | --object-format | --ref-format | --separate-git-dir)
+        --separate-git-dir)
+          # Parks the repo's git dir at the given location (#335): the git dir IS the repo,
+          # so the value joins the judged target set like --git-dir's does.
+          [ "$((j + 1))" -lt "${#args[@]}" ] || break   # value consumer at the end: no positional
+          _SIM_INIT_REDVAL+=("${args[$((j + 1))]}")
+          j=$((j + 2)) ;;
+        --separate-git-dir=*)
+          _SIM_INIT_REDVAL+=("${a#--separate-git-dir=}")
+          j=$((j + 1)) ;;                               # = form: self-contained (checked BEFORE --*=*)
+        --initial-branch | --template | --object-format | --ref-format)
           [ "$((j + 1))" -lt "${#args[@]}" ] || break   # value consumer at the end: no positional
           j=$((j + 2)) ;;
         --*=*) j=$((j + 1)) ;;                          # = form: self-contained
@@ -333,22 +356,45 @@ esac
 [ "${exec_policy_check:-0}" = 1 ] || _shim_exec_real "$REAL_GIT" "$@"
 
 # --- the mutation path: ground truth + shared evaluator ---------------------------------
-# The init target (#322): the directory the repo is CREATED at — the first positional the
-# init arm scanned, or the acting dir when absent. Absolutised against the acting dir (the
-# evaluator resolves `..`/`.` lexically and realpaths whatever exists); a REV-PARSE of the
-# acting dir is deliberately NOT consulted — the target is usually not a repo yet. An
-# explicit empty positional (`git init ""`) stays empty ⇒ the unresolvable deny below
-# (fail closed: a declared target the shim cannot use is never guessed away).
+# Resolve symlinks through the NEAREST EXISTING ANCESTOR: cd and pwd -P are builtins, so no
+# external realpath is needed (the gate's PATH may carry no coreutils). A dangling or
+# uncachable stop leaves the lexical path — the fail-safe direction (a denied guess beats a
+# wrong allow). Input is an absolute path (the caller absolutises first).
+_sim_physicalize() { # _sim_physicalize ABSOLUTE-PATH — print the physical path
+  local p=$1 tail="" real
+  while [ ! -e "$p" ] && [ ! -L "$p" ]; do
+    [ "$p" = "/" ] && break
+    tail="/${p##*/}$tail"
+    p=${p%/*}
+    [ -n "$p" ] || p=/
+  done
+  real=$(cd "$p" 2>/dev/null && pwd -P) || real=$p
+  printf '%s%s\n' "$real" "$tail"
+}
+
+# The init target (#322, tail #335): the directory the repo is CREATED at — the first
+# positional the init arm scanned, or the acting dir when absent. An explicit empty
+# positional (`git init ""`) resolves to the acting dir the same way; real git rejects ""
+# itself (rc 128, verified on git 2.53 — no side effect), so the empty shape never meets a
+# repo. A REV-PARSE of the acting dir is deliberately NOT consulted — the target is usually
+# not a repo yet. The path is PHYSICALIZED through its nearest existing ancestor: a
+# symlinked ancestor must not hide a foreign creation site (review-322 r2). Every
+# repo-redirecting location the command carries (--git-dir, --separate-git-dir — #335)
+# joins as an ADDITIONAL target, physicalized the same way; the driver takes the worst
+# verdict across targets.
 if [ "$sub" = "init" ]; then
-  if [ "${_SIM_INIT_DIR+set}" = set ]; then
-    init_target=$_SIM_INIT_DIR
-  else
-    init_target=$acting
-  fi
+  init_target=${_SIM_INIT_DIR:-$acting}
   case "$init_target" in
-    /*) SIM_TARGET=$init_target ;;
-    *) SIM_TARGET="$acting/$init_target" ;;
+    /*) SIM_TARGET=$(_sim_physicalize "$init_target") ;;
+    *) SIM_TARGET=$(_sim_physicalize "$acting/$init_target") ;;
   esac
+  for v in ${_SIM_INIT_REDVAL[@]+"${_SIM_INIT_REDVAL[@]}"}; do
+    case "$v" in
+      /*) : ;;
+      *) v="$acting/$v" ;;
+    esac
+    _SIM_DECIDE_EXTRA+=(--target "$(_sim_physicalize "$v")")
+  done
 else
   SIM_TARGET=$(shim_resolve_repo "$REAL_GIT" "$acting")
 fi
@@ -363,7 +409,9 @@ SIM_TAG_MUTATION=0
 [ "$sub" = "tag" ] && SIM_TAG_MUTATION=1
 SIM_GH_ACTION=""
 
-_SIM_DECIDE_EXTRA=()
+# _SIM_DECIDE_EXTRA starts empty at shim_init and NOTHING resets it here: the init arm
+# above appends the redirected-target flags (#335), and a reset at this point would
+# silently discard them — the verdict would then judge only the primary target.
 [ -z "$SIM_TARGET" ] && _SIM_DECIDE_EXTRA+=(--unresolvable-target)   # acting repo unresolvable (spec §7.2)
 [ "$dest_unknown" = 1 ] && _SIM_DECIDE_EXTRA+=(--unresolvable-target)
 
