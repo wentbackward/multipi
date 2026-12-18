@@ -151,21 +151,30 @@ test("install.sh ships the brief template beside the scripts", () => {
 	);
 });
 
-test("the brief claims only that the installed target's templates/ dir carries no copy of the brief", () => {
+test("the brief carries the narrow true claim about the installed target's templates/ dir", () => {
 	// #382: the #377 wording "Installed targets carry no `templates/` dir" was
 	// literally false — install.sh ships templates/style.md into every fresh target,
 	// and .pi/templates/ always holds devloop.json. A literal verifier saw the dir,
-	// found the claim false, and would flag a healthy train (#370's harm class). The
-	// narrow true claim replaces it; the false shape must never return. Whitespace is
-	// normalized so a reflow cannot hide the forbidden sentence.
+	// found the claim false, and would flag a healthy train (#370's harm class).
+	//
+	// #386 dropped the negative pin that stood beside this needle: a regex forbidding
+	// the verbatim old shape. A sentence-grep cannot police prose. The old pin caught
+	// only the exact lie; a re-worded lie passed it. Every wider regex misses the next
+	// wording, and the phrase-pin family is rejected by ruling (#284) and false-alarms
+	// on benign reflows (#315). The guarantee rides on two surfaces that cannot lie:
+	//
+	// - This needle. The claim's object is "a copy of the brief", not the dir, so a
+	//   no-dir lie cannot displace it without reddening here.
+	// - The two smoke legs in tests/smoke-parts/10-verify-extension.sh. They pin the
+	//   installed truth: the target's templates/ dir exists with style.md, and it
+	//   carries no copy of the brief. The world matches the claim.
+	//
+	// A lie re-added ALONGSIDE the true claim passes every check — it also passed the
+	// old pin. No grep family closes that gap; the documented history (this comment,
+	// the #382 journal entry, the smoke legs' "falsifier" labels) defends the paragraph.
 	assert.ok(
 		TEMPLATE.includes("carries no copy of the brief"),
 		"the brief must state the narrow truth: the target's templates/ dir carries no copy of the brief",
-	);
-	const flat = TEMPLATE.replace(/\s+/g, " ");
-	assert.ok(
-		!/targets carry no `templates\//.test(flat),
-		"the brief must not claim an installed target lacks a templates/ dir — the dir exists (style.md, #382)",
 	);
 });
 
