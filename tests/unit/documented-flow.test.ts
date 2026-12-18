@@ -30,6 +30,12 @@ const DECISIONS_TEMPLATE = path.join(ROOT, "templates", "DECISIONS.md");
 const MAKEFILE = path.join(ROOT, "Makefile");
 const FAKE_GH = path.join(ROOT, "tests", "fake-gh");
 
+/**
+ * The ambient MULTIPI_CONFIG this process started with, captured before any
+ * test touches it. The hygiene pin below compares against it (#331 item 1).
+ */
+const AMBIENT_MULTIPI_CONFIG = process.env.MULTIPI_CONFIG;
+
 /** PATH minus every entry whose git or gh is an interpreted script (the policy-shim scrub). */
 const SCRUBBED_PATH = (process.env.PATH ?? "").split(":").filter((entry) => {
 	if (entry === "") return false;
@@ -158,8 +164,12 @@ test("the documented install flow ends with a clean doctor on a fresh target", (
  */
 test("a stray MULTIPI_CONFIG in the ambient environment cannot hijack the documented flow", () => {
 	const fx = makeTargetRepo();
-	process.env.MULTIPI_CONFIG = path.join(fx, "hijacked.devloop.json");
+	const prior = process.env.MULTIPI_CONFIG;
+	// Every mutation rides the try, so a throwing setup leaves nothing behind —
+	// the finally restores the prior value: present stays present, absent stays
+	// absent (#331 item 1, the doctor.test pattern).
 	try {
+		process.env.MULTIPI_CONFIG = path.join(fx, "hijacked.devloop.json");
 		const repo = installAndSeed(fx);
 		const doc = spawnSync("bash", [path.join(repo, "scripts", "doctor.sh")], {
 			cwd: repo, encoding: "utf8", env: fxEnv(fx), timeout: 120_000,
@@ -168,9 +178,25 @@ test("a stray MULTIPI_CONFIG in the ambient environment cannot hijack the docume
 		assert.equal(doc.status, 0, `the stray env key hijacked the flow:\n${out}`);
 		assert.ok(out.includes("doctor: ready"), `no ready line:\n${out}`);
 	} finally {
-		delete process.env.MULTIPI_CONFIG;
+		if (prior === undefined) delete process.env.MULTIPI_CONFIG;
+		else process.env.MULTIPI_CONFIG = prior;
 		rmSync(fx, { recursive: true, force: true });
 	}
+});
+
+/**
+ * Regression prevented: a fixture that mutates process.env leaks into whatever
+ * runs next in the same process. The stray-key test above sets
+ * MULTIPI_CONFIG; its finally must restore the value found at module load —
+ * present stays present, absent stays absent (#331 item 1). Red before the
+ * restore when the run carries an ambient key: run it with
+ * `MULTIPI_CONFIG=<path> node --test tests/unit/documented-flow.test.ts`.
+ */
+test("the stray MULTIPI_CONFIG test restores the ambient key exactly as it found it", () => {
+	assert.equal(
+		process.env.MULTIPI_CONFIG, AMBIENT_MULTIPI_CONFIG,
+		"the ambient MULTIPI_CONFIG leaked: the stray-key fixture did not restore it",
+	);
 });
 
 /**
