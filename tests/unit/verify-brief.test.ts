@@ -94,7 +94,8 @@ test("the brief's mirror-pair list is one unambiguous pair per line, matching in
 	// the previous line's `.pi/templates/` prefix. It reported the phantom
 	// `.pi/templates/verify-brief.template.md` on #370's run. The list is now one pair
 	// per line, `installed <path> <- source <path>`, and the pairs below mirror
-	// scripts/install.sh's cp lines (48, 61, 63, 89, 95, 100). A reflowed list, a
+	// scripts/install.sh's cp lines (deliberately no line numbers — they rot on
+	// every install.sh edit; the deepEqual pins the pairs). A reflowed list, a
 	// phantom pair or a changed mapping fails here.
 	const pairs = [...TEMPLATE.matchAll(/installed `([^`]+)` <- source `([^`]+)`/g)]
 		.map((m): [string, string] => [m[1], m[2]]);
@@ -143,10 +144,28 @@ test("the script's pinned rc contract is in its header (0 dispatch · 2 usage ·
 	}
 });
 
-test("install.sh ships the brief template beside the scripts (installed targets have no templates/ dir)", () => {
+test("install.sh ships the brief template beside the scripts", () => {
 	assert.ok(
 		INSTALL.includes("verify-brief.template.md"),
 		"install.sh must copy the template into the target's scripts/",
+	);
+});
+
+test("the brief claims only that the installed target's templates/ dir carries no copy of the brief", () => {
+	// #382: the #377 wording "Installed targets carry no `templates/` dir" was
+	// literally false — install.sh ships templates/style.md into every fresh target,
+	// and .pi/templates/ always holds devloop.json. A literal verifier saw the dir,
+	// found the claim false, and would flag a healthy train (#370's harm class). The
+	// narrow true claim replaces it; the false shape must never return. Whitespace is
+	// normalized so a reflow cannot hide the forbidden sentence.
+	assert.ok(
+		TEMPLATE.includes("carries no copy of the brief"),
+		"the brief must state the narrow truth: the target's templates/ dir carries no copy of the brief",
+	);
+	const flat = TEMPLATE.replace(/\s+/g, " ");
+	assert.ok(
+		!/targets carry no `templates\//.test(flat),
+		"the brief must not claim an installed target lacks a templates/ dir — the dir exists (style.md, #382)",
 	);
 });
 

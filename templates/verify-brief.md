@@ -32,8 +32,9 @@ the session repo, the gate worktree and the loop's state are read-only for you.
    - installed `.pi/templates/devloop.json` <- source `templates/devloop.json`
    - installed `scripts/verify-brief.template.md` <- source `templates/verify-brief.md`
 
-   The last pair crosses directories on purpose. Installed targets carry no `templates/`
-   dir, so the installer ships the brief beside the scripts, never under `.pi/`.
+   The last pair crosses directories on purpose. The installed target's `templates/` dir
+   carries no copy of the brief: the installer ships it beside the scripts, never under
+   `.pi/`.
 6. **Train-specific exercise:** {{EXERCISE}}
 
 ## Verdict and cleanup
