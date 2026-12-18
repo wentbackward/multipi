@@ -3,9 +3,6 @@
   "remote": "origin",
   "fast_check": "npx tsc --noEmit",
   "format": null,
-  "prose": {
-    "decision_entries": 100
-  },
   "checks": [
     {
       "name": "ts",
