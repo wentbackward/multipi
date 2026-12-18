@@ -24,13 +24,6 @@ import { SANDBOX_PREFIX } from "./scratch-sandbox.ts";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixturesPath = path.resolve(here, "..", "fixtures.ts");
 
-/** The exported scrub. This pin precedes the fix: the export arrives with it. */
-function scrub(): (pathValue: string) => string {
-	const fn = (fixtures as { scrubPolicyShims?: (pathValue: string) => string }).scrubPolicyShims;
-	assert.equal(typeof fn, "function", "fixtures.ts must export scrubPolicyShims");
-	return fn as (pathValue: string) => string;
-}
-
 /** One throwaway sandbox per test; the fake bins and the child script live here. */
 function sandbox(): string {
 	return mkdtempSync(path.join(tmpdir(), SANDBOX_PREFIX));
@@ -69,7 +62,7 @@ test("the PATH scrub drops entries whose git or gh is an interpreted script, kee
 
 		const input = [interpGit, compiled, "", missing, interpGh, plain, hashOnly].join(":");
 		assert.deepEqual(
-			scrub()(input).split(":"),
+			fixtures.scrubPolicyShims(input).split(":"),
 			[compiled, missing, plain, hashOnly],
 			"only the interpreted-script entries go; empty entries drop as the shell scrub drops them; order holds",
 		);
@@ -106,7 +99,7 @@ test("the fixture harness builds and commits a repo under an armed policy-shim P
 
 test("a symlinked shim dir is dropped like its target — the scrub resolves the entry's realpath", () => {
 	// The #375 named drift case: the shell twin and the export both realpath the entry
-	// dir before the magic check, so a symlinked shim dir drops exactly like its target.
+	// dir before the magic check. A symlinked shim dir therefore drops like its target.
 	const sb = sandbox();
 	try {
 		const target = armedDir(sb, "symlink-target", "git");
