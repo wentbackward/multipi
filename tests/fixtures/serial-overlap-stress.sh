@@ -35,7 +35,7 @@
 #                                 [--old-stamps] [--gate-timeout SECS] [--keep]
 # The gate runs against a throwaway project under $TMPDIR (fake-gh, scrubbed PATH,
 # isolated MULTIPI_HOME — the smoke fixture's posture). Each gate run is bounded by
-# --gate-timeout seconds (default 120): a wedged gate ends with a named timeout line
+# --gate-timeout seconds (default 120). A wedged gate ends with a named timeout line
 # instead of hanging the harness (ticket #340). --keep retains the scratch root
 # and prints its path. Every process the harness starts is cleaned up on exit.
 #
@@ -106,8 +106,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# The pin lives in the shared snippet, sourced by the fixture and smoke part 03 alike:
-# one copy, no keep-in-step comment left to drift (ticket #340).
+# The pin lives in the shared snippet, sourced by the fixture and smoke part 03 alike
+# (ticket #340). One copy: no keep-in-step comment left to drift.
 logs="$W/home/project/logs"
 # shellcheck disable=SC1091 # the sourced snippet is its own checked input under the
 # Makefile's pinned scripts/ CWD; this fixture reaches it through $plugin at run time.

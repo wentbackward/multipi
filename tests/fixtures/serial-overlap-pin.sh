@@ -7,9 +7,9 @@
 # Ticket #340: the two copies stood in step behind a comment alone. Drift would
 # silently guard a stale shape, so the pin lives here and nowhere else.
 #
-# The pin reads the gate's per-check begin/end stamps and compares WINDOWS, so the
-# stamp source is transparent to it: monotonic /proc/uptime millis (the #327 fix) or
-# the historical date +%s%3N. Two windows overlap when a<s_end && c_start<b_end.
+# The pin reads the gate's per-check begin/end stamps and compares WINDOWS.
+# The stamp source is transparent to it: monotonic /proc/uptime millis (the #327 fix)
+# or the historical date +%s%3N. Two windows overlap when a<s_end && c_start<b_end.
 #
 # Sourcing is side-effect free (the house rule, cf. scripts/lib/common.sh): the file
 # only defines functions.

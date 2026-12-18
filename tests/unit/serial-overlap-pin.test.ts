@@ -8,8 +8,8 @@
 //   3. the drift returning: a consumer re-defining a pin locally instead of sourcing the
 //      shared snippet. The ticket sanctions this structural guard — the alternative it
 //      offered (a parity pin diffing two marked regions) policed the same failure class;
-//   4. a wedged gate run hanging the diagnostic forever: `--gate-timeout` ends it, the
-//      named line and rc 1 prove the bound fired, and the scratch root is gone.
+//   4. a wedged gate run hanging the diagnostic forever: `--gate-timeout` ends it.
+//      The named line and rc 1 prove the bound fired, and the scratch root is gone.
 
 import assert from "node:assert/strict";
 import test from "node:test";
