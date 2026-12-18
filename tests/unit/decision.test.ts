@@ -203,7 +203,25 @@ test("text starting with a dash is refused as a pasted journal line — the pref
 	try {
 		const r = run(dir, ["add", "--ticket", "99", "- 2030-01-01 — #99 the rendered line"]);
 		assert.equal(r.status, 2, `rc 2: ${r.stdout}${r.stderr}`);
-		assert.match(r.stderr, /prefix/, "the refusal names the prefix the writer adds");
+		assert.match(r.stderr, /the writer adds it/, "the refusal names the writer-added prefix");
+		assert.equal(journal(dir), BASE_JOURNAL, "the file is byte-unchanged");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a lone-dash token is refused with both remedies named — quote or drop the prefix — rc 2, journal byte-unchanged", () => {
+	// Regression prevented (#356): an unquoted pasted journal line splits into tokens,
+	// and the first is "-" ALONE — no space inside, so the spaced-token shape never
+	// fires. The bare "unknown option: -" taught nothing: the exact #354 class, one
+	// shape narrower. The refusal names both remedies the scanner cannot tell apart.
+	const dir = makeRepo();
+	try {
+		// The argv of the ticket's unquoted paste, verified with printf: the shell
+		// splits on spaces, and "#99 the line" becomes a comment. The lone "-" is
+		// the first dashed token, and the refusal fires on it.
+		const r = run(dir, ["add", "--ticket", "99", "-", "2030-01-01", "—"]);
+		assert.equal(r.status, 2, `rc 2: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /quote/i, "the refusal names the quoting remedy");
+		assert.match(r.stderr, /prefix/, "the refusal names the dropped-prefix remedy");
 		assert.equal(journal(dir), BASE_JOURNAL, "the file is byte-unchanged");
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
