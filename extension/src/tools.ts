@@ -42,6 +42,7 @@ import { resolveRoleModel, selectRoleModel, TEXT_MODE_MARK, type RegistryModel }
 import { ticketDeps, listOpenIssues, listClosedIssues, setLifecycleLabel, closeIssue, issueDepState, latestComment, issueComments, addComment, type Issue } from "./issues.ts";
 import { countShouldFixRounds, acceptTailDue } from "./polish.ts";
 import { scanStore, coveredTicketsFromScan } from "./scenarios.ts";
+import { isMaintenanceBranch } from "./maint.ts";
 import {
 	evaluateStopGate,
 	runFastCheck,
@@ -799,6 +800,10 @@ export function pendingStageLines(ctx: ToolContext, branches: readonly string[])
 	}
 	const lines: string[] = [];
 	for (const branch of branches) {
+		// The maintenance lane (ticket #283): a dl/maint-* branch rides the gate with
+		// no ticket, no review and no stage record — the stage check has nothing to
+		// ask of it. Every other branch keeps the fail-closed posture.
+		if (isMaintenanceBranch(branch)) continue;
 		const ticket = ticketOfBranch(state, branch);
 		const issue = issues && ticket !== null ? issues.find((i) => i.number === ticket) : undefined;
 		const labels = issue?.labels ?? null;
