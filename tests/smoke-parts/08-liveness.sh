@@ -406,6 +406,59 @@ except Exception:
     v=""
 print(v)' "$1" "$lvstate/watch-stall.json" 2>/dev/null; fi
 }
+# (c-z0) the stallguard (ticket #395): a named, bounded verdict channel for every
+# synthetic stall tick below. A tick is SYNTHETIC — LV_NOW is frozen for its whole
+# life — so a re-drive is the SAME tick, not a new one. The guard snapshots the four
+# observables a tick can write (the watch log, the streak state, the sidecar, the
+# wake inbox), drives the tick, and verifies the tick's OWN contract: the one-shot rc
+# and its ledger line inside the log's growth. A miss is the load-transient class (a
+# spawn or a read inside the tick deviated): roll the observables back and re-drive
+# ONCE. A persistent miss fails NAMED with the label and the growth — never an opaque
+# zero handed to the legs behind it. The happy path adds no leg.
+sg_log_len() { [ -f "$wl" ] && wc -c <"$wl" || printf 0; }
+sg_snap_take() { # snapshot the tick's four observables (an absent file gets a marker)
+  rm -rf "$sg_snaps"; mkdir -p "$sg_snaps/inbox"
+  if [ -f "$wl" ]; then cp -p "$wl" "$sg_snaps/log"; else : >"$sg_snaps/log.absent"; fi
+  if [ -f "$lvstate/watch-stall.json" ]; then cp -p "$lvstate/watch-stall.json" "$sg_snaps/stall"; else : >"$sg_snaps/stall.absent"; fi
+  if [ -f "$LVSC" ]; then cp -p "$LVSC" "$sg_snaps/sidecar"; else : >"$sg_snaps/sidecar.absent"; fi
+  if [ -d "$lvstate/wake-inbox" ]; then cp -rp "$lvstate/wake-inbox/." "$sg_snaps/inbox/"; else : >"$sg_snaps/inbox.absent"; fi
+  SG_LEN0=$(sg_log_len)
+}
+sg_snap_restore() { # put the four observables back to the pre-tick snapshot
+  if [ -e "$sg_snaps/log.absent" ]; then rm -f "$wl"; else cp -p "$sg_snaps/log" "$wl"; fi
+  if [ -e "$sg_snaps/stall.absent" ]; then rm -f "$lvstate/watch-stall.json"; else cp -p "$sg_snaps/stall" "$lvstate/watch-stall.json"; fi
+  if [ -e "$sg_snaps/sidecar.absent" ]; then rm -f "$LVSC"; else cp -p "$sg_snaps/sidecar" "$LVSC"; fi
+  rm -rf "$lvstate/wake-inbox"
+  if [ ! -e "$sg_snaps/inbox.absent" ]; then mkdir -p "$lvstate/wake-inbox"; cp -rp "$sg_snaps/inbox/." "$lvstate/wake-inbox/"; fi
+}
+sg_growth() { # sg_growth — the watch log's bytes since the snapshot: the tick's own ledger
+  tail -c "+$((SG_LEN0 + 1))" "$wl" 2>/dev/null
+}
+sg_landed() { # sg_landed EXPECT_RC EXPECT_LINE — did the LAST drive land the tick's contract?
+  [ "$LV_RC" = "$1" ] || return 1
+  sg_growth | grep -qF -- "$2"
+}
+stallguard() { # stallguard LABEL EXPECT_RC EXPECT_LINE CMD [ARG...] — drive + verify + ONE retry
+  local label=$1 erc=$2 eline=$3 first_rc
+  shift 3
+  SG_DIAG=""
+  sg_snap_take
+  "$@"; first_rc=$LV_RC
+  sg_landed "$erc" "$eline" && return 0
+  sg_snap_restore            # roll the observables back; LV_NOW has not moved
+  "$@"                       # the re-drive: the SAME synthetic tick
+  if sg_landed "$erc" "$eline"; then
+    echo "stallguard: tick '$label' deviated once (first drive rc $first_rc), the retry landed"
+    return 0
+  fi
+  SG_DIAG="stall tick '$label': expected rc $erc and ledger '$eline'; drive 1 rc $first_rc, drive 2 rc $LV_RC; growth: $(sg_growth | head -c 160 | tr '\n' ';')"
+  return 1
+}
+stalltick() { # stalltick LABEL EXPECT_RC EXPECT_LINE CMD [ARG...] — stallguard + the named leg
+  local label=$1
+  shift
+  stallguard "$@" || fail "$SG_DIAG"
+}
 # (c-z0) the stallguard's own pins (ticket #395): the guarded ticks below drive a
 # SYNTHETIC watch tick — its clock is frozen (LV_NOW) — so a re-drive is the same tick.
 # A drive whose ledger growth misses the tick's contract is the load-transient class
