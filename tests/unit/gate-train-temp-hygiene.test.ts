@@ -8,7 +8,13 @@
 //      pass vacuously;
 //   2. the same leak on the LATE kill — during the check phase, when the gate's own
 //      stop trap is installed: the exit path (runner stop + temp removal) must leave
-//      TMPDIR empty and must not hang.
+//      TMPDIR empty and must not hang;
+//   3. the kill racing ESRCH — the gate exits in the window between the probe and
+//      the kill, so `process.kill(-pid)` faces a gone pid and throws. Left uncaught,
+//      the errno turns the leg into an opaque ERROR instead of a clean assertion
+//      (review of #390). The helper must read ESRCH as "already exited" and hand
+//      back the exit descriptor Node recorded, keeping the aftermath assertions
+//      reachable.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -172,4 +178,19 @@ test("a gate killed mid-check leaves nothing in TMPDIR", async () => {
 	} finally {
 		drop(root);
 	}
+});
+
+test("a gate that exited before the kill lands asserts cleanly instead of erroring", async () => {
+	// The ESRCH race (item 3): a detached child that exits on its own reproduces the
+	// exact state — the 'exit' event has fired, the pid is reaped, and the group kill
+	// faces ESRCH. The helper must adopt the recorded exit, not let the errno escape.
+	const gate = spawn("/bin/bash", ["-c", "exit 0"], { detached: true, stdio: "ignore" });
+	const gone = new Promise<void>((resolve) => {
+		gate.once("exit", () => resolve());
+	});
+	await gone;
+	const desc = await killAndWait(gate);
+	assert.ok(desc !== null, "an already-exited gate must read as 'exited', not hang or error");
+	assert.equal(desc.code, 0, "the descriptor must carry the exit the child recorded");
+	assert.equal(desc.signal, null, "a clean exit records no signal");
 });
