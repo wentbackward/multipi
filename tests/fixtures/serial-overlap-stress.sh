@@ -63,7 +63,9 @@ while [ $# -gt 0 ]; do
     *) usage ;;
   esac
 done
-[[ "$ITERS" =~ ^[0-9]+$ && "$LOOPS" =~ ^[0-9]+$ ]] || usage
+# ITERS must be >=1: a zero-iteration run loops no body and prints PASS — vacuous
+# green (ticket #340). LOOPS 0 is legitimate: no busy load on purpose.
+[[ "$ITERS" =~ ^[1-9][0-9]*$ && "$LOOPS" =~ ^[0-9]+$ ]] || usage
 
 # --- the environment: the smoke fixture's posture, standalone -----------------------
 W=$(mktemp -d "${TMPDIR:-/tmp}/r327-stress.XXXXXX") || { echo "stress: cannot create the scratch root" >&2; exit 2; }
