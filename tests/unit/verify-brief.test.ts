@@ -89,6 +89,29 @@ test("the brief template names the install-dependencies prerequisite before make
 	}
 });
 
+test("the brief's mirror-pair list is one unambiguous pair per line, matching install.sh", () => {
+	// #377: the flowing pair list let a verifier attribute the twin's installed path to
+	// the previous line's `.pi/templates/` prefix. It reported the phantom
+	// `.pi/templates/verify-brief.template.md` on #370's run. The list is now one pair
+	// per line, `installed <path> <- source <path>`, and the pairs below mirror
+	// scripts/install.sh's cp lines (48, 61, 63, 89, 95, 100). A reflowed list, a
+	// phantom pair or a changed mapping fails here.
+	const pairs = [...TEMPLATE.matchAll(/installed `([^`]+)` <- source `([^`]+)`/g)]
+		.map((m): [string, string] => [m[1], m[2]]);
+	assert.deepEqual(pairs, [
+		[".pi/agents/*.md", "agents/*.md"],
+		[".pi/skills/<name>/SKILL.md", "skills/<name>/SKILL.md"],
+		[".pi/extensions/multipi-devloop/index.ts", "extension/index.ts"],
+		[".pi/extensions/multipi-devloop/src/*.ts", "extension/src/*.ts"],
+		[".pi/templates/devloop.json", "templates/devloop.json"],
+		["scripts/verify-brief.template.md", "templates/verify-brief.md"],
+	]);
+	assert.ok(
+		!TEMPLATE.includes(".pi/templates/verify-brief.template.md"),
+		"the phantom path #370's verifier misread must never return",
+	);
+});
+
 test("the brief template carries exactly the four per-train render placeholders", () => {
 	const found = [...TEMPLATE.matchAll(/\{\{[A-Z_]+\}\}/g)].map((m) => m[0]).sort();
 	assert.deepEqual(found, ["{{EXERCISE}}", "{{RANGE}}", "{{REPO_URL}}", "{{TOUCHED}}"]);

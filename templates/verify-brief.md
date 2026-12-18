@@ -20,15 +20,20 @@ the session repo, the gate worktree and the loop's state are read-only for you.
 4. **Doctor on the clone:** `scripts/doctor.sh`; record the rc and every ok / MISSING /
    PROBLEM line. The step-2 scrub makes a `MISSING policy shims on PATH` line expected;
    the verdict rules below classify it.
-5. **Install into a throwaway repo:** create a fresh empty git repo under `$tmp`, run
-   `scripts/install.sh` there FROM THE CLONE, then run `scripts/doctor.sh` there, and
-   confirm the installed copies are BYTE-IDENTICAL mirrors of the clone's sources — for
-   every mirror pair that exists in the clone: `.pi/agents/` vs `agents/`,
-   `.pi/skills/<name>/SKILL.md` vs `skills/<name>/SKILL.md`,
-   `.pi/extensions/multipi-devloop/index.ts` and `src/*.ts` vs `extension/index.ts` and
-   `src/*.ts`, `.pi/templates/devloop.json` vs `templates/devloop.json`, and
-   `scripts/verify-brief.template.md` vs `templates/verify-brief.md`. `cmp` per file;
-   record each rc.
+5. **Install into a throwaway repo:** create a fresh empty git repo under `$tmp`. Run
+   `scripts/install.sh` there FROM THE CLONE, then run `scripts/doctor.sh` there. Then
+   confirm the installed copies are BYTE-IDENTICAL mirrors of the clone's sources: check
+   each pair below with one `cmp`, and record each rc. Each pair names the installed
+   path first and the source path second, as `scripts/install.sh` maps them:
+   - installed `.pi/agents/*.md` <- source `agents/*.md`
+   - installed `.pi/skills/<name>/SKILL.md` <- source `skills/<name>/SKILL.md`
+   - installed `.pi/extensions/multipi-devloop/index.ts` <- source `extension/index.ts`
+   - installed `.pi/extensions/multipi-devloop/src/*.ts` <- source `extension/src/*.ts`
+   - installed `.pi/templates/devloop.json` <- source `templates/devloop.json`
+   - installed `scripts/verify-brief.template.md` <- source `templates/verify-brief.md`
+
+   The last pair crosses directories on purpose. Installed targets carry no `templates/`
+   dir, so the installer ships the brief beside the scripts, never under `.pi/`.
 6. **Train-specific exercise:** {{EXERCISE}}
 
 ## Verdict and cleanup
