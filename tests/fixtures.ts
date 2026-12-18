@@ -15,6 +15,15 @@ import path from "node:path";
 // and plain dirs pass through; empty entries drop, as the shell scrub drops them.
 
 function interpretedScript(file: string): boolean {
+	// Regular-file first (ticket #375 nit 2): the shell twin's [ -f ] skips FIFOs, devices
+	// and dirs, and openSync on a writer-less FIFO blocks forever. statSync mirrors [ -f ].
+	let st: Stats;
+	try {
+		st = statSync(file);
+	} catch {
+		return false; // absent, dangling or unstatable: never an interpreted shim
+	}
+	if (!st.isFile()) return false;
 	let fd: number | undefined;
 	try {
 		fd = openSync(file, "r");
