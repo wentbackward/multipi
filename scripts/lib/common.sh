@@ -23,14 +23,15 @@ dl_warn() {
 # warning and hides the cause in a doubly-broken config (review-292). When NO prefixed
 # line exists, the cause is named explicitly (review-294's SHOULD FIX, #310): the first
 # NON-warning line rides the "no parsable line" message, and a capture holding only
-# warnings says so — a warning is never named as the cause. The caller strips the prefix
-# when it wants the bare text. Prints NOTHING when the capture is empty or absent: the
-# caller's own rc-based fallback then names the failure.
+# warnings says so — a warning is never named as the cause. Blank and whitespace-only
+# lines never win that match: a blank line carries no cause (#343). The caller strips the
+# prefix when it wants the bare text. Prints NOTHING when the capture is empty or absent:
+# the caller's own rc-based fallback then names the failure.
 dl_first_err() {
   local line
   line=$(grep -m1 '^multipi: ' "$1" 2>/dev/null) && { printf '%s\n' "$line"; return 0; }
   [ -s "$1" ] || return 0
-  line=$(grep -m1 -v '^devloop config: ' "$1" 2>/dev/null)
+  line=$(grep -m1 -v -e '^devloop config: ' -e '^[[:space:]]*$' "$1" 2>/dev/null)
   if [ -n "$line" ]; then
     printf '%s\n' "resolver produced no parsable line: $line"
   else
