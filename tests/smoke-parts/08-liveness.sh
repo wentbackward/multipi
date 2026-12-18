@@ -406,6 +406,48 @@ except Exception:
     v=""
 print(v)' "$1" "$lvstate/watch-stall.json" 2>/dev/null; fi
 }
+# (c-z0) the stallguard's own pins (ticket #395): the guarded ticks below drive a
+# SYNTHETIC watch tick — its clock is frozen (LV_NOW) — so a re-drive is the same tick.
+# A drive whose ledger growth misses the tick's contract is the load-transient class
+# (a spawn or a read inside the tick deviated): the guard must roll its observables
+# back, re-drive ONCE, and fail NAMED if the deviation persists. These two pins guard
+# that verdict channel itself; each names the regression it prevents.
+sg_snaps="$work/sg-snaps"   # the guard's scratch — swept with the part's root (#224)
+SG_DIAG=""                  # the guard's verdict channel (bound here: set -u)
+sg_stub_silent() { # a deviating tick: an ordinary rc, NO ledger line at all
+  LV_RC=0; LV_LINE="stub: deviate — no ledger line"
+  return 0
+}
+sg_stub_deviates_once() { # drive 1 deviates (junk line, rc 5); drive 2 lands the contract
+  local n=0
+  [ -f "$sg_snaps/stub-n" ] && n=$(cat "$sg_snaps/stub-n")
+  n=$((n + 1)); printf '%s' "$n" >"$sg_snaps/stub-n"
+  if [ "$n" = 1 ]; then
+    printf '946684800000 JUNK stub deviate\n' >>"$wl"
+    LV_RC=5; LV_LINE="stub: deviate"
+    return 0
+  fi
+  printf '1000060000000 STALL n=1\n' >>"$wl"
+  printf '{"schema":1,"artifactMs":1000000000000,"streak":1}\n' >"$lvstate/watch-stall.json"
+  LV_RC=0; LV_LINE="stub: landed"
+  return 0
+}
+lvfresh; rm -f "$lvstate/watch-stall.json"
+stallguard "guard-probe-silent" 0 " STALL n=1" sg_stub_silent; SG_RC=$?
+case "$SG_RC|$SG_DIAG" in
+  1|*"guard-probe-silent"*"' STALL n=1'"*)
+    pass "stallguard: a persistently deviating tick fails NAMED after one retry (the transient class gets a verdict, not an opaque zero)" ;;
+  *)
+    fail "stallguard: the deviating tick's named verdict is missing (rc=$SG_RC diag='$SG_DIAG')" ;;
+esac
+lvfresh; rm -f "$lvstate/watch-stall.json"
+stallguard "guard-probe-absorb" 0 " STALL n=1" sg_stub_deviates_once; SG_RC=$?
+if [ "$SG_RC" = 0 ] && [ "$(grep -cF ' STALL n=1' "$wl" 2>/dev/null)" = 1 ] && [ "$(stallget streak)" = 1 ]; then
+  pass "stallguard: a once-deviating tick is absorbed — exactly one tick's ledger lines survive the rollback"
+else
+  fail "stallguard: the absorbed retry left a dirty ledger (rc=$SG_RC n1-lines=$(grep -cF ' STALL n=1' "$wl" 2>/dev/null) streak=$(stallget streak))"
+fi
+lvfresh; rm -f "$lvstate/watch-stall.json"; rm -rf "$sg_snaps"
 sleep 300 & STPID=$!
 sleep 0.2
 LV_NOW=1000000000000
