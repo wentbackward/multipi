@@ -456,17 +456,17 @@ and where, and stop ONLY then.
   gate's built-in `decisions` check reddens any mid-file change.
 - When `scripts/doctor.sh` or `devloop_status` prints `decisions: compact`, the journal is
   over the `prose.decision_entries` trigger: the GATE compacts it. `gate-train.sh` runs
-  `scripts/docs-archive.sh journal --apply` on the stacked train — down to the
-  `prose.decision_keep` floor — as one extra commit before the checks, and the `decisions`
-  check verifies the reconstruction. NEVER raise a compaction ticket; never compact the
-  journal by hand — the gate's `decisions` check accepts only a verified compaction: every
-  old entry must reconstruct from `docs/archive/`.
+  `scripts/docs-archive.sh journal --apply` on the stacked train, down to the
+  `prose.decision_keep` floor, as one extra commit before the checks. The `decisions` check
+  verifies the reconstruction. NEVER raise a compaction ticket. Never compact the journal
+  by hand: the `decisions` check accepts only a verified compaction, and every old entry
+  must reconstruct from `docs/archive/`.
 - Raise a Standing decisions summary ticket only after every third compaction archive file.
   The counting rule: each journal compaction creates one `docs/archive/DECISIONS-*.md` file
-  on main. Count those files on main; when the count is a multiple of three (3, 6, 9, …),
-  raise ONE "Standing decisions summary" ticket whose implementer condenses the archived
-  entries into the journal's `## Standing decisions` section (a tight list — the entry
-  grammar never counts its lines).
+  on main. Count those files on main. When the count is a multiple of three (3, 6, 9, …),
+  raise ONE "Standing decisions summary" ticket. Its implementer condenses the archived
+  entries into the journal's `## Standing decisions` section, a tight list: the entry
+  grammar never counts its lines.
 - Never push to the base branch from the main worktree for a ticket; ticket work travels branches only
   (docs/config commits to the base are fine and get merged immediately).
 - Never let a `dl/blocked` ticket silently age: every session start revisits them.
