@@ -23,7 +23,9 @@ import { fileURLToPath } from "node:url";
  *   - a killed fix pass leaving a .fixtmp.<pid> file in the notes dir (review-282 nit 2):
  *     the dead-pid sweep must take the stale file and leave a LIVE process's file alone;
  *   - the compact line advertising a non-canonical keep floor, e.g. "(009)", that
- *     docs-archive refuses outright (review-280 nit, ticket #366).
+ *     docs-archive refuses outright (review-280 nit, ticket #366);
+ *   - the compact line advertising a non-canonical trigger, e.g. "(0100)", that the
+ *     gate suspends on and docs-archive refuses (ticket #370).
  * The gate-train legs (archive-skip under DECISIONS_MODE=error, ledger error naming)
  * live in tests/smoke.sh — the artifact the gate invokes.
  */
@@ -212,6 +214,37 @@ test("the compact line shows no keep floor for a non-canonical decision_keep", (
 		const canon = runDoctor(fx, []);
 		const canonLine = compactLine(canon.stdout + canon.stderr);
 		assert.ok(canonLine.includes("(40)"), `the canonical keep lost its annotation: ${canonLine}`);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+// --- the trigger guard mirrors the keep guard (ticket #370, as #366 did for the keep) ---
+
+test("the decisions count skips with the canonical refusal for a non-canonical decision_entries", () => {
+	// Regression prevented: doctor printing "(0100)" as the trigger while the gate
+	// SUSPENDS on the same value and docs-archive refuses it. Three surfaces must
+	// name one reading: the count skips, and the note carries the canonical
+	// refusal wording docs-archive uses — never the value as "(0100)".
+	const fx = makeFx(false);
+	try {
+		mkdirSync(path.join(fx, "repo", "docs"), { recursive: true });
+		writeFileSync(path.join(fx, "repo", "docs", "DECISIONS.md"), OVER_BUDGET);
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), JSON.stringify({ prose: { decision_entries: "0100" } }));
+		const lead = runDoctor(fx, []);
+		const leadOut = lead.stdout + lead.stderr;
+		assert.ok(!leadOut.includes("(0100)"), `the non-canonical trigger rode the line: ${leadOut.slice(0, 400)}`);
+		assert.ok(!leadOut.includes("info decisions: compact"), `the non-canonical trigger printed the compact line: ${leadOut.slice(0, 400)}`);
+		assert.ok(
+			leadOut.includes("not a canonical number: drop the leading zeros"),
+			`the skip never carried the canonical refusal wording: ${leadOut.slice(0, 400)}`,
+		);
+		// The other arm: a canonical trigger still rides the line, so the guard cannot
+		// regress into skipping the count for every value.
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), JSON.stringify({ prose: { decision_entries: "100" } }));
+		const canon = runDoctor(fx, []);
+		const canonLine = (canon.stdout + canon.stderr).split("\n").find((l) => l.includes("info decisions: compact")) ?? "";
+		assert.ok(canonLine.includes("(100)"), `the canonical trigger lost its annotation: ${canonLine}`);
 	} finally {
 		rmSync(fx, { recursive: true, force: true });
 	}

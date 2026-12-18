@@ -1092,6 +1092,13 @@ if (!cfg || cfg.prose === false) {
         "" | *[!0-9]* | 0)
           optional "decisions journal count skipped (prose.decision_entries: \"$dec_trigger\" is not a positive integer)"
           ;;
+        # The canonical-form check mirrors docs-archive (ticket #370, as #366 did
+        # for the keep floor). A leading-zero value is refused there, and the gate
+        # suspends compaction on it. The count skips here with the same reading,
+        # never as "(0100)" — no other surface would honour that value.
+        0*)
+          optional "decisions journal count skipped (prose.decision_entries: \"$dec_trigger\" is not a canonical number: drop the leading zeros)"
+          ;;
         *)
           dec_n=$(dl_journal_index "$DEC_JOURNAL" | LC_ALL=C awk 'END{print NR}')
           if [ "$dec_n" -gt "$dec_trigger" ]; then
