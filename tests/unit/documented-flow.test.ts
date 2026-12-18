@@ -76,9 +76,13 @@ function makeTargetRepo(): string {
 	return dir;
 }
 
-function fxEnv(fx: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+/**
+ * The env keys the fixture legs need, and nothing else. The ambient spread
+ * let a stray export leak in: MULTIPI_CONFIG alone redirects every script's
+ * config resolution (ticket #320). Pinning the keys keeps the fixture hermetic.
+ */
+function fxEnv(fx: string): NodeJS.ProcessEnv {
 	return {
-		...process.env,
 		PATH: `${path.join(fx, "bin")}:${SCRUBBED_PATH}`,
 		MULTIPI_HOME: path.join(fx, "home"),
 		MULTIPI_LOCK_DIR: path.join(fx, "locks"),
@@ -87,8 +91,37 @@ function fxEnv(fx: string, extra: Record<string, string> = {}): NodeJS.ProcessEn
 		MULTIPI_GH_SETTLE_SECONDS: "0",
 		GH_REPO: "",
 		MULTIPI_CHILD: "",
-		...extra,
 	};
+}
+
+/**
+ * Documented flow steps 1-3: the installer, the config seeded VERBATIM from
+ * the template, the repo docs wired, the dependency prerequisite satisfied.
+ * Returns the target repo. The doctor leg stays with each caller: the stray-env
+ * test below walks the same steps under a polluted environment.
+ */
+function installAndSeed(fx: string): string {
+	const repo = path.join(fx, "proj");
+	// Step 1: the installer (the documented first command of the flow).
+	const inst = spawnSync("bash", [INSTALL_SH, repo], { encoding: "utf8", env: fxEnv(fx) });
+	assert.equal(inst.status, 0, `install.sh failed: ${inst.stdout}${inst.stderr}`);
+	// Step 2: seed the config from the template, byte for byte — the flow the
+	// verifiers walked. No hand-editing: the template's own bytes must survive.
+	writeFileSync(path.join(repo, ".devloop.json"), readFileSync(TEMPLATE));
+	// Step 3: wire the repo docs (devloop-setup §5: AGENTS.md section + journal).
+	writeFileSync(path.join(repo, "AGENTS.md"), "# Project\n\n## Dev loop\n\nWork through the open tickets with the devloop skill.\n");
+	mkdirSync(path.join(repo, "docs"), { recursive: true });
+	writeFileSync(path.join(repo, "docs", "DECISIONS.md"), readFileSync(DECISIONS_TEMPLATE));
+	// Prerequisite for a non-multipi target: typebox and the pi package must be
+	// resolvable. Offline stand-ins stand in for `npm i -D` (the probe only asks
+	// whether the names resolve and evaluate).
+	for (const pkg of ["typebox", "@earendil-works/pi-coding-agent"]) {
+		const dir = path.join(repo, "node_modules", pkg);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: pkg, version: "0.0.0", type: "module", main: "index.js" }));
+		writeFileSync(path.join(dir, "index.js"), "export {};\n");
+	}
+	return repo;
 }
 
 /**
@@ -99,27 +132,8 @@ function fxEnv(fx: string, extra: Record<string, string> = {}): NodeJS.ProcessEn
  */
 test("the documented install flow ends with a clean doctor on a fresh target", () => {
 	const fx = makeTargetRepo();
-	const repo = path.join(fx, "proj");
 	try {
-		// Step 1: the installer (the documented first command of the flow).
-		const inst = spawnSync("bash", [INSTALL_SH, repo], { encoding: "utf8", env: fxEnv(fx) });
-		assert.equal(inst.status, 0, `install.sh failed: ${inst.stdout}${inst.stderr}`);
-		// Step 2: seed the config from the template, byte for byte — the flow the
-		// verifiers walked. No hand-editing: the template's own bytes must survive.
-		writeFileSync(path.join(repo, ".devloop.json"), readFileSync(TEMPLATE));
-		// Step 3: wire the repo docs (devloop-setup §5: AGENTS.md section + journal).
-		writeFileSync(path.join(repo, "AGENTS.md"), "# Project\n\n## Dev loop\n\nWork through the open tickets with the devloop skill.\n");
-		mkdirSync(path.join(repo, "docs"), { recursive: true });
-		writeFileSync(path.join(repo, "docs", "DECISIONS.md"), readFileSync(DECISIONS_TEMPLATE));
-		// Prerequisite for a non-multipi target: typebox and the pi package must be
-		// resolvable. Offline stand-ins stand in for `npm i -D` (the probe only asks
-		// whether the names resolve and evaluate).
-		for (const pkg of ["typebox", "@earendil-works/pi-coding-agent"]) {
-			const dir = path.join(repo, "node_modules", pkg);
-			mkdirSync(dir, { recursive: true });
-			writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: pkg, version: "0.0.0", type: "module", main: "index.js" }));
-			writeFileSync(path.join(dir, "index.js"), "export {};\n");
-		}
+		const repo = installAndSeed(fx);
 		// Step 4: the doctor — the installed copy, the way the operator runs it.
 		const doc = spawnSync("bash", [path.join(repo, "scripts", "doctor.sh")], {
 			cwd: repo, encoding: "utf8", env: fxEnv(fx), timeout: 120_000,
@@ -131,6 +145,30 @@ test("the documented install flow ends with a clean doctor on a fresh target", (
 		// The empty-checks state stays visible: a note, never silence, never MISSING.
 		assert.match(out, /^note[^\n]*checks/m, `no note about the unconfigured checks:\n${out}`);
 	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+/**
+ * Regression prevented: a stray MULTIPI_CONFIG exported in the operator's shell
+ * redirects config resolution. Every loop script reads MULTIPI_CONFIG before
+ * the repo's .devloop.json, so the documented flow then ends red. fxEnv pins
+ * the env keys the flow needs instead of spreading the ambient environment.
+ * The stray key therefore cannot leak into the child legs (ticket #320).
+ */
+test("a stray MULTIPI_CONFIG in the ambient environment cannot hijack the documented flow", () => {
+	const fx = makeTargetRepo();
+	process.env.MULTIPI_CONFIG = path.join(fx, "hijacked.devloop.json");
+	try {
+		const repo = installAndSeed(fx);
+		const doc = spawnSync("bash", [path.join(repo, "scripts", "doctor.sh")], {
+			cwd: repo, encoding: "utf8", env: fxEnv(fx), timeout: 120_000,
+		});
+		const out = doc.stdout + doc.stderr;
+		assert.equal(doc.status, 0, `the stray env key hijacked the flow:\n${out}`);
+		assert.ok(out.includes("doctor: ready"), `no ready line:\n${out}`);
+	} finally {
+		delete process.env.MULTIPI_CONFIG;
 		rmSync(fx, { recursive: true, force: true });
 	}
 });
@@ -176,6 +214,44 @@ test("make check runs npm ci only when node_modules is absent", () => {
 		const again = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
 		assert.ok(!again.some((c) => c.startsWith("ci ")), `the guard reinstalled over an existing node_modules (calls: ${again.join(" | ")})`);
 		assert.ok(again.some((c) => c.startsWith("run check")), `the ts step never ran on the second pass (calls: ${again.join(" | ")})`);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+/**
+ * Regression prevented: `make -j check` races the legs. The ts leg can start
+ * before the install guard finishes npm ci, and tsc dies with "not found".
+ * The Makefile declares .NOTPARALLEL:, so every leg stays serial even under
+ * -j. The npm shim makes the ci leg slow and logs its finish. The log order
+ * then pins that the ts leg starts only after the install leg completes.
+ */
+test("make check stays serial under -j: the ts leg starts only after the install leg finishes", () => {
+	const fx = mkdtempSync(path.join(os.tmpdir(), "make-serial-"));
+	const bin = path.join(fx, "bin");
+	mkdirSync(bin, { recursive: true });
+	const log = path.join(fx, "npm.log");
+	writeFileSync(path.join(bin, "npm"),
+		`#!/usr/bin/env bash\nif [ "$1" = ci ]; then sleep 1; printf 'ci done\\n' >> "${log}"; else printf '%s\\n' "$*" >> "${log}"; fi\n`);
+	writeFileSync(path.join(bin, "shellcheck"), "#!/usr/bin/env bash\nexit 0\n");
+	for (const f of ["npm", "shellcheck"]) chmodSync(path.join(bin, f), 0o755);
+	// The artifact under test is the repo's OWN Makefile; the legs whose scripts
+	// live outside the fixture are stubbed so the run stays offline.
+	writeFileSync(path.join(fx, "Makefile"), readFileSync(MAKEFILE));
+	mkdirSync(path.join(fx, "scripts"), { recursive: true });
+	mkdirSync(path.join(fx, "tests"), { recursive: true });
+	writeFileSync(path.join(fx, "tests", "smoke.sh"), "echo 'smoke: 1 passed, 0 failed'\n");
+	writeFileSync(path.join(fx, "tests", "hygiene.sh"), "echo 'hygiene: 1 passed, 0 failed'\n");
+	const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${SCRUBBED_PATH}` };
+	try {
+		const r = spawnSync("make", ["-j4", "check"], { cwd: fx, encoding: "utf8", env, timeout: 120_000 });
+		assert.equal(r.status, 0, `make -j4 check failed:\n${r.stdout}${r.stderr}`);
+		const lines = readFileSync(log, "utf8").split("\n").filter(Boolean);
+		const ciDone = lines.indexOf("ci done");
+		const tsStart = lines.findIndex((line) => line.startsWith("run check"));
+		assert.ok(ciDone >= 0, `the install leg never logged its finish (calls: ${lines.join(" | ")})`);
+		assert.ok(tsStart >= 0, `the ts leg never ran (calls: ${lines.join(" | ")})`);
+		assert.ok(ciDone < tsStart, `the ts leg raced the install leg (calls: ${lines.join(" | ")})`);
 	} finally {
 		rmSync(fx, { recursive: true, force: true });
 	}
