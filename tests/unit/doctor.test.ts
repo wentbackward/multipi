@@ -101,15 +101,22 @@ function runDoctor(fx: string, args: string[]) {
 test("a stray MULTIPI_CONFIG in the ambient environment cannot hijack the doctor run", () => {
 	const fx = makeFx(false);
 	const prior = process.env.MULTIPI_CONFIG;
-	const poison = path.join(fx, "hijacked.devloop.json");
-	writeFileSync(poison, "{ not json at all\n");
-	process.env.MULTIPI_CONFIG = poison;
+	// review-331 nit 1: every mutation rides the try, so a throwing write leaves
+	// nothing behind — the finally restores the env key and removes the fixture.
 	try {
+		const poison = path.join(fx, "hijacked.devloop.json");
+		writeFileSync(poison, "{ not json at all\n");
+		process.env.MULTIPI_CONFIG = poison;
 		writeFileSync(path.join(fx, "repo", ".devloop.json"), "{}");
 		const r = runDoctor(fx, []);
 		const out = r.stdout + r.stderr;
 		// The hijack signature: the resolved config points at the poisoned file.
 		assert.ok(!out.includes(poison), `the stray env key hijacked the run: ${out}`);
+		// Contract pin (review-331 nit 2): this assertion leans on doctor's diagnostic
+		// line `ok "config $DL_CONFIG"` (scripts/doctor.sh, DL_CONFIG resolved by
+		// dl_load_config in scripts/lib/common.sh). Printing the resolved config path
+		// is that line's contract. If the line's wording changes, update this assert
+		// with it — the coupling is deliberate, not accidental.
 		assert.ok(out.includes(path.join(fx, "repo", ".devloop.json")), `the repo config was not the one read: ${out}`);
 	} finally {
 		if (prior === undefined) delete process.env.MULTIPI_CONFIG;
