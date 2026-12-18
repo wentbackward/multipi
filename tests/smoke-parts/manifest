@@ -11,10 +11,11 @@
 # + two dl_first_err tail legs #343 adds to 01-infra + the six #309 legs relocated
 # from the monolith + the four #328 backend-pair legs on 03-gate-chain + the two
 # #328 doctor config-refusal legs on 04-doctor-policy + the nineteen in-gate
-# compaction legs #280 adds to 03-gate-chain.
+# compaction legs #280 adds to 03-gate-chain + the twelve maintenance-lane legs
+# #283 adds to 03-gate-chain.
 01-infra 55
 02-heavy 23
-03-gate-chain 366
+03-gate-chain 378
 04-doctor-policy 211
 05-install-scenario-cleanup 183
 06-doctorfix-permissions 150

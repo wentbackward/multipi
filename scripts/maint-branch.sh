@@ -82,6 +82,8 @@ branch="dl/maint-$name-$(maint_next_round)"
 # on origin (then the branch lives there and deleting the local copy would orphan it).
 MAINT_TMP_ROOT=""
 MAINT_PUSHED=0
+# Invoked via the EXIT trap below (shellcheck cannot trace trap-by-name with a trailing exit).
+# shellcheck disable=SC2329
 maint_on_exit() {
   local rc=$?
   [ -n "$MAINT_TMP_ROOT" ] || return 0

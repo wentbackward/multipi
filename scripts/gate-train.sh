@@ -587,14 +587,14 @@ stack_branch() {
 # mirrors MAINT_BRANCH_PREFIX in extension/src/maint.ts; the extension's stage check
 # skips the same class, and the merge books no ticket for it.
 check_maint_provenance() {
-  local b=$1 count trailer
-  count=$(git rev-list --count "$DL_REMOTE/$DL_BASE..$DL_REMOTE/$b")
+  local mb=$1 count trailer
+  count=$(git rev-list --count "$DL_REMOTE/$DL_BASE..$DL_REMOTE/$mb")
   if [ "$count" != 1 ]; then
-    dl_die "$b wears the maintenance name dl/maint-* but was not written by scripts/maint-branch.sh — it carries $count commits on the base, not one"
+    dl_die "$mb wears the maintenance name dl/maint-* but was not written by scripts/maint-branch.sh — it carries $count commits on the base, not one"
   fi
-  trailer=$(git log -1 --format='%(trailers:key=Maintenance-Branch,valueonly=true)' "$DL_REMOTE/$b" 2>/dev/null)
-  if [ "$trailer" != "$b" ]; then
-    dl_die "$b wears the maintenance name dl/maint-* but was not written by scripts/maint-branch.sh — its commit carries no Maintenance-Branch trailer naming it"
+  trailer=$(git log -1 --format='%(trailers:key=Maintenance-Branch,valueonly=true)' "$DL_REMOTE/$mb" 2>/dev/null)
+  if [ "$trailer" != "$mb" ]; then
+    dl_die "$mb wears the maintenance name dl/maint-* but was not written by scripts/maint-branch.sh — its commit carries no Maintenance-Branch trailer naming it"
   fi
 }
 
