@@ -147,7 +147,8 @@ echo "$out" | grep -qF "https://gitlab.example.invalid/group/proj.git" && pass "
 echo "$out" | grep -q "p@ss@\|:p@" && fail "an @-bearing userinfo fragment survived the strip" || pass "an @-bearing userinfo is stripped whole (no fragment survives)"
 cd "$vb/repo" || exit 1
 # (d) the installed twin: install.sh ships the template beside the scripts and
-# the installed script resolves it (installed targets have no templates/ dir).
+# the installed script resolves it (the target's templates/ dir carries no copy
+# of the brief — #382; the dir itself exists, holding style.md).
 vb_inst="$work/vbrief-install"
 git init -q -b main "$vb_inst"
 ( cd "$vb_inst" && git commit -q --allow-empty -m "base" )

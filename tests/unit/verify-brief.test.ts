@@ -94,7 +94,8 @@ test("the brief's mirror-pair list is one unambiguous pair per line, matching in
 	// the previous line's `.pi/templates/` prefix. It reported the phantom
 	// `.pi/templates/verify-brief.template.md` on #370's run. The list is now one pair
 	// per line, `installed <path> <- source <path>`, and the pairs below mirror
-	// scripts/install.sh's cp lines (48, 61, 63, 89, 95, 100). A reflowed list, a
+	// scripts/install.sh's cp lines (deliberately no line numbers — they rot on
+	// every install.sh edit; the deepEqual pins the pairs). A reflowed list, a
 	// phantom pair or a changed mapping fails here.
 	const pairs = [...TEMPLATE.matchAll(/installed `([^`]+)` <- source `([^`]+)`/g)]
 		.map((m): [string, string] => [m[1], m[2]]);
@@ -143,7 +144,7 @@ test("the script's pinned rc contract is in its header (0 dispatch · 2 usage ·
 	}
 });
 
-test("install.sh ships the brief template beside the scripts (installed targets have no templates/ dir)", () => {
+test("install.sh ships the brief template beside the scripts", () => {
 	assert.ok(
 		INSTALL.includes("verify-brief.template.md"),
 		"install.sh must copy the template into the target's scripts/",
