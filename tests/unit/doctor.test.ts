@@ -134,7 +134,7 @@ function journal(n: number): string {
 	return out.join("\n") + "\n";
 }
 
-const OVER_BUDGET = journal(61); // the default prose.decision_entries budget is 60
+const OVER_BUDGET = journal(101); // the default prose.decision_entries TRIGGER is 100 (#280)
 
 // --- the compact line's config dependence (ticket #294, review-274 item 2) -------------
 
@@ -168,6 +168,25 @@ test("the compact line follows the resolved journal, not the root literal", () =
 	}
 });
 
+test("the compact line trips strictly past the default trigger: at 100 silent, at 101 the line", () => {
+	// The regression: the doctor's default trigger drifting from the config default
+	// (config.ts) — the surfaces would disagree on WHICH journals are over budget.
+	// At the trigger: silent (strictly past, never at). One past: the line.
+	const fx = makeFx(false);
+	try {
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), "{}");
+		mkdirSync(path.join(fx, "repo", "docs"), { recursive: true });
+		writeFileSync(path.join(fx, "repo", "docs", "DECISIONS.md"), journal(100));
+		const at = runDoctor(fx, []);
+		assert.ok(!((at.stdout + at.stderr).includes("info decisions")), `the journal AT the trigger printed the compact line: ${(at.stdout + at.stderr).slice(0, 400)}`);
+		writeFileSync(path.join(fx, "repo", "docs", "DECISIONS.md"), journal(101));
+		const over = runDoctor(fx, []);
+		assert.ok((over.stdout + over.stderr).includes("info decisions: compact"), `the journal one past the trigger printed no compact line: ${(over.stdout + over.stderr).slice(0, 400)}`);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
 // --- the doubly-broken config names the resolver cause (review-292, ticket #294) --------
 
 test("a doubly-broken config names the resolver error, not the fallback warning", () => {
@@ -183,7 +202,7 @@ test("a doubly-broken config names the resolver error, not the fallback warning"
 		const r = runDoctor(fx, []);
 		const out = r.stdout + r.stderr;
 		assert.ok(out.includes("cannot resolve"), `the PROBLEM never named the resolver cause: ${out}`);
-		assert.ok(!out.includes("falling back to 60"), `the fallback warning masqueraded as the named error: ${out}`);
+		assert.ok(!out.includes("falling back to 100"), `the fallback warning masqueraded as the named error: ${out}`);
 	} finally {
 		rmSync(fx, { recursive: true, force: true });
 	}

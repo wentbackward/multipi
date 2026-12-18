@@ -153,7 +153,7 @@ out=$(MULTIPI_CONFIG="$work/docs-dec274-cfg.json" bash "$plugin/scripts/doctor.s
 echo "$out" | grep -qF "ok      decisions journal models/alpha/docs/DECISIONS.md" &&
   pass "the doctor names the resolved journal on the existence line" ||
   fail "no existence line for the resolved journal: $(echo "$out" | grep -i decisions)"
-echo "$out" | grep -qF "info decisions: compact — 2 entries over the prose.decision_entries budget (1)" &&
+echo "$out" | grep -qF "info decisions: compact — 2 entries over the prose.decision_entries trigger (1)" &&
   pass "the doctor counts the resolved journal for the compact line" ||
   fail "no compact line counting the resolved journal: $(echo "$out" | grep -i decisions)"
 echo "$out" | grep -qF "docs.decisions holds a {{name}} placeholder" &&

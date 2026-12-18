@@ -1573,7 +1573,7 @@ EOF
   "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
   "vars": {"sandbox": "alpha"},
   "docs": {"decisions": "models/{{sandbox}}/docs/DECISIONS.md"},
-  "prose": {"decision_entries": 1}
+  "prose": {"decision_entries": 1, "decision_keep": 1}
 }
 EOF
   git checkout -q -B feat/274-compact origin/main
@@ -1632,9 +1632,10 @@ fi
 
 # --- decisions journal compaction (ticket #212) ----------------------------------
 # scripts/docs-archive.sh journal: dry run default, --apply writes, rc 0 done /
-# 2 usage-config / 3 verification-failed. The budget rides the documented MULTIPI_CONFIG
-# seam (prose.decision_entries = 3; the fixture config carries no prose block). The
-# fixture journal: a 4-line preamble + 8 one-line entries (2026-01-01..08), so a
+# 2 usage-config / 3 verification-failed. The pair rides the documented MULTIPI_CONFIG
+# seam (prose.decision_entries = 3 the trigger, prose.decision_keep = 3 the floor — the
+# fixture pins the move mechanics, not the hysteresis window; the #280 section pins that).
+# The fixture journal: a 4-line preamble + 8 one-line entries (2026-01-01..08), so a
 # compaction moves entries 01-05 to DECISIONS-2026-01-01--2026-01-05.md and keeps 06-08.
 # Legs: the dry run moves nothing; the apply writes a verbatim archive and leaves the
 # journal within budget (rerun idempotent); the corrupt hook reddens the verification
@@ -1654,7 +1655,7 @@ fi
 if ! command -v node >/dev/null 2>&1; then
   echo "SKIP the decisions compaction section (node not found; the engine cannot run)"
 else
-  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={decision_entries:3};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec212-small-cfg.json"
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={decision_entries:3,decision_keep:3};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec212-small-cfg.json"
   node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose=false;fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec212-off-cfg.json"
   node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={decision_entries:"009"};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec212-leadingzero-cfg.json"
   dec212_arch="docs/archive/DECISIONS-2026-01-01--2026-01-05.md"
@@ -1808,10 +1809,10 @@ else
     fail "the CRLF rerun does not report nothing-to-move: $out"
 
   # Leg F3 — the clamp (review-212 should-fix #1): a mid-journal Standing section
-  # stops the move. Entries sit before AND after the section; the budget (3) forces a
+  # stops the move. Entries sit before AND after the section; the trigger (3) forces a
   # 5-entry span that crosses the heading. The clamp moves only the pre-section
   # entries: the section stays home verbatim, the archive holds only entries 01-02,
-  # and the journal stays over budget. A future off-by-one here would archive the
+  # and the journal stays over the trigger. A future off-by-one here would archive the
   # Standing lines with byte-identity intact and the gate green — this leg reddens.
   rm -rf docs/archive
   { printf '# Decisions\n\nDecisions the dev loop made. Newest last.\n\n'
@@ -1840,7 +1841,7 @@ else
   grep -c '^- 2020-' docs/DECISIONS.md | grep -qx 2 &&
     pass "the clamped journal keeps both Standing lines" ||
     fail "the clamped journal lost its Standing lines"
-  echo "$out" | grep -qF "stays over 3" && pass "the clamp warns the journal stays over budget" ||
+  echo "$out" | grep -qF "stays over the trigger 3" && pass "the clamp warns the journal stays over the trigger" ||
     fail "the clamp does not warn about the standing overage: $out"
 
   # Leg F4 — a leading-zero budget (review-212 round 3 #1): "009" passes a digit
@@ -1983,6 +1984,120 @@ else
     "$work/dec212-small-cfg.json" "$work/dec212-off-cfg.json" \
     "$work/dec212-orig.md" "$work/dec212-after.md" "$work/dec212-reversed.md" "$work/dec212-trunc.md" \
     "$work/dec212-crlf.md" "$work/dec212-clamp.md" "$work/dec212-doctor.err"
+fi
+
+# --- the in-gate journal compaction step (ticket #280) --------------------------------
+# The hysteresis at the gate: an OVER-trigger journal is compacted BY the gate — ONE
+# extra commit on the stacked train (the record's gated head and the train ref follow
+# it, so the merge carries it) — and the decisions leg verifies the reconstruction
+# (the #212 contract). An UNDER-trigger train is untouched. A malformed trigger
+# suspends the step with a note (the train proceeds — the #292/#294 posture); a
+# failed compaction reddens the train (fail closed).
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP the in-gate compaction section (node not found; the gate cannot run)"
+else
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={decision_entries:5,decision_keep:2};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec280-low.json"
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={decision_entries:10,decision_keep:2};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec280-high.json"
+  node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={decision_entries:"009",decision_keep:2};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dec280-bad.json"
+  dec280_journal() { # the fixture journal: 4 preamble lines, then one line per given day
+    printf '# Decisions\n\nDecisions the dev loop made. Newest last.\n\n'
+    local d
+    for d in "$@"; do
+      printf -- '- 2026-01-%s — entry %s of the compaction fixture.\n' "$d" "$d"
+    done
+  }
+
+  git checkout -q main
+  dec280_journal 01 02 03 04 05 06 07 08 >docs/DECISIONS.md
+  git commit -q -am "chore: the 8-entry journal base for the in-gate compaction legs (Refs #280)" && git push -q origin main
+
+  # Leg 1 — OVER the trigger (8 entries, trigger 5): the gate compacts to the keep
+  # floor as ONE commit on the train; the record and the train ref carry it; the
+  # decisions leg verifies the reconstruction.
+  git checkout -q -B feat/280-over origin/main
+  echo "an unrelated change" >>src.txt && git commit -q -am "feat: unrelated work (Refs #280)" && git push -q -u origin feat/280-over
+  rm -f "$work/home/project/train-green.txt" "$work/home/project/gate-last.txt" \
+    "$work/home/project/logs/train-compact.log" "$work/home/project/logs/train-decisions.log"
+  out=$(MULTIPI_CONFIG="$work/dec280-low.json" bash "$plugin/scripts/gate-train.sh" feat/280-over 2>&1)
+  rc=$?
+  echo "$out"
+  expect "the over-trigger train gates green" "0" "$rc"
+  echo "$out" | grep -qF "compacting to the keep floor" && pass "the gate names the over-trigger compaction" ||
+    fail "the gate did not name the compaction: $out"
+  echo "$out" | grep -qF "compact: committed" && pass "the gate reports the compaction commit" ||
+    fail "no compaction commit line: $out"
+  echo "$out" | grep -q "compact rc=0" && pass "the compact step reports its rc" ||
+    fail "no compact rc line: $out"
+  echo "$out" | grep -qF "decisions ok (the train compacted docs/DECISIONS.md" &&
+    pass "the decisions leg verifies the gate's compaction" ||
+    fail "the decisions leg did not verify the gate's compaction: $out"
+  expect "the train carries the branch plus ONE compaction commit" "2" \
+    "$(git -C "$gate" rev-list --count origin/main..train-feat/280-over)"
+  expect "the record's gated head is the compaction commit" \
+    "$(git -C "$gate" rev-parse train-feat/280-over)" \
+    "$(awk '$1 == "feat/280-over" {print $3}' "$work/home/project/train-green.txt")"
+  expect "the stacked journal sits at the keep floor" "2" \
+    "$(git -C "$gate" show train-feat/280-over:docs/DECISIONS.md | grep -c '^- 2026-01-')"
+  git -C "$gate" cat-file -e "train-feat/280-over:docs/archive/DECISIONS-2026-01-01--2026-01-06.md" &&
+    pass "the archive rides the compaction commit" ||
+    fail "no archive in the compaction commit"
+
+  # Leg 2 — UNDER the trigger (8 entries, trigger 10): untouched — one commit on the
+  # train (the branch's own), the record's gated head is the branch head.
+  git checkout -q -B feat/280-under origin/main
+  echo "another unrelated change" >>src.txt && git commit -q -am "feat: unrelated work (Refs #280)" && git push -q -u origin feat/280-under
+  rm -f "$work/home/project/train-green.txt" "$work/home/project/gate-last.txt" \
+    "$work/home/project/logs/train-compact.log"
+  out=$(MULTIPI_CONFIG="$work/dec280-high.json" bash "$plugin/scripts/gate-train.sh" feat/280-under 2>&1)
+  rc=$?
+  echo "$out"
+  expect "the under-trigger train gates green" "0" "$rc"
+  echo "$out" | grep -qF "within the trigger 10" && pass "the gate reports the under-trigger journal" ||
+    fail "the gate did not report the under-trigger state: $out"
+  expect "the under-trigger train carries exactly the branch commit" "1" \
+    "$(git -C "$gate" rev-list --count origin/main..train-feat/280-under)"
+  expect "the under-trigger record's gated head is the branch head" \
+    "$(git -C "$gate" rev-parse origin/feat/280-under)" \
+    "$(awk '$1 == "feat/280-under" {print $3}' "$work/home/project/train-green.txt")"
+
+  # Leg 3 — a MALFORMED trigger suspends the step with a note; the train proceeds.
+  rm -f "$work/home/project/train-green.txt" "$work/home/project/gate-last.txt" \
+    "$work/home/project/logs/train-compact.log"
+  out=$(MULTIPI_CONFIG="$work/dec280-bad.json" bash "$plugin/scripts/gate-train.sh" feat/280-under 2>&1)
+  rc=$?
+  echo "$out"
+  expect "the malformed-trigger train still gates green" "0" "$rc"
+  echo "$out" | grep -qF "gate compaction suspended" && pass "the malformed trigger suspends the step with a note" ||
+    fail "no suspension note: $out"
+  expect "the suspended step leaves the train untouched" "1" \
+    "$(git -C "$gate" rev-list --count origin/main..train-feat/280-under)"
+
+  # Leg 4 — a FAILED compaction reddens the train (fail closed): a newest-first
+  # journal over the trigger — the carrier refuses, nothing is committed.
+  git checkout -q -B feat/280-reversed origin/main
+  dec280_journal 08 07 06 05 04 03 02 01 >docs/DECISIONS.md
+  git commit -q -am "docs: a newest-first journal (Refs #280)" && git push -q -u origin feat/280-reversed
+  rm -f "$work/home/project/train-green.txt" "$work/home/project/gate-last.txt" \
+    "$work/home/project/logs/train-compact.log"
+  out=$(MULTIPI_CONFIG="$work/dec280-low.json" bash "$plugin/scripts/gate-train.sh" feat/280-reversed 2>&1)
+  rc=$?
+  echo "$out"
+  expect "a failed compaction reddens the train" "1" "$rc"
+  echo "$out" | grep -q "compact rc=1" && pass "the compact step reports its rc when it failed" ||
+    fail "no compact rc line on the failed train: $out"
+  echo "$out" | grep -qF "the compaction failed" && pass "the failure names the compaction" ||
+    fail "the failed train does not name the compaction: $out"
+
+  # Restore the fixture (the one-entry journal on main, no gated train record, no
+  # fixture branches left behind).
+  git checkout -q main
+  printf '# Decisions\n- 2026-01-01 — base entry\n' >docs/DECISIONS.md
+  git commit -q -am "chore: restore the decisions fixture (Refs #280)" && git push -q origin main
+  rm -rf docs/archive
+  git branch -q -D feat/280-over feat/280-under feat/280-reversed
+  rm -f "$work/home/project/gate-last.txt" "$work/home/project/train-green.txt" \
+    "$work/home/project/logs/train-compact.log" "$work/home/project/logs/train-decisions.log" \
+    "$work/dec280-low.json" "$work/dec280-high.json" "$work/dec280-bad.json"
 fi
 
 # --- fake-gh + open-pr.sh -----------------------------------------------------

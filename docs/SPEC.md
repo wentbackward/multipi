@@ -128,7 +128,7 @@ Findings sharing one rendered line carry a `[hit i/m]` per-hit marker — one se
 
 Both `devloop_status` and `scripts/multipi-board.sh` count the over-budget reports per role over the dispatch history: every entry whose persisted count passes its role's `prose.report_words` budget. The status line reads `Over-budget reports: 2 implementers, 1 code-reviewer`; the board line is the same shape, lower-case. Both lines are suppressed at zero. The board's rc contract is untouched. A role the map does not name has no budget.
 
-**Journal compaction (ticket #212).** `devloop_status` prints `decisions: compact — <n> entries over the prose.decision_entries budget (<b>): raise one compaction ticket (scripts/docs-archive.sh journal)` when the journal's one-line entries pass `prose.decision_entries`. `scripts/doctor.sh` prints the same information line (`info decisions: compact …`). Neither surface ever blocks: the doctor's rc and ready count are unchanged, and the status only gains a display line. `prose: false` suppresses both. The devloop skill tells the orchestrator to raise ONE compaction ticket when the marker appears. The compaction itself is `scripts/docs-archive.sh journal` (§12): a dry run unless `--apply` writes, and the gate's `decisions` check accepts only a verified compaction (§14).
+**Journal compaction (ticket #212; hysteresis #280).** `devloop_status` prints the line `decisions: compact — <n> entries over the prose.decision_entries trigger (<b>): the gate compacts to prose.decision_keep (<k>) on the next train` when the journal's entries pass the trigger (default 100). `scripts/doctor.sh` prints the same information line (`info decisions: compact …`). Neither surface ever blocks: the doctor's rc and ready count are unchanged, the status line never names a ticket, and `prose: false` suppresses both. The GATE compacts: `gate-train.sh` runs `scripts/docs-archive.sh journal --apply` on the stacked train when it is over the trigger — ONE extra commit before the checks (§14). The move lands at the `prose.decision_keep` FLOOR (default 40), and the gate's `decisions` check verifies the reconstruction (§14). The devloop skill never raises a compaction ticket; it raises a Standing decisions summary ticket only after every third compaction archive file.
 
 Every `devloop_*` call is bounded by `orchestrator.tool_timeout_minutes` (default 45 min;
 `MULTIPI_TOOL_TIMEOUT_MS` overrides, 0 disables): on expiry the call RESOLVES with a
@@ -366,7 +366,8 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `prose.report_words` | object | `{"implementer": 400, "code-reviewer": 600, "verifier": 600, "analyst": 800}` | per-role report budgets (plain-language spec §5). A role not named has no budget; an explicit map REPLACES the default. The style block of every brief (§8) names the role's budget |
 | `prose.report_words.<role>` | number | — | one role's report budget in words |
 | `prose.decision_words` | number | `150` | the longest entry `scripts/decision.sh` accepts (plain-language spec §7.4) |
-| `prose.decision_entries` | number | `60` | one-line journal entries before `decisions: compact` (plain-language spec §7.4) |
+| `prose.decision_entries` | number | `100` | the compaction TRIGGER: the journal is compact when its live entries pass it, strictly past and never at it (plain-language spec §7.4; hysteresis #280) |
+| `prose.decision_keep` | number | `40` | the compaction FLOOR: an over-trigger compaction moves the oldest entries until the journal holds this many (ticket #280; the pair gives the hysteresis) |
 | `vars` | object | `{}` | project variables for the path keys that expand `{{name}}` ("Variables" below); read from the MAIN repo root; an entry with an invalid or reserved name, or a wrong shape, is dropped with a console warning |
 | `vars.<name>` | string \| object | — | a fixed value, or `{ "file": … }`; `name` matches `[a-z][a-z0-9_]*`; `spec` is reserved |
 | `vars.<name>.file` | string | — | a repo path (relative to the MAIN repo root, inside it): the value is the file's first line, trimmed |
@@ -1244,7 +1245,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or `prose: false` — the off-switch checks nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
 | `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure. A stamped child (`MULTIPI_CHILD=1`) running from the main checkout lands in rc 2. The refusal names the checkout and the journal by absolute path, and nothing is written (ticket #281). rc 1 is exclusively a content refusal; an IO error never impersonates it. |
-| `scripts/docs-archive.sh` | 0 done (dry run or `--apply`; idempotent — a within-budget journal moves nothing). 2 usage or config (bad arguments; not inside a repository; no .devloop.json; `prose: false`; a missing journal; a malformed `prose.decision_entries`; a newest-first journal). `docs.decisions` cannot resolve: an unresolved placeholder names the key and the variable, a resolved path outside the repository is refused. 3 verification failed (the byte-identity check reddened; nothing written) |
+| `scripts/docs-archive.sh` | 0 done (dry run or `--apply`; idempotent — a journal within the trigger moves nothing). 2 usage or config: bad arguments; outside a repository; no .devloop.json; `prose: false`; missing journal; a malformed `prose.decision_entries` or `prose.decision_keep`; a newest-first journal. The keep is read only when the journal is over the trigger. An unresolvable `docs.decisions` names the key and the variable; a resolved path outside the repository is refused. 3 verification failed (the byte-identity check reddened; nothing written) |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
 
 **The `scripts/ledger.sh` exit codes in detail.** 0 written (seed/tickets: branch written · tick: row ticked · add: row queued). 1 nothing to write (seed: byte-identical to the base; tickets: every named row already numbered or ticked). Tick: no row for #n — the normal outcome for a ticket with no row — or the rows for #n already ticked. 2 usage or config: bad arguments. `docs.prd` unset on seed/tickets/tick, never on add.
@@ -1394,7 +1395,8 @@ check runs on the train top too (ticket #189, §6): a red ledger is a red check 
 `docs.prd` unset skips it with one line in the gate output and `$logs/train-ledger.log`.
 
 The configured checks of a train run in parallel (ticket #288). Stacking comes first, then
-`gate_setup`, then the built-in `ledger`, `prose` and `decisions` steps. Every non-serial check
+`gate_setup`, then the in-gate journal compaction step (ticket #280), then the built-in
+`ledger`, `prose` and `decisions` steps. Every non-serial check
 then launches together, each with its own log. The log name folds the check's index in
 (`train-<index>-<sanitised-name>.log`), so no two checks can share a log path (#309). A heavy
 check still takes its slot through `heavy.sh`, so the machine-wide `heavy.slots` limit holds.
@@ -1447,6 +1449,21 @@ check — and it is recorded through `scripts/decision.sh`. When `docs.decisions
 resolve, the derived archive dir is undeterminable. The skip then falls back to the DEFAULT
 dir, so verbatim archives are never linted. The train stays red through the `decisions`
 check anyway (ticket #294).
+
+The in-gate journal compaction step (ticket #280) carries the hysteresis. When the `prose`
+block is not `false` and the resolved journal exists on the train, the gate counts its live
+entries. OVER the `prose.decision_entries` trigger (default 100) it runs
+`scripts/docs-archive.sh journal --apply`, landing at the `prose.decision_keep` floor, and
+commits ONE extra commit before every check. The train-<last> ref and the record's gated
+head follow the commit, so merge-train replays and merges it with the last branch. The
+compaction reaches main without a ticket, ever.
+
+The built-in `decisions` step then verifies the reconstruction exactly as it verifies a
+branch-carried compaction. A failed compaction reddens the train: `compact` joins the
+failing list, and the step's lines ride `$logs/train-compact.log`. A malformed trigger
+suspends the step with one note, a warning-riding config still gating (#292/#294).
+`prose: false` removes the step entirely; an undeterminable journal path leaves the train
+to the `decisions` check, which reddens fail-closed.
 
 Whenever the `prose` block is not `false`, a built-in `decisions` check runs on the train top too
 (ticket #211, plain-language spec §7.1). The journal is the resolved `docs.decisions` path

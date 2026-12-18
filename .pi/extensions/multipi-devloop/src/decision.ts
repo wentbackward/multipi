@@ -49,8 +49,8 @@ export interface JournalEntry {
  * by a space) OUTSIDE code fences and OUTSIDE a `## Standing decisions` section. The
  * section is the heading plus its tight list: it ends at the first blank line, at the
  * next `## ` heading, or at the last line — whichever comes first (a LOOSE standing
- * list leaks its later items into the entry count: the compaction ticket writes a
- * tight one). File order = oldest first. The TS mirror of
+ * list leaks its later items into the entry count: the Standing decisions summary
+ * ticket writes a tight one). File order = oldest first. The TS mirror of
  * scripts/lib/common.sh dl_journal_index: the bash surfaces read the grammar from
  * there, this copy feeds the extension surfaces (devloop_status). A fence line
  * toggles on up to three leading spaces then ``` or ~~~; a trailing CR is stripped
@@ -84,11 +84,12 @@ export function journalEntries(journal: string): JournalEntry[] {
 }
 
 /**
- * The compaction trigger (plain-language spec §7.2): the journal is compact when its
- * live entries pass `prose.decision_entries` — STRICTLY past the budget, never at it.
- * Informational only: the line names the compaction ticket the orchestrator raises;
- * nothing here blocks anything.
+ * The compaction trigger (plain-language spec §7.2; hysteresis ticket #280): the
+ * journal is compact when its live entries pass `prose.decision_entries` — STRICTLY
+ * past the trigger, never at it. Informational only: the line reports the trigger
+ * state; the GATE compacts an over-trigger journal on the next train (nothing here
+ * blocks anything, and no ticket is ever raised for it).
  */
-export function decisionsCompact(entries: readonly JournalEntry[], budget: number): boolean {
-	return entries.length > budget;
+export function decisionsCompact(entries: readonly JournalEntry[], trigger: number): boolean {
+	return entries.length > trigger;
 }

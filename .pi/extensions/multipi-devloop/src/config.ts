@@ -172,6 +172,7 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"prose.report_words.<role>",
 	"prose.decision_words",
 	"prose.decision_entries",
+	"prose.decision_keep",
 	"vars",
 	"vars.<name>",
 	"vars.<name>.file",
@@ -313,15 +314,21 @@ export interface ProseConfig {
 	reportWords: Record<string, number>;
 	/** The longest `decision.sh` entry (spec §7.4). */
 	decisionWords: number;
-	/** Entries after Standing decisions before `decisions: compact` (spec §7.4). */
+	/** The compaction TRIGGER (ticket #280): the journal is compact when its live
+	 * entries pass it — STRICTLY past, never at it. */
 	decisionEntries: number;
+	/** The compaction FLOOR (ticket #280): an over-trigger compaction moves the oldest
+	 * entries until the journal holds this many. The pair (trigger > floor) is the
+	 * hysteresis: compaction fires rarely and lands far from the trigger. */
+	decisionKeep: number;
 }
 
 /** The §2/§7.4 defaults of the prose block (the engine's rule defaults live in prose.ts). */
 export const DEFAULT_PROSE_PATHS: readonly string[] = ["*.md", "docs/**/*.md"];
 export const DEFAULT_PROSE_REPORT_WORDS: Readonly<Record<string, number>> = { implementer: 400, "code-reviewer": 600, verifier: 600, analyst: 800 };
 export const DEFAULT_DECISION_WORDS = 150;
-export const DEFAULT_DECISION_ENTRIES = 60;
+export const DEFAULT_DECISION_ENTRIES = 100;
+export const DEFAULT_DECISION_KEEP = 40;
 
 /** A fresh copy of the default prose config (the block is ON by default). */
 export function defaultProseConfig(): ProseConfig {
@@ -333,6 +340,7 @@ export function defaultProseConfig(): ProseConfig {
 		reportWords: { ...DEFAULT_PROSE_REPORT_WORDS },
 		decisionWords: DEFAULT_DECISION_WORDS,
 		decisionEntries: DEFAULT_DECISION_ENTRIES,
+		decisionKeep: DEFAULT_DECISION_KEEP,
 	};
 }
 
@@ -371,6 +379,7 @@ export function parseProseBlock(raw: unknown, warn: (m: string) => void, varValu
 	if ("max_paragraph_sentences" in o) cfg.maxParagraphSentences = knob("max_paragraph_sentences", o.max_paragraph_sentences, cfg.maxParagraphSentences);
 	if ("decision_words" in o) cfg.decisionWords = knob("decision_words", o.decision_words, cfg.decisionWords);
 	if ("decision_entries" in o) cfg.decisionEntries = knob("decision_entries", o.decision_entries, cfg.decisionEntries);
+	if ("decision_keep" in o) cfg.decisionKeep = knob("decision_keep", o.decision_keep, cfg.decisionKeep);
 	const strListKey = (key: string, v: unknown, d: readonly string[]): string[] => {
 		if (!Array.isArray(v)) {
 			warn(`prose.${key}: ${JSON.stringify(v)} is not a string array — falling back to the defaults`);

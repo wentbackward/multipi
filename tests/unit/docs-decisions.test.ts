@@ -171,7 +171,7 @@ test("decision.sh add fails rc 2 naming the key when the journal path has an unr
 // --- the compaction carrier ------------------------------------------------------------
 
 test("docs-archive.sh journal compacts the configured journal and archives beside it, not under docs/", () => {
-	const fx = cfgFor({ decisions: "decisions/JOURNAL.md" }, { prose: { decision_entries: 2 } });
+	const fx = cfgFor({ decisions: "decisions/JOURNAL.md" }, { prose: { decision_entries: 2, decision_keep: 2 } });
 	try {
 		mkdirSync(path.join(fx.repo, "decisions"), { recursive: true });
 		let journal = "# Decisions\n";
@@ -230,7 +230,7 @@ test("from a linked worktree the child's journal entry rides its branch — the 
 	// branch, the gate never saw it, and the main tree went dirty. The compactor
 	// refused with "resolves outside the repository" — a wrong diagnosis, the path IS
 	// inside the repo, just under the main root.
-	const fx = makeFixture(JSON.stringify({ ...JSON.parse(BASE_CONFIG), prose: { decision_entries: 2 } }));
+	const fx = makeFixture(JSON.stringify({ ...JSON.parse(BASE_CONFIG), prose: { decision_entries: 2, decision_keep: 2 } }));
 	try {
 		mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
 		const baseJournal = "# Decisions\n- 2026-01-01 — entry number 1.\n- 2026-01-02 — entry number 2.\n- 2026-01-03 — entry number 3.\n";
@@ -258,5 +258,48 @@ test("from a linked worktree the child's journal entry rides its branch — the 
 		assert.ok(!live.includes("entry number 1."), "the moved span left the worktree's live journal");
 		assert.equal(readFileSync(path.join(fx.repo, "docs", "DECISIONS.md"), "utf8"), baseJournal, "the main root's journal is byte-identical after compaction");
 		assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: fx.repo, encoding: "utf8" }), "", "the main worktree stays clean after compaction");
+	} finally { fx.cleanup(); }
+});
+
+// --- the hysteresis pair (ticket #280): trigger vs keep floor -------------------------------
+// The regression these tests guard: the trigger EQUALING the compact target (the old
+// budget semantics) — compaction fires after almost every merge and lands the journal
+// right back at the trigger, the churn the operator stopgap only papered over. The
+// pair: `prose.decision_entries` is the TRIGGER (over it, never at it), `prose.decision_keep`
+// is the FLOOR the move lands on. A journal at or below the trigger moves nothing;
+// an over-trigger journal moves down to the floor, not to the trigger.
+
+test("compaction fires only over the trigger and lands on the keep floor", () => {
+	// trigger 5, keep 2: at the trigger nothing moves; one past, the move lands at 2.
+	const fx = cfgFor({}, { prose: { decision_entries: 5, decision_keep: 2 } });
+	try {
+		const journalWith = (n: number): string => {
+			let j = "# Decisions\n";
+			for (let i = 1; i <= n; i++) j += `- 2026-01-0${i} — entry number ${i}.\n`;
+			return j;
+		};
+		const journalPath = path.join(fx.repo, "docs", "DECISIONS.md");
+		mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
+		// Phase A — AT the trigger (5 entries, trigger 5): nothing moves, byte-identical.
+		writeFileSync(journalPath, journalWith(5));
+		const at = runScript(DOCS_ARCHIVE_SH, fx.repo, ["journal", "--apply"]);
+		assert.equal(at.status, 0, `rc ${at.status}: ${at.stdout} ${at.stderr}`);
+		assert.ok(at.stdout.includes("nothing to move"), `the at-trigger run does not report nothing-to-move: ${at.stdout}`);
+		assert.equal(readFileSync(journalPath, "utf8"), journalWith(5), "the at-trigger journal is byte-identical");
+		assert.ok(!existsSync(path.join(fx.repo, "docs", "archive")), "the at-trigger run writes no archive");
+		// Phase B — one PAST the trigger (6 entries): the move lands at the keep floor.
+		writeFileSync(journalPath, journalWith(6));
+		const over = runScript(DOCS_ARCHIVE_SH, fx.repo, ["journal", "--apply"]);
+		assert.equal(over.status, 0, `rc ${over.status}: ${over.stdout} ${over.stderr}`);
+		const archive = path.join(fx.repo, "docs", "archive", "DECISIONS-2026-01-01--2026-01-04.md");
+		assert.ok(existsSync(archive), `the over-trigger run archives the oldest four (6 - keep 2), got: ${over.stdout}`);
+		const live = readFileSync(journalPath, "utf8");
+		assert.ok(live.includes("entry number 5.") && live.includes("entry number 6."), "the live journal keeps the newest entries");
+		assert.ok(!live.includes("entry number 1."), "the moved span left the live journal");
+		// Phase C — at the floor (2 entries, trigger 5): the rerun is a no-op.
+		const again = runScript(DOCS_ARCHIVE_SH, fx.repo, ["journal", "--apply"]);
+		assert.equal(again.status, 0, `rc ${again.status}: ${again.stdout} ${again.stderr}`);
+		assert.ok(again.stdout.includes("nothing to move"), `the floor rerun does not report nothing-to-move: ${again.stdout}`);
+		assert.equal(readFileSync(journalPath, "utf8"), live, "the floor rerun leaves the journal byte-identical");
 	} finally { fx.cleanup(); }
 });

@@ -303,7 +303,7 @@ process.stdout.write("ERR=" + (r.isError ? "1" : "0") + "\n" + (r.content ?? [])
   if [ -e "$work/project/docs/DECISIONS.md" ]; then dec212_render_had=1; cp "$work/project/docs/DECISIONS.md" "$SCBASE/journal.bak"; fi
   printf '# Decisions\n\n- 2026-01-01 — entry one of the render fixture.\n- 2026-01-02 — entry two of the render fixture.\n- 2026-01-03 — entry three of the render fixture.\n' >"$work/project/docs/DECISIONS.md"
   scoperender '{}' "$work/dec212-render-cfg.json" >"$SCBASE/compact.out"
-  grep -qF 'decisions: compact — 3 entries over the prose.decision_entries budget (2): raise one compaction ticket (scripts/docs-archive.sh journal)' "$SCBASE/compact.out" &&
+  grep -qF 'decisions: compact — 3 entries over the prose.decision_entries trigger (2): the gate compacts to prose.decision_keep (40) on the next train' "$SCBASE/compact.out" &&
     pass "the compact status line renders its documented shape" ||
     fail "the compact status line is missing or malformed: $(grep -F 'decisions: compact' "$SCBASE/compact.out" || echo '<no line>') | $(head -3 "$SCBASE/driver.err" | tr '\n' ' ')"
   if [ "$dec212_render_had" = 1 ]; then cp "$SCBASE/journal.bak" "$work/project/docs/DECISIONS.md"; else rm -f "$work/project/docs/DECISIONS.md"; fi
