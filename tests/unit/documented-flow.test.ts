@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import {
-	chmodSync, mkdirSync, mkdtempSync, readFileSync, existsSync, openSync, readSync, closeSync,
+	chmodSync, mkdirSync, mkdtempSync, readFileSync, existsSync,
 	rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { scrubPolicyShims } from "../fixtures.ts";
 
 /**
  * The documented onboarding flow must end green (ticket #312). Two verifier
@@ -36,23 +37,12 @@ const FAKE_GH = path.join(ROOT, "tests", "fake-gh");
  */
 const AMBIENT_MULTIPI_CONFIG = process.env.MULTIPI_CONFIG;
 
-/** PATH minus every entry whose git or gh is an interpreted script (the policy-shim scrub). */
-const SCRUBBED_PATH = (process.env.PATH ?? "").split(":").filter((entry) => {
-	if (entry === "") return false;
-	for (const bin of ["git", "gh"]) {
-		let head = "";
-		try {
-			const fd = openSync(path.join(entry, bin), "r");
-			try {
-				const buf = Buffer.alloc(2);
-				readSync(fd, buf, 0, 2, 0);
-				head = buf.toString("latin1");
-			} finally { closeSync(fd); }
-		} catch { /* the binary is not there — the entry stays */ }
-		if (head === "#!") return false;
-	}
-	return true;
-}).join(":");
+/** PATH minus every entry whose git or gh is an interpreted script — the EXPORTED scrub (#379):
+ * one copy, tests/fixtures.ts's twin of dl_scrub_policy_shims. The inline copy this replaces
+ * skipped the entry realpathSync the shell twin performs; the dedup is the whole fix (#375's
+ * precedent for doctor.test.ts). The symlinked-shim-dir and FIFO cases behave identically by
+ * construction: the fixture legs now call the same function those pins ride. */
+const SCRUBBED_PATH = scrubPolicyShims(process.env.PATH ?? "");
 
 function git(cwd: string, args: string[], env: NodeJS.ProcessEnv): void {
 	const r = spawnSync("git", args, { cwd, encoding: "utf8", env });
