@@ -286,7 +286,9 @@ expect "dl_question_marked strips the en dash byte-clean under LC_ALL=C" \
   "pick a base" "$(qmarked C 'STATUS: BLOCKED – pick a base')"
 expect "dl_question_marked strips the em dash under the ambient locale" \
   "need the target repo" "$(qmarked '' 'STATUS: BLOCKED — need the target repo')"
-fe() { bash -c '. "$1/scripts/lib/common.sh" && dl_first_err "$2"' _ "$plugin" "$1"; }
+fe() { # fe CAPTURE-FILE — dl_first_err against one captured stderr file
+  bash -c '. "$1/scripts/lib/common.sh" && dl_first_err "$2"' _ "$plugin" "$1"
+}
 printf 'devloop config: prose decision_entries: "009" is not a number — falling back to 60\nnode: heap out of memory\n' >"$work/err-crash.txt"
 expect "dl_first_err names the crash line, never the config warning before it" \
   "resolver produced no parsable line: node: heap out of memory" \
