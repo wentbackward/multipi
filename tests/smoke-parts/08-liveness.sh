@@ -438,6 +438,11 @@ sg_snap_restore() { # put the four observables back to the pre-tick snapshot
   if [ -e "$sg_snaps/sidecar.absent" ]; then rm -f "$LVSC"; else cp -p "$sg_snaps/sidecar" "$LVSC"; fi
   rm -rf "$lvstate/wake-inbox"
   if [ ! -e "$sg_snaps/inbox.absent" ]; then mkdir -p "$lvstate/wake-inbox"; cp -rp "$sg_snaps/inbox/." "$lvstate/wake-inbox/"; fi
+  # The publisher's abandoned tmp (ticket #398): a drive killed between write and rename
+  # leaves <final>.tmp.<pid>.<stamp> beside the streak state. It sits outside the four
+  # observables, so no leg sees it. Every deviating drive rolls back through here — the
+  # one sweep point that covers them. An unmatched glob stays literal; rm -f forgives it.
+  rm -f "$lvstate"/watch-stall.json.tmp.*
 }
 sg_growth() { # sg_growth — the watch log's bytes since the snapshot: the tick's own ledger
   tail -c "+$((SG_LEN0 + 1))" "$wl" 2>/dev/null
@@ -544,7 +549,8 @@ sleep 0.2
 # The fixture children must outlive every stall tick: the section runs for minutes on a
 # loaded box, and the wall clock is the one thing LV_NOW synthesis cannot freeze. The
 # bound is generous — an hour of sleep against a run of minutes. The tripwire (defined
-# with the guard helpers above) names an expiry at this end (ticket #398).
+# with the guard helpers above) names an expiry at this end; the section's END call
+# names a mid-section expiry too (ticket #398).
 stall_fixture_tripwire "start" "$LVPID" "$STPID"
 LV_NOW=1000000000000
 lvfresh; rm -f "$lvstate/watch-stall.json"
@@ -769,6 +775,9 @@ expect "stall: the wake's child count excludes the pid:0 phantom (0 children in 
   "ZERO-PROGRESS STALL [seq=<seq>] (multipi-watch): no loop state progress for 2 ticks — last artifact move 3m ago, 0 children in flight. If nothing is advancing, say so and break the stall (abort/retry or re-dispatch)." \
   "$(wk_first_msg | wk_seqnorm)"
 expect "stall log: the delivered wake ledger the phantom as terminal (kids=0)" "1" "$(grep -cF ' WAKE stall ticks=2 kids=0' "$wl" 2>/dev/null)"
+# The tripwire's other end (ticket #398): a fixture that expired mid-section reddened the
+# wake legs with no verdict anywhere. The end call names it before the fixtures die.
+stall_fixture_tripwire "end" "$LVPID" "$STPID"
 # Cleanup: leave the state exactly as this section found it (later sections key off it).
 kill "$STPID" 2>/dev/null || true
 rm -f "$lvstate/watch-stall.json" "$lvstate/dispatch.json" "$lvstate/gate-last.txt" "$lvstate/train-green.txt"
