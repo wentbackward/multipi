@@ -484,7 +484,8 @@ test("loadConfig: an absent prose block is ON with the §2/§7.4 defaults", () =
 			paths: ["*.md", "docs/**/*.md"],
 			reportWords: { implementer: 400, "code-reviewer": 600, verifier: 600, analyst: 800 },
 			decisionWords: 150,
-			decisionEntries: 60,
+			decisionEntries: 100,
+			decisionKeep: 40,
 		});
 	} finally { fx.cleanup(); }
 });
@@ -505,6 +506,7 @@ test("loadConfig: a full prose block parses every key (partial keys keep their d
 			report_words: { implementer: 100, analyst: 200 },
 			decision_words: 80,
 			decision_entries: 20,
+			decision_keep: 10,
 		},
 	}));
 	try {
@@ -516,12 +518,13 @@ test("loadConfig: a full prose block parses every key (partial keys keep their d
 			reportWords: { implementer: 100, analyst: 200 },
 			decisionWords: 80,
 			decisionEntries: 20,
+			decisionKeep: 10,
 		});
 	} finally { fx.cleanup(); }
 });
 
 test("loadConfig: an invalid prose value falls back to its default WITH a console warning", () => {
-	const fx = makeFixture(JSON.stringify({ prose: { max_sentence_words: "twenty", max_paragraph_sentences: 0, decision_words: -1, decision_entries: 1.5 } }));
+	const fx = makeFixture(JSON.stringify({ prose: { max_sentence_words: "twenty", max_paragraph_sentences: 0, decision_words: -1, decision_entries: 1.5, decision_keep: -3 } }));
 	try {
 		const warns = withCapturedWarn(() => {
 			assert.deepEqual(loadConfig(fx.repo)?.prose, {
@@ -531,10 +534,11 @@ test("loadConfig: an invalid prose value falls back to its default WITH a consol
 				paths: ["*.md", "docs/**/*.md"],
 				reportWords: { implementer: 400, "code-reviewer": 600, verifier: 600, analyst: 800 },
 				decisionWords: 150,
-				decisionEntries: 60,
+				decisionEntries: 100,
+				decisionKeep: 40,
 			});
 		});
-		for (const key of ["max_sentence_words", "max_paragraph_sentences", "decision_words", "decision_entries"]) {
+		for (const key of ["max_sentence_words", "max_paragraph_sentences", "decision_words", "decision_entries", "decision_keep"]) {
 			assert.ok(warns.some((w) => w.includes(key)), `the rejection of prose.${key} must be warned: ${warns.join(" | ")}`);
 		}
 	} finally { fx.cleanup(); }
@@ -602,7 +606,8 @@ test("loadConfig: a malformed report_words entry is dropped with a warning; a ma
 				paths: ["*.md", "docs/**/*.md"],
 				reportWords: { implementer: 400, "code-reviewer": 600, verifier: 600, analyst: 800 },
 				decisionWords: 150,
-				decisionEntries: 60,
+				decisionEntries: 100,
+				decisionKeep: 40,
 			}, "a non-object, non-false block falls back to the defaults");
 		});
 		assert.ok(warns.some((w) => w.includes("prose")));

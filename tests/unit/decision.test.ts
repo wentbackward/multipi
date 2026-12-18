@@ -410,11 +410,12 @@ test("journalEntries accepts the entry grammar exactly — malformed dates and o
 	);
 });
 
-test("decisionsCompact trips strictly past the entry budget, never at it", () => {
-	// Regression prevented: the trigger firing AT the budget (>= instead of >) — the
-	// compaction ticket would be raised on a journal the config still allows.
+test("decisionsCompact trips strictly past the trigger, never at it", () => {
+	// Regression prevented: the trigger firing AT it (>= instead of >) — the compact
+	// line would name a journal the config still allows (ticket #280: the trigger is
+	// prose.decision_entries, default 100; the numbers here pin the boundary, not the default).
 	const entries = (n: number) => Array.from({ length: n }, (_, i) => ({ line: i + 1, date: "2026-01-01", text: "- 2026-01-01 — e" }));
-	assert.equal(decisionsCompact(entries(60), 60), false, "AT the budget is not compact");
-	assert.equal(decisionsCompact(entries(61), 60), true, "one entry past the budget is compact");
-	assert.equal(decisionsCompact([], 60), false, "an empty journal is never compact");
+	assert.equal(decisionsCompact(entries(100), 100), false, "AT the trigger is not compact");
+	assert.equal(decisionsCompact(entries(101), 100), true, "one entry past the trigger is compact");
+	assert.equal(decisionsCompact([], 100), false, "an empty journal is never compact");
 });
