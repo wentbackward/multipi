@@ -24,9 +24,10 @@
 # (green-run count). The runner reddens when a part's reported legs differ from the
 # manifest — a leg lost or added without a manifest update — and when a manifest entry has
 # no part file. A part that dies before writing its result trailer is red (fail-closed):
-# a check that cannot report a result is not a check that passed. Its emitted legs still count
-# in the summary (#326): a malformed or missing trailer reddens and names the part, and the
-# summary counts the part's PASS/FAIL log lines, so the counts agree with the legs shown.
+# a check that cannot report a result is not a check that passed. Its emitted legs still
+# count in the summary (#326, #333): a missing or malformed trailer — including a part
+# killed before its rc file lands — reddens and names the part, and the summary counts
+# the part's PASS/FAIL log lines, so the counts agree with the legs shown.
 set -u
 case "${BASH_SOURCE[0]}" in
   */*) _rl=${BASH_SOURCE[0]%/*} ;;
@@ -148,21 +149,17 @@ for ((i = 0; i < n; i++)); do
   log="$run_root/log-$name"
   rcfile="$run_root/rc-$name"
   red=""
+  trailer=""
+  rc=""
+  usable=""
   if [ ! -e "$rcfile" ]; then
     red="died before it reported — no result trailer was written"
-    overall=1
   else
     rc=$(cat "$rcfile" 2>/dev/null)
     [[ "$rc" =~ ^[0-9]+$ ]] || rc=1
     trailer=$(grep '^# SMOKE_PART_RESULT ' "$log" 2>/dev/null | tail -1)
     if [ -z "$trailer" ]; then
       red="produced no result trailer (exit $rc)"
-      overall=1
-      # #326: the trailer is unusable — count the legs the part did emit, so the summary
-      # matches the leg lines the report shows. The red naming stays as it is.
-      read -r l_passed l_failed <<<"$(log_legs "$log")"
-      total_passed=$((total_passed + l_passed))
-      total_failed=$((total_failed + l_failed))
     else
       t_name=$(printf '%s' "$trailer" | sed -n 's/.* name=\([^ ]*\).*/\1/p')
       t_passed=$(printf '%s' "$trailer" | sed -n 's/.* passed=\([0-9]*\).*/\1/p')
@@ -170,37 +167,44 @@ for ((i = 0; i < n; i++)); do
       t_rc=$(printf '%s' "$trailer" | sed -n 's/.* rc=\([0-9]*\).*/\1/p')
       if [ -z "$t_name" ] || [ -z "$t_passed" ] || [ -z "$t_failed" ] || [ -z "$t_rc" ]; then
         red="its result trailer is malformed: $trailer"
-        overall=1
-        # #326: the trailer is unusable — the emitted legs are the only count available.
-        read -r l_passed l_failed <<<"$(log_legs "$log")"
-        total_passed=$((total_passed + l_passed))
-        total_failed=$((total_failed + l_failed))
       else
-        legs=$((t_passed + t_failed))
-        expected=$(awk -v want="$name" '$1 == want {print $2; exit}' "$manifest" 2>/dev/null)
-        if [ "$t_name" != "$name" ]; then
-          red="its trailer names '$t_name', not '$name'"
-          overall=1
-        elif [ "$t_rc" != "$rc" ]; then
-          red="its trailer reports rc $t_rc but the part exited $rc"
-          overall=1
-        elif [ -z "$expected" ]; then
-          red="ran $legs leg(s) but the manifest carries no entry for it"
-          overall=1
-        elif [ "$legs" -ne "$expected" ]; then
-          red="ran $legs leg(s); the manifest expects $expected — a leg was lost or added without a manifest update"
-          overall=1
-        fi
-        if [ "$rc" -eq 0 ] && [ "$t_failed" -eq 0 ]; then
-          : # green
-        else
-          red="${red:+$red; }the part is red"
-          overall=1
-        fi
-        total_passed=$((total_passed + t_passed))
-        total_failed=$((total_failed + t_failed))
+        usable=yes
       fi
     fi
+  fi
+  if [ -z "$usable" ]; then
+    # One counting path for all three unusable-trailer shapes — a missing rc file (#333),
+    # no trailer or a malformed trailer (#326). The part is red and named above; the
+    # emitted PASS/FAIL log lines are the only leg count there is, so the summary agrees
+    # with the leg lines the report shows.
+    overall=1
+    read -r l_passed l_failed <<<"$(log_legs "$log")"
+    total_passed=$((total_passed + l_passed))
+    total_failed=$((total_failed + l_failed))
+  else
+    legs=$((t_passed + t_failed))
+    expected=$(awk -v want="$name" '$1 == want {print $2; exit}' "$manifest" 2>/dev/null)
+    if [ "$t_name" != "$name" ]; then
+      red="its trailer names '$t_name', not '$name'"
+      overall=1
+    elif [ "$t_rc" != "$rc" ]; then
+      red="its trailer reports rc $t_rc but the part exited $rc"
+      overall=1
+    elif [ -z "$expected" ]; then
+      red="ran $legs leg(s) but the manifest carries no entry for it"
+      overall=1
+    elif [ "$legs" -ne "$expected" ]; then
+      red="ran $legs leg(s); the manifest expects $expected — a leg was lost or added without a manifest update"
+      overall=1
+    fi
+    if [ "$rc" -eq 0 ] && [ "$t_failed" -eq 0 ]; then
+      : # green
+    else
+      red="${red:+$red; }the part is red"
+      overall=1
+    fi
+    total_passed=$((total_passed + t_passed))
+    total_failed=$((total_failed + t_failed))
   fi
   grep -E '^(PASS|FAIL) ' "$log" 2>/dev/null || true
   if [ -n "$red" ]; then
