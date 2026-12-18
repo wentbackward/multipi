@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { tmpdir } from "node:os";
@@ -203,4 +203,73 @@ export function spyProcessKill(): { calls: Array<{ pid: number; signal: unknown 
 				real.call(process, pid, signal as NodeJS.Signals)) as (...a: unknown[]) => boolean;
 		},
 	};
+}
+
+// --- named, bounded spawn/exit guards (ticket #387) -----------------------------------------
+//
+// A pause leg died opaquely under parallel load: an async spawn 'error' event (ENOENT,
+// or EMFILE/EAGAIN when a loaded box refuses the fork) fired while no test was active.
+// An 'error' with no listener is an uncaughtException; node --test then reports a
+// file-level "test failed" at 1:1 with no named leg. These guards attach the listener,
+// bound every verdict with an explicit window, and put the leg's name in the message.
+
+const SPAWN_VERDICT_MS = 10_000; // generous: a loaded box may take seconds to answer a fork
+
+/**
+ * Spawn with the 'error' listener attached up front: the promise resolves once the child
+ * has spawned, or rejects with a message naming `label`. The listener stays for the
+ * child's lifetime. A post-verdict 'error' (e.g. from our own kill) is absorbed instead
+ * of becoming an uncaughtException that kills the test file.
+ */
+export function spawnGuarded(
+	label: string,
+	command: string,
+	args: string[],
+	opts: SpawnOptions = {},
+	verdictMs: number = SPAWN_VERDICT_MS,
+): Promise<ChildProcess> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(command, args, opts);
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			reject(new Error(`${label}: no spawn verdict within ${verdictMs} ms`));
+		}, verdictMs);
+		child.on("spawn", () => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(child);
+		});
+		child.on("error", (err: Error) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			reject(new Error(`${label}: spawn failed — ${err.message}`));
+		});
+	});
+}
+
+/**
+ * Resolve once `child` exits; reject with a message naming `label` when the child outlives
+ * `timeoutMs`. An already-dead child resolves at once — its exit event is spent, so a
+ * naive second wait would stall to the timeout instead of resolving.
+ */
+export function waitForChildExit(label: string, child: ChildProcess, timeoutMs: number): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (child.exitCode !== null || child.signalCode !== null) {
+			resolve();
+			return;
+		}
+		const onExit = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(() => {
+			child.removeListener("exit", onExit);
+			reject(new Error(`${label}: child pid ${String(child.pid)} did not exit within ${timeoutMs} ms`));
+		}, timeoutMs);
+		child.once("exit", onExit);
+	});
 }
