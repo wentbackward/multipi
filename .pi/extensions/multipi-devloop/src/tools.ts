@@ -2932,12 +2932,13 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					overByRole.set(e.role, (overByRole.get(e.role) ?? 0) + 1);
 				}
 				const overBudgetLine = [...overByRole.entries()].map(([r, c]) => (c === 1 ? `1 ${r}` : `${c} ${r}s`)).join(", ");
-				// (#212) decisions: compact — an informational line: the journal's live
-				// entries past prose.decision_entries name the compaction ticket the
-				// orchestrator raises (plain-language spec §7.2). The journal is the
-				// RESOLVED docs.decisions path (ticket #274). Suppressed at
-				// prose: false, within budget, when the path cannot resolve, or when the
-				// journal cannot be read — a display line never fails the status.
+				// (#212, #280) decisions: compact — an informational line: the journal's
+				// live entries past the prose.decision_entries TRIGGER report the trigger
+				// state only (plain-language spec §7.2). The GATE compacts an over-trigger
+				// journal on the next train — no ticket is ever raised for it. The journal
+				// is the RESOLVED docs.decisions path (ticket #274). Suppressed at
+				// prose: false, within the trigger, when the path cannot resolve, or when
+				// the journal cannot be read — a display line never fails the status.
 				let compactNote: string | null = null;
 				if (ctx.cfg.prose !== false) {
 					const journal = resolveDecisionsPath(ctx.cfg);
@@ -2945,7 +2946,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 						try {
 							const entries = journalEntries(readFileSync(journal.path, "utf8"));
 							if (decisionsCompact(entries, ctx.cfg.prose.decisionEntries)) {
-								compactNote = `decisions: compact — ${entries.length} entries over the prose.decision_entries budget (${ctx.cfg.prose.decisionEntries}): raise one compaction ticket (scripts/docs-archive.sh journal)`;
+								compactNote = `decisions: compact — ${entries.length} entries over the prose.decision_entries trigger (${ctx.cfg.prose.decisionEntries}): the gate compacts to prose.decision_keep (${ctx.cfg.prose.decisionKeep}) on the next train`;
 							}
 						} catch {
 							/* no journal to measure — no line */

@@ -1074,11 +1074,12 @@ if (!cfg || cfg.prose === false) {
       rm -f "$prose_err" "$prose_issues"
       trap - EXIT
     fi
-    # --- decisions: compact (ticket #212; resolved journal, ticket #274) ------------------
+    # --- decisions: compact (ticket #212; resolved journal, ticket #274; hysteresis #280) --
     # ONE information line — never a PROBLEM, never counted (the ready count and the
     # rc are untouched whatever the content): the journal's live entries past
-    # prose.decision_entries name the compaction ticket the orchestrator raises. The
-    # journal is the RESOLVED docs.decisions path, resolved once at the top. The
+    # prose.decision_entries (the TRIGGER, ticket #280) report the trigger state —
+    # the GATE compacts an over-trigger journal on the next train, no ticket involved.
+    # The journal is the RESOLVED docs.decisions path, resolved once at the top. The
     # count rides the ONE grammar (common.sh dl_journal_index — the same reading
     # docs-archive.sh and the gate's compaction leg use). `prose: false` prints no
     # line; an unresolved path, an INVALID config (no path resolves — the line never
@@ -1086,15 +1087,20 @@ if (!cfg || cfg.prose === false) {
     # write no stderr (the -r guard keeps the grammar reader from ever opening it); a
     # malformed knob is a NOTE, never a problem.
     if [ "$(cfg prose '')" != false ] && [ -n "$DEC_JOURNAL" ] && [ -f "$DEC_JOURNAL" ] && [ -r "$DEC_JOURNAL" ]; then
-      dec_budget=$(cfg prose.decision_entries 60)
-      case $dec_budget in
+      dec_trigger=$(cfg prose.decision_entries 100)
+      case $dec_trigger in
         "" | *[!0-9]* | 0)
-          optional "decisions journal count skipped (prose.decision_entries: \"$dec_budget\" is not a positive integer)"
+          optional "decisions journal count skipped (prose.decision_entries: \"$dec_trigger\" is not a positive integer)"
           ;;
         *)
           dec_n=$(dl_journal_index "$DEC_JOURNAL" | LC_ALL=C awk 'END{print NR}')
-          if [ "$dec_n" -gt "$dec_budget" ]; then
-            echo "info decisions: compact — $dec_n entries over the prose.decision_entries budget ($dec_budget) — raise one compaction ticket (scripts/docs-archive.sh journal)"
+          if [ "$dec_n" -gt "$dec_trigger" ]; then
+            dec_keep=$(cfg prose.decision_keep 40)
+            case $dec_keep in
+              "" | *[!0-9]* | 0) dec_keep_note="" ;;
+              *) dec_keep_note=" ($dec_keep)" ;;
+            esac
+            echo "info decisions: compact — $dec_n entries over the prose.decision_entries trigger ($dec_trigger) — the gate compacts to prose.decision_keep$dec_keep_note on the next train"
           fi
           ;;
       esac
