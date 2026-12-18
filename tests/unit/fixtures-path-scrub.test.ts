@@ -13,8 +13,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,13 +23,6 @@ import { SANDBOX_PREFIX } from "./scratch-sandbox.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixturesPath = path.resolve(here, "..", "fixtures.ts");
-
-/** The exported scrub. This pin precedes the fix: the export arrives with it. */
-function scrub(): (pathValue: string) => string {
-	const fn = (fixtures as { scrubPolicyShims?: (pathValue: string) => string }).scrubPolicyShims;
-	assert.equal(typeof fn, "function", "fixtures.ts must export scrubPolicyShims");
-	return fn as (pathValue: string) => string;
-}
 
 /** One throwaway sandbox per test; the fake bins and the child script live here. */
 function sandbox(): string {
@@ -69,7 +62,7 @@ test("the PATH scrub drops entries whose git or gh is an interpreted script, kee
 
 		const input = [interpGit, compiled, "", missing, interpGh, plain, hashOnly].join(":");
 		assert.deepEqual(
-			scrub()(input).split(":"),
+			fixtures.scrubPolicyShims(input).split(":"),
 			[compiled, missing, plain, hashOnly],
 			"only the interpreted-script entries go; empty entries drop as the shell scrub drops them; order holds",
 		);
@@ -99,6 +92,55 @@ test("the fixture harness builds and commits a repo under an armed policy-shim P
 		});
 		assert.equal(res.status, 0, `the armed fixture run must survive the shim: ${res.stderr}`);
 		assert.match(res.stdout, /^OK [0-9a-f]{7,}$/m, "the run must print the fixture's commit");
+	} finally {
+		drop(sb);
+	}
+});
+
+test("a symlinked shim dir is dropped like its target — the scrub resolves the entry's realpath", () => {
+	// The #375 named drift case: the shell twin and the export both realpath the entry
+	// dir before the magic check. A symlinked shim dir therefore drops like its target.
+	const sb = sandbox();
+	try {
+		const target = armedDir(sb, "symlink-target", "git");
+		const link = path.join(sb, "shims-link");
+		symlinkSync(target, link);
+		const compiled = path.join(sb, "compiled");
+		mkdirSync(compiled);
+		writeFileSync(path.join(compiled, "git"), "\u007fELF stub\n", { mode: 0o755 });
+		assert.deepEqual(
+			fixtures.scrubPolicyShims([link, compiled].join(":")).split(":"),
+			[compiled],
+			"the symlink entry drops via its target's magic; the order holds",
+		);
+	} finally {
+		drop(sb);
+	}
+});
+
+test("a FIFO named git does not wedge the scrub — the entry passes, as the shell's [ -f ] skips it", () => {
+	// Regression prevented: openSync on a FIFO with no writer blocks forever, so one
+	// FIFO in a PATH dir would hang the whole suite. The shell twin's [ -f ] skips it;
+	// the scrub must too. The scrub runs in a CHILD under a timeout: an unguarded block
+	// becomes a red pin here, never a wedged run.
+	const sb = sandbox();
+	try {
+		const fifoDir = path.join(sb, "fifo-dir");
+		mkdirSync(fifoDir);
+		execFileSync("mkfifo", [path.join(fifoDir, "git")]);
+		const script = path.join(sb, "child.mjs");
+		writeFileSync(script, [
+			`import { scrubPolicyShims } from ${JSON.stringify(fixturesPath)};`,
+			`process.stdout.write(scrubPolicyShims(${JSON.stringify(fifoDir)}));`,
+		].join("\n"));
+		// The child's PATH is inert, so the fixtures import-time scrub cannot hang either.
+		// killSignal SIGKILL: a child blocked in openSync cannot service the SIGTERM
+		// handler fixtures.ts registers, so SIGTERM would never land — SIGKILL always does.
+		const res = spawnSync(process.execPath, [script], {
+			encoding: "utf8", env: { ...process.env, PATH: "/usr/bin:/bin" }, timeout: 20_000, killSignal: "SIGKILL",
+		});
+		assert.equal(res.status, 0, `the scrub must not block on a FIFO: ${res.stderr || String(res.signal)}`);
+		assert.equal(res.stdout, fifoDir, "a FIFO entry passes through untouched, as the shell scrub passes it");
 	} finally {
 		drop(sb);
 	}

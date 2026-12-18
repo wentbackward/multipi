@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import {
-	mkdirSync, mkdtempSync, readFileSync, existsSync, openSync, readSync, closeSync,
+	mkdirSync, mkdtempSync, readFileSync, existsSync,
 	rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { scrubPolicyShims } from "../fixtures.ts";
 
 /**
  * doctor.sh behaviour pins (tickets #274, #282, #294), driven through the shipped
@@ -33,23 +34,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const DOCTOR = path.join(ROOT, "scripts", "doctor.sh");
 const FAKE_GH = path.join(ROOT, "tests", "fake-gh");
 
-/** PATH minus every entry whose git or gh is an interpreted script (the policy-shim scrub). */
-const SCRUBBED_PATH = (process.env.PATH ?? "").split(":").filter((entry) => {
-	if (entry === "") return false;
-	for (const bin of ["git", "gh"]) {
-		let head = "";
-		try {
-			const fd = openSync(path.join(entry, bin), "r");
-			try {
-				const buf = Buffer.alloc(2);
-				readSync(fd, buf, 0, 2, 0);
-				head = buf.toString("latin1");
-			} finally { closeSync(fd); }
-		} catch { /* the binary is not there — the entry stays */ }
-		if (head === "#!") return false;
-	}
-	return true;
-}).join(":");
+/** PATH minus every entry whose git or gh is an interpreted script — the EXPORTED scrub (#375):
+ * one copy, tests/fixtures.ts's twin of dl_scrub_policy_shims. The inline copy this replaces
+ * skipped the entry realpathSync the shell twin performs; the dedup is the whole fix. */
+const SCRUBBED_PATH = scrubPolicyShims(process.env.PATH ?? "");
 
 /** A throwaway repo: git root + config + MULTIPI_HOME-isolated state. Removed after. */
 function makeFx(withFakeGh: boolean): string {
@@ -137,8 +125,8 @@ test("a stray MULTIPI_CONFIG in the ambient environment cannot hijack the doctor
  * Regression prevented: makeFx's `git init` inherited the AMBIENT PATH. A dogfood run
  * armed with the policy-shims dir died `DENIED oneshot:foreign-repo`, the repo never
  * formed, and every pin below reported "not inside a git repository" (#366's report).
- * The fixture build rides SCRUBBED_PATH — this file's copy of the codified scrub rule
- * (dl_scrub_policy_shims): the shims never veto the loop's own verification.
+ * The fixture build rides SCRUBBED_PATH — the exported scrub of tests/fixtures.ts, the
+ * twin of dl_scrub_policy_shims: the shims never veto the loop's own verification.
  */
 test("the doctor fixture builds a git repo under an armed policy-shim PATH", () => {
 	const sb = mkdtempSync(path.join(os.tmpdir(), "doctor-test-armed-"));
