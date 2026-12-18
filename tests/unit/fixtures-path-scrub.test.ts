@@ -13,8 +13,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,4 +102,67 @@ test("the fixture harness builds and commits a repo under an armed policy-shim P
 	} finally {
 		drop(sb);
 	}
+});
+
+test("a symlinked shim dir is dropped like its target — the scrub resolves the entry's realpath", () => {
+	// The #375 named drift case: the shell twin and the export both realpath the entry
+	// dir before the magic check, so a symlinked shim dir drops exactly like its target.
+	const sb = sandbox();
+	try {
+		const target = armedDir(sb, "symlink-target", "git");
+		const link = path.join(sb, "shims-link");
+		symlinkSync(target, link);
+		const compiled = path.join(sb, "compiled");
+		mkdirSync(compiled);
+		writeFileSync(path.join(compiled, "git"), "\u007fELF stub\n", { mode: 0o755 });
+		assert.deepEqual(
+			fixtures.scrubPolicyShims([link, compiled].join(":")).split(":"),
+			[compiled],
+			"the symlink entry drops via its target's magic; the order holds",
+		);
+	} finally {
+		drop(sb);
+	}
+});
+
+test("a FIFO named git does not wedge the scrub — the entry passes, as the shell's [ -f ] skips it", () => {
+	// Regression prevented: openSync on a FIFO with no writer blocks forever, so one
+	// FIFO in a PATH dir would hang the whole suite. The shell twin's [ -f ] skips it;
+	// the scrub must too. The scrub runs in a CHILD under a timeout: an unguarded block
+	// becomes a red pin here, never a wedged run.
+	const sb = sandbox();
+	try {
+		const fifoDir = path.join(sb, "fifo-dir");
+		mkdirSync(fifoDir);
+		execFileSync("mkfifo", [path.join(fifoDir, "git")]);
+		const script = path.join(sb, "child.mjs");
+		writeFileSync(script, [
+			`import { scrubPolicyShims } from ${JSON.stringify(fixturesPath)};`,
+			`process.stdout.write(scrubPolicyShims(${JSON.stringify(fifoDir)}));`,
+		].join("\n"));
+		// The child's PATH is inert, so the fixtures import-time scrub cannot hang either.
+		// killSignal SIGKILL: a child blocked in openSync cannot service the SIGTERM
+		// handler fixtures.ts registers, so SIGTERM would never land — SIGKILL always does.
+		const res = spawnSync(process.execPath, [script], {
+			encoding: "utf8", env: { ...process.env, PATH: "/usr/bin:/bin" }, timeout: 20_000, killSignal: "SIGKILL",
+		});
+		assert.equal(res.status, 0, `the scrub must not block on a FIFO: ${res.stderr || String(res.signal)}`);
+		assert.equal(res.stdout, fifoDir, "a FIFO entry passes through untouched, as the shell scrub passes it");
+	} finally {
+		drop(sb);
+	}
+});
+
+test("doctor.test rides the exported scrub — no second copy lives in the file", () => {
+	// The drift this prevents: a hand-rolled inline scrub diverging from the export
+	// (#369's tail: doctor.test's copy skipped the entry realpathSync the shell twin
+	// performs). The ticket pins the cure via the suite, not a review-time grep.
+	const src = readFileSync(path.join(here, "doctor.test.ts"), "utf8");
+	assert.match(
+		src,
+		/import\s*\{[^}]*\bscrubPolicyShims\b[^}]*\}\s*from\s*"\.\.\/fixtures\.ts"/,
+		"doctor.test.ts must import scrubPolicyShims from ../fixtures.ts",
+	);
+	assert.ok(!src.includes("openSync") && !src.includes("readSync"),
+		"doctor.test.ts still carries a hand-rolled magic scan — it must ride the export");
 });
