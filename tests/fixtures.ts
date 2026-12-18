@@ -217,9 +217,10 @@ const SPAWN_VERDICT_MS = 10_000; // generous: a loaded box may take seconds to a
 
 /**
  * Spawn with the 'error' listener attached up front: the promise resolves once the child
- * has spawned, or rejects with a message naming `label`. The listener stays for the
- * child's lifetime. A post-verdict 'error' (e.g. from our own kill) is absorbed instead
- * of becoming an uncaughtException that kills the test file.
+ * has spawned, or rejects with a message naming `label`. When the verdict window lapses,
+ * the child is SIGKILLed before the rejection, so a late fork cannot orphan (#391). The
+ * listener stays for the child's lifetime. A post-verdict 'error' (e.g. from our own kill)
+ * is absorbed instead of becoming an uncaughtException that kills the test file.
  */
 export function spawnGuarded(
 	label: string,
@@ -227,13 +228,18 @@ export function spawnGuarded(
 	args: string[],
 	opts: SpawnOptions = {},
 	verdictMs: number = SPAWN_VERDICT_MS,
+	spawnFn: (command: string, args: string[], opts: SpawnOptions) => ChildProcess = spawn,
 ): Promise<ChildProcess> {
 	return new Promise((resolve, reject) => {
-		const child = spawn(command, args, opts);
+		const child = spawnFn(command, args, opts);
 		let settled = false;
 		const timer = setTimeout(() => {
 			if (settled) return;
 			settled = true;
+			// The fork may still land after the window closes. Kill it now or it
+			// orphans — a late `sleep 120` lingering with no promise owning it (#391).
+			// Node 24 honours kill() before 'spawn': the pending fork dies with it.
+			child.kill("SIGKILL");
 			reject(new Error(`${label}: no spawn verdict within ${verdictMs} ms`));
 		}, verdictMs);
 		child.on("spawn", () => {
@@ -272,4 +278,27 @@ export function waitForChildExit(label: string, child: ChildProcess, timeoutMs: 
 		}, timeoutMs);
 		child.once("exit", onExit);
 	});
+}
+
+/**
+ * Run `body` against a freshly spawned live child, then guarantee the child is gone:
+ * whatever the body does — resolve, reject or throw an assertion — the finally leg
+ * SIGKILLs it. Without this, an assertion failing before the exit wait leaves a
+ * detached `sleep 120` lingering its full life (#391). Killing an already-exited
+ * child returns false and does nothing, so a happy path that already reaped its
+ * child pays nothing.
+ */
+export async function withLiveChild<T>(
+	label: string,
+	command: string,
+	args: string[],
+	opts: SpawnOptions,
+	body: (child: ChildProcess) => Promise<T>,
+): Promise<T> {
+	const child = await spawnGuarded(label, command, args, opts);
+	try {
+		return await body(child);
+	} finally {
+		child.kill("SIGKILL"); // best effort; an already-dead child makes this a no-op
+	}
 }
