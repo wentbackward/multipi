@@ -121,6 +121,9 @@ fi
 # traps (check execution) replace these and route through gate_stop_runners, which
 # removes the same directory.
 GT_TMP=""
+# Invoked via the traps below (trap-by-name; shellcheck cannot trace it — the same
+# disable gate_stop_runners carries further down).
+# shellcheck disable=SC2329
 gt_remove_run_temp() { [ -n "$GT_TMP" ] && rm -rf "$GT_TMP"; }
 trap gt_remove_run_temp EXIT
 trap 'gt_remove_run_temp; exit 143' INT TERM HUP
