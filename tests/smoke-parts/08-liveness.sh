@@ -465,6 +465,38 @@ stallguard() { # stallguard LABEL EXPECT_RC EXPECT_LINE CMD [ARG...] — drive +
 stalltick() { # stalltick LABEL EXPECT_RC EXPECT_LINE CMD [ARG...] — stallguard + the named leg
   stallguard "$@" || fail "$SG_DIAG"
 }
+# (c-z0b) the fixture-expiry tripwire (ticket #398): the section's two fixture sleeps are
+# its only wall-clock-bound objects — LV_NOW synthesis freezes everything else. An
+# expired fixture pid reddens the wake legs opaquely: target resolution reads the
+# sidecar pid, the wake message the child pid. That is the class #395 removed, so the
+# tripwire runs at BOTH section ends. A start expiry names itself before the first tick.
+# A mid-section expiry reddens whatever legs it touches, and the END call names it
+# before the section closes. The bound is generous — an hour of sleep against a run of
+# minutes — and the naming is what makes the negligible class diagnosable.
+stall_fixture_tripwire() { # stall_fixture_tripwire WHERE PID... — name every expired fixture pid at one section end
+  local where=$1; shift
+  local p
+  for p in "$@"; do
+    kill -0 "$p" 2>/dev/null && continue
+    fail "stall section ($where): a fixture child expired (pid=$p) — the run outlived its fixture; the legs keyed to this pid read opaquely"
+  done
+}
+# The tripwire's own pin: a SIMULATED mid-section expiry — an already-dead pid presented
+# at the "mid" end — must produce the NAMED verdict, not silence. The call redirects to a
+# file, never a command substitution: the substitution would run the tripwire in a
+# SUBSHELL, where its counter increments die with it. The counter dance keeps the
+# deliberate FAIL out of the suite's totals. Regression guarded: the tripwire decaying
+# into a silent pass would restore the opaque-red class at the section's end.
+sleep 0.1 & sg_expired=$!; wait "$sg_expired" 2>/dev/null || true   # a known-DEAD pid, the DPID idiom above
+sg_fb=$failed; failed=0
+stall_fixture_tripwire "mid" "$sg_expired" >"$work/tripwire-pin.out" 2>&1
+sg_faf=$failed; failed=$sg_fb
+if [ "$sg_faf" = 1 ] && grep -qF "expired (pid=$sg_expired)" "$work/tripwire-pin.out"; then
+  pass "tripwire: a simulated mid-section expiry produces the named expiry verdict (the end call cannot decay to silence)"
+else
+  fail "tripwire: the simulated mid-section expiry produced no named verdict (failed-delta=$sg_faf out='$(cat "$work/tripwire-pin.out" 2>/dev/null)')"
+fi
+rm -f "$work/tripwire-pin.out"
 # (c-z0) the stallguard's own pins (ticket #395): the guarded ticks below drive a
 # SYNTHETIC watch tick — its clock is frozen (LV_NOW) — so a re-drive is the same tick.
 # A drive whose ledger growth misses the tick's contract is the load-transient class
@@ -510,13 +542,10 @@ lvfresh; rm -f "$lvstate/watch-stall.json"; rm -rf "$sg_snaps"
 sleep 3600 & STPID=$!
 sleep 0.2
 # The fixture children must outlive every stall tick: the section runs for minutes on a
-# loaded box, and the wall clock is the one thing LV_NOW synthesis cannot freeze. An
-# expired fixture pid reddens the wake legs opaquely (the target resolution reads the
-# sidecar pid, the wake message the child pid). The bound is generous — an hour against
-# a run of minutes — and the tripwire names the expiry if it ever happens anyway.
-if ! kill -0 "$LVPID" 2>/dev/null || ! kill -0 "$STPID" 2>/dev/null; then
-  fail "stall section: a fixture child expired (LVPID=$LVPID, STPID=$STPID) — the run outlived its fixture"
-fi
+# loaded box, and the wall clock is the one thing LV_NOW synthesis cannot freeze. The
+# bound is generous — an hour of sleep against a run of minutes. The tripwire (defined
+# with the guard helpers above) names an expiry at this end (ticket #398).
+stall_fixture_tripwire "start" "$LVPID" "$STPID"
 LV_NOW=1000000000000
 lvfresh; rm -f "$lvstate/watch-stall.json"
 # The artifact baseline is set by the FIRST tick: a loop with state, but nothing moving.
