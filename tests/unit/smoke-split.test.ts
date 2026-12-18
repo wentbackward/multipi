@@ -283,6 +283,6 @@ test("the smoke-parts manifest Totals comment equals the sum of its part counts"
 		sum += Number(fields[1]);
 		entries += 1;
 	}
-	assert.ok(entries >= 12, `the manifest lists the twelve parts (found ${entries})`);
+	assert.ok(entries >= 12, `the manifest lists at least twelve parts (found ${entries})`);
 	assert.equal(sum, Number(totals?.[1]), `the part entries (${sum}) must sum to the stated Totals`);
 });
