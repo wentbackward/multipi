@@ -2,8 +2,9 @@
 # tests/fixtures/serial-overlap-stress.sh — the #327 serial-overlap regression fixture.
 #
 # It pins the gate-train leg-(c) shape: one parallel check plus two serial checks, each
-# stamping begin/end windows into its own log, and the part-03 pin that reads them
-# (ts_begin/ts_end + iv_overlaps, mirrored below). Three modes:
+# stamping begin/end windows into its own log. The reading pin lives in the shared
+# snippet tests/fixtures/serial-overlap-pin.sh, sourced by this fixture and smoke
+# part 03 alike (ticket #340). Three modes:
 #
 #   default         N gate runs under L busy loops (defaults N=10, L=32). The pin must
 #                   flag ZERO runs. Exit 0 on zero flags, 1 on any flag or a red gate.
@@ -12,7 +13,8 @@
 #                   Exit 0 when the pin reddens (it is not blind), 1 when it stays
 #                   silent. Guards every future hardening against blinding the pin.
 #   --old-stamps    The historical shape: date +%s%3N stamps. Reports flags per run.
-#                   Informational — always exit 0. The inversion is load-dependent, so
+#                   Diagnostic-only: it always exits 0, so it can never fail a gate.
+#                   Never wire this mode into one. The inversion is load-dependent, so
 #                   a clean run here proves nothing; a flagged run reproduces #327.
 #
 # Why the fixture stamps are monotonic (the #327 fix): date +%s%3N reads CLOCK_REALTIME
@@ -30,9 +32,11 @@
 # overlaps of the same size. See docs/DECISIONS.md (#327) for the full record.
 #
 # Usage: serial-overlap-stress.sh [--iters N] [--loops L] [--real-overlap]
-#                                 [--old-stamps] [--keep]
+#                                 [--old-stamps] [--gate-timeout SECS] [--keep]
 # The gate runs against a throwaway project under $TMPDIR (fake-gh, scrubbed PATH,
-# isolated MULTIPI_HOME — the smoke fixture's posture). --keep retains the scratch root
+# isolated MULTIPI_HOME — the smoke fixture's posture). Each gate run is bounded by
+# --gate-timeout seconds (default 120). A wedged gate ends with a named timeout line
+# instead of hanging the harness (ticket #340). --keep retains the scratch root
 # and prints its path. Every process the harness starts is cleaned up on exit.
 #
 # Exit: 0 the mode's success condition holds; 1 a flag or red gate the mode fails on;
@@ -46,24 +50,29 @@ fixtures_dir=$(cd -- "$_fx" && printf '%s' "$PWD")
 plugin=$(cd -- "$fixtures_dir/../.." && printf '%s' "$PWD")
 
 usage() {
-  echo "usage: serial-overlap-stress.sh [--iters N] [--loops L] [--real-overlap] [--old-stamps] [--keep]" >&2
+  echo "usage: serial-overlap-stress.sh [--iters N] [--loops L] [--real-overlap] [--old-stamps] [--gate-timeout SECS] [--keep]" >&2
   exit 2
 }
 ITERS=10
 LOOPS=32
+GATE_TIMEOUT=120
 MODE=default
 KEEP=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --iters) [ $# -ge 2 ] || usage; ITERS=$2; shift 2 ;;
     --loops) [ $# -ge 2 ] || usage; LOOPS=$2; shift 2 ;;
+    --gate-timeout) [ $# -ge 2 ] || usage; GATE_TIMEOUT=$2; shift 2 ;;
     --real-overlap) MODE=real-overlap; shift ;;
     --old-stamps) MODE=old-stamps; shift ;;
     --keep) KEEP=1; shift ;;
     *) usage ;;
   esac
 done
-[[ "$ITERS" =~ ^[0-9]+$ && "$LOOPS" =~ ^[0-9]+$ ]] || usage
+# ITERS and GATE_TIMEOUT must be >=1: a zero-iteration run loops no body and prints
+# PASS — vacuous green. timeout reads a 0 duration as no bound at all, so 0 would
+# re-open the hang the bound closes (ticket #340). LOOPS 0 is legitimate: no load.
+[[ "$ITERS" =~ ^[1-9][0-9]*$ && "$LOOPS" =~ ^[0-9]+$ && "$GATE_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 
 # --- the environment: the smoke fixture's posture, standalone -----------------------
 W=$(mktemp -d "${TMPDIR:-/tmp}/r327-stress.XXXXXX") || { echo "stress: cannot create the scratch root" >&2; exit 2; }
@@ -97,30 +106,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# The pin, mirrored from tests/smoke-parts/03-gate-chain.sh (leg (c)). Keep the two in
-# step: a pin change there belongs here in the same change, and vice versa.
+# The pin lives in the shared snippet, sourced by the fixture and smoke part 03 alike
+# (ticket #340). One copy: no keep-in-step comment left to drift.
 logs="$W/home/project/logs"
-ts_begin() { awk -v k="$2" '$1 == "begin" && $2 == k { print $3; exit }' "$1"; }
-ts_end() { awk -v k="$2" '$1 == "end" && $2 == k { print $3; exit }' "$1"; }
-iv_overlaps() { [ "$1" -lt "$4" ] && [ "$3" -lt "$2" ]; }
-# pin_flag LOGDIR — print the overlap the logs show, or nothing when the pin is clean.
-pin_flag() {
-  local d=$1 pb pe s1b s1e s2b s2e
-  pb=$(ts_begin "$d/train-sp-par.log" p1); pe=$(ts_end "$d/train-sp-par.log" p1)
-  s1b=$(ts_begin "$d/train-sp-ser1.log" s1); s1e=$(ts_end "$d/train-sp-ser1.log" s1)
-  s2b=$(ts_begin "$d/train-sp-ser2.log" s2); s2e=$(ts_end "$d/train-sp-ser2.log" s2)
-  local v
-  for v in "$pb" "$pe" "$s1b" "$s1e" "$s2b" "$s2e"; do
-    [[ "$v" =~ ^[0-9]+$ ]] || { echo "NONNUMERIC stamps par=[$pb,$pe] ser1=[$s1b,$s1e] ser2=[$s2b,$s2e]"; return 0; }
-  done
-  if iv_overlaps "$pb" "$pe" "$s1b" "$s1e"; then
-    echo "OVERLAP par/ser1 par=[$pb,$pe] ser1=[$s1b,$s1e] gap=$((s1b - pe))ms"
-  elif iv_overlaps "$pb" "$pe" "$s2b" "$s2e"; then
-    echo "OVERLAP par/ser2 par=[$pb,$pe] ser2=[$s2b,$s2e] gap=$((s2b - pe))ms"
-  elif iv_overlaps "$s1b" "$s1e" "$s2b" "$s2e"; then
-    echo "OVERLAP ser1/ser2 ser1=[$s1b,$s1e] ser2=[$s2b,$s2e] gap=$((s2b - s1e))ms"
-  fi
-}
+# shellcheck disable=SC1091 # the sourced snippet is its own checked input under the
+# Makefile's pinned scripts/ CWD; this fixture reaches it through $plugin at run time.
+. "$plugin/tests/fixtures/serial-overlap-pin.sh"
 
 # --- the fixture project: leg (c)'s shape on its own branch --------------------------
 git init -q --bare "$W/origin.git"
@@ -166,9 +157,9 @@ real-overlap)
   # A serial check genuinely sharing the machine: ser1's window sits inside par's.
   # The stamp values are arbitrary integers — the pin reads intervals, not sources.
   mkdir -p "$logs"
-  printf 'begin p1 1000\nend p1 3000\n' >"$logs/train-sp-par.log"
-  printf 'begin s1 2500\nend s1 4500\n' >"$logs/train-sp-ser1.log"
-  printf 'begin s2 4600\nend s2 6600\n' >"$logs/train-sp-ser2.log"
+  printf 'begin p1 1000\nend p1 3000\n' >"$logs/train-0-sp-par.log"
+  printf 'begin s1 2500\nend s1 4500\n' >"$logs/train-1-sp-ser1.log"
+  printf 'begin s2 4600\nend s2 6600\n' >"$logs/train-2-sp-ser2.log"
   flag=$(pin_flag "$logs")
   if [ -n "$flag" ]; then
     echo "REAL-OVERLAP FLAGGED: $flag"
@@ -191,10 +182,17 @@ fi
 flags=0
 runs=0
 for ((n = 1; n <= ITERS; n++)); do
-  rm -f "$logs/train-sp-par.log" "$logs/train-sp-ser1.log" "$logs/train-sp-ser2.log"
-  out=$(bash "$plugin/scripts/gate-train.sh" feat/327-serial 2>&1)
+  rm -f "$logs/train-0-sp-par.log" "$logs/train-1-sp-ser1.log" "$logs/train-2-sp-ser2.log"
+  # The bound: timeout exits 124 when it ends the run (137 when the KILL backstop was
+  # needed). gate-train forwards TERM to its check groups, so the bound reaches them.
+  out=$(timeout --kill-after=10 "$GATE_TIMEOUT" bash "$plugin/scripts/gate-train.sh" feat/327-serial 2>&1)
   rc=$?
   runs=$((runs + 1))
+  if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+    flags=$((flags + 1))
+    echo "RUN $n: GATE TIMEOUT after ${GATE_TIMEOUT}s (the --gate-timeout bound ended it)"
+    continue
+  fi
   if [ "$rc" != 0 ]; then
     flags=$((flags + 1))
     echo "RUN $n: GATE_RC=$rc (the fixture must gate green for the pin to mean anything)"
@@ -206,8 +204,8 @@ for ((n = 1; n <= ITERS; n++)); do
     flags=$((flags + 1))
     echo "RUN $n: FLAG $flag"
   else
-    pb=$(ts_begin "$logs/train-sp-par.log" p1); pe=$(ts_end "$logs/train-sp-par.log" p1)
-    s1b=$(ts_begin "$logs/train-sp-ser1.log" s1); s1e=$(ts_end "$logs/train-sp-ser1.log" s1)
+    pe=$(ts_end "$logs/train-0-sp-par.log" p1)
+    s1b=$(ts_begin "$logs/train-1-sp-ser1.log" s1)
     echo "RUN $n: clean gap(par->ser1)=$((s1b - pe))ms"
   fi
 done

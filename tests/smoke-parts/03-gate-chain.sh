@@ -104,16 +104,10 @@ sleep "$1"
 EOF
 chmod +x tstamp.sh p288-stallsleep.sh
 logs288="$work/home/project/logs"
-ts_begin() { awk -v k="$2" '$1 == "begin" && $2 == k { print $3; exit }' "$1"; }
-ts_end() { awk -v k="$2" '$1 == "end" && $2 == k { print $3; exit }' "$1"; }
-ts_all_numeric() { # every arg a non-empty decimal
-  local v
-  for v in "$@"; do [[ "$v" =~ ^[0-9]+$ ]] || return 1; done
-  return 0
-}
-iv_overlaps() { # [a,b] vs [c,d] overlap: a<d && c<b
-  [ "$1" -lt "$4" ] && [ "$3" -lt "$2" ]
-}
+# The overlap pin is shared with the stress fixture (ticket #340): one copy, sourced.
+# shellcheck disable=SC1091 # the sourced snippet is its own checked input under the
+# Makefile's pinned scripts/ CWD; this part reaches it through $plugin at run time.
+. "$plugin/tests/fixtures/serial-overlap-pin.sh"
 
 # (a) OVERLAP — two light checks run at the same time. The stall-bounded partner proves
 # a generous stall_minutes never fires on a healthy check.
@@ -199,16 +193,12 @@ rm -f "$logs288/train-0-sp-par.log" "$logs288/train-1-sp-ser1.log" "$logs288/tra
 out=$(bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
 rc=$?
 expect "the serial fixture gates green" "0" "$rc"
-pb=$(ts_begin "$logs288/train-0-sp-par.log" p1); pe=$(ts_end "$logs288/train-0-sp-par.log" p1)
-s1b=$(ts_begin "$logs288/train-1-sp-ser1.log" s1); s1e=$(ts_end "$logs288/train-1-sp-ser1.log" s1)
-s2b=$(ts_begin "$logs288/train-2-sp-ser2.log" s2); s2e=$(ts_end "$logs288/train-2-sp-ser2.log" s2)
-if ts_all_numeric "$pb" "$pe" "$s1b" "$s1e" "$s2b" "$s2e" \
-  && ! iv_overlaps "$pb" "$pe" "$s1b" "$s1e" \
-  && ! iv_overlaps "$pb" "$pe" "$s2b" "$s2e" \
-  && ! iv_overlaps "$s1b" "$s1e" "$s2b" "$s2e"; then
+# The shared pin judges the three windows; an empty flag means the serial check ran alone.
+flag288=$(pin_flag "$logs288")
+if [ -z "$flag288" ]; then
   pass "a serial check runs alone: no other check overlaps its timestamps"
 else
-  fail "a serial check shared the machine: par=[$pb,$pe] ser1=[$s1b,$s1e] ser2=[$s2b,$s2e]"
+  fail "a serial check shared the machine: $flag288"
 fi
 
 # (d) STALL STOP — a check silent for its stall_minutes is stopped, and the stop leaves
