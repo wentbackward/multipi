@@ -8,7 +8,13 @@
 //      pass vacuously;
 //   2. the same leak on the LATE kill — during the check phase, when the gate's own
 //      stop trap is installed: the exit path (runner stop + temp removal) must leave
-//      TMPDIR empty and must not hang.
+//      TMPDIR empty and must not hang;
+//   3. the kill racing ESRCH — the gate exits in the window between the probe and
+//      the kill, so `process.kill(-pid)` faces a gone pid and throws. Left uncaught,
+//      the errno turns the leg into an opaque ERROR instead of a clean assertion
+//      (review of #390). The helper must read ESRCH as "already exited" and hand
+//      back the exit descriptor Node recorded, keeping the aftermath assertions
+//      reachable.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -108,7 +114,11 @@ async function poll<T>(budgetMs: number, probe: () => T | null): Promise<T | nul
 	return null;
 }
 
-/** Kill the gate's whole group and wait for it to exit; return the exit descriptor, or null if it hung. */
+/**
+ * Kill the gate's whole group and wait for it to exit; return the exit descriptor, or
+ * null if it hung. A gate that already exited (ESRCH on a gone group) yields the exit
+ * descriptor Node recorded — it exited, it did not hang (review of #390).
+ */
 async function killAndWait(
 	gate: ReturnType<typeof spawnGate>,
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null } | null> {
@@ -117,7 +127,16 @@ async function killAndWait(
 	});
 	const pid = gate.pid;
 	assert.ok(pid !== undefined, "the gate spawn must have a pid");
-	process.kill(-pid, "SIGTERM");
+	try {
+		process.kill(-pid, "SIGTERM");
+	} catch (err) {
+		// ESRCH: the gate exited and was reaped between the probe and the kill. Treat
+		// it as "already exited": adopt the descriptor Node recorded, so the caller
+		// asserts the aftermath instead of facing an opaque errno. Any other errno
+		// propagates — only "no such process" means the run is over.
+		if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+		return { code: gate.exitCode, signal: gate.signalCode };
+	}
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const result = await Promise.race([
 		exited,
@@ -172,4 +191,19 @@ test("a gate killed mid-check leaves nothing in TMPDIR", async () => {
 	} finally {
 		drop(root);
 	}
+});
+
+test("a gate that exited before the kill lands asserts cleanly instead of erroring", async () => {
+	// The ESRCH race (item 3): a detached child that exits on its own reproduces the
+	// exact state — the 'exit' event has fired, the pid is reaped, and the group kill
+	// faces ESRCH. The helper must adopt the recorded exit, not let the errno escape.
+	const gate = spawn("/bin/bash", ["-c", "exit 0"], { detached: true, stdio: "ignore" });
+	const gone = new Promise<void>((resolve) => {
+		gate.once("exit", () => resolve());
+	});
+	await gone;
+	const desc = await killAndWait(gate);
+	assert.ok(desc !== null, "an already-exited gate must read as 'exited', not hang or error");
+	assert.equal(desc.code, 0, "the descriptor must carry the exit the child recorded");
+	assert.equal(desc.signal, null, "a clean exit records no signal");
 });
