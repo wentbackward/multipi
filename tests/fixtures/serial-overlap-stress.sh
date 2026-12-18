@@ -31,9 +31,11 @@
 # overlaps of the same size. See docs/DECISIONS.md (#327) for the full record.
 #
 # Usage: serial-overlap-stress.sh [--iters N] [--loops L] [--real-overlap]
-#                                 [--old-stamps] [--keep]
+#                                 [--old-stamps] [--gate-timeout SECS] [--keep]
 # The gate runs against a throwaway project under $TMPDIR (fake-gh, scrubbed PATH,
-# isolated MULTIPI_HOME — the smoke fixture's posture). --keep retains the scratch root
+# isolated MULTIPI_HOME — the smoke fixture's posture). Each gate run is bounded by
+# --gate-timeout seconds (default 120): a wedged gate ends with a named timeout line
+# instead of hanging the harness (ticket #340). --keep retains the scratch root
 # and prints its path. Every process the harness starts is cleaned up on exit.
 #
 # Exit: 0 the mode's success condition holds; 1 a flag or red gate the mode fails on;
@@ -47,26 +49,29 @@ fixtures_dir=$(cd -- "$_fx" && printf '%s' "$PWD")
 plugin=$(cd -- "$fixtures_dir/../.." && printf '%s' "$PWD")
 
 usage() {
-  echo "usage: serial-overlap-stress.sh [--iters N] [--loops L] [--real-overlap] [--old-stamps] [--keep]" >&2
+  echo "usage: serial-overlap-stress.sh [--iters N] [--loops L] [--real-overlap] [--old-stamps] [--gate-timeout SECS] [--keep]" >&2
   exit 2
 }
 ITERS=10
 LOOPS=32
+GATE_TIMEOUT=120
 MODE=default
 KEEP=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --iters) [ $# -ge 2 ] || usage; ITERS=$2; shift 2 ;;
     --loops) [ $# -ge 2 ] || usage; LOOPS=$2; shift 2 ;;
+    --gate-timeout) [ $# -ge 2 ] || usage; GATE_TIMEOUT=$2; shift 2 ;;
     --real-overlap) MODE=real-overlap; shift ;;
     --old-stamps) MODE=old-stamps; shift ;;
     --keep) KEEP=1; shift ;;
     *) usage ;;
   esac
 done
-# ITERS must be >=1: a zero-iteration run loops no body and prints PASS — vacuous
-# green (ticket #340). LOOPS 0 is legitimate: no busy load on purpose.
-[[ "$ITERS" =~ ^[1-9][0-9]*$ && "$LOOPS" =~ ^[0-9]+$ ]] || usage
+# ITERS and GATE_TIMEOUT must be >=1: a zero-iteration run loops no body and prints
+# PASS — vacuous green. timeout reads a 0 duration as no bound at all, so 0 would
+# re-open the hang the bound closes (ticket #340). LOOPS 0 is legitimate: no load.
+[[ "$ITERS" =~ ^[1-9][0-9]*$ && "$LOOPS" =~ ^[0-9]+$ && "$GATE_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage
 
 # --- the environment: the smoke fixture's posture, standalone -----------------------
 W=$(mktemp -d "${TMPDIR:-/tmp}/r327-stress.XXXXXX") || { echo "stress: cannot create the scratch root" >&2; exit 2; }
@@ -177,9 +182,16 @@ flags=0
 runs=0
 for ((n = 1; n <= ITERS; n++)); do
   rm -f "$logs/train-sp-par.log" "$logs/train-sp-ser1.log" "$logs/train-sp-ser2.log"
-  out=$(bash "$plugin/scripts/gate-train.sh" feat/327-serial 2>&1)
+  # The bound: timeout exits 124 when it ends the run (137 when the KILL backstop was
+  # needed). gate-train forwards TERM to its check groups, so the bound reaches them.
+  out=$(timeout --kill-after=10 "$GATE_TIMEOUT" bash "$plugin/scripts/gate-train.sh" feat/327-serial 2>&1)
   rc=$?
   runs=$((runs + 1))
+  if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+    flags=$((flags + 1))
+    echo "RUN $n: GATE TIMEOUT after ${GATE_TIMEOUT}s (the --gate-timeout bound ended it)"
+    continue
+  fi
   if [ "$rc" != 0 ]; then
     flags=$((flags + 1))
     echo "RUN $n: GATE_RC=$rc (the fixture must gate green for the pin to mean anything)"
