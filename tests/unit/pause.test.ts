@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { buildHandoff, pauseImpl, buildContext } from "../../extension/src/tools.ts";
 import { writeState } from "../../extension/src/state.ts";
