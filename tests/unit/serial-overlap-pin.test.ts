@@ -80,7 +80,7 @@ test("the shared overlap pin flags a planted overlap, stays silent on clean wind
 	assert.equal(res.status, 0, `the pin script must run clean: ${res.stderr ?? ""}`);
 	assert.ok(out.includes("FLAG1=OVERLAP par/ser1"), `a planted overlap must be flagged by pair: ${out}`);
 	assert.ok(out.includes("CLEAN=[]"), `disjoint windows must stay silent: ${out}`);
-	assert.ok(out.includes("MISSING=NONNUMERIC"), `unreadable stamps must be named, not guessed: ${out}`);
+	assert.ok(out.includes("MISSING=[NONNUMERIC"), `unreadable stamps must be named, not guessed: ${out}`);
 });
 
 test("the fixture and part 03 source the shared pin and keep no local copy", () => {

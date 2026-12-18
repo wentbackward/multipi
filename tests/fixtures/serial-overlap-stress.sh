@@ -2,8 +2,9 @@
 # tests/fixtures/serial-overlap-stress.sh — the #327 serial-overlap regression fixture.
 #
 # It pins the gate-train leg-(c) shape: one parallel check plus two serial checks, each
-# stamping begin/end windows into its own log, and the part-03 pin that reads them
-# (ts_begin/ts_end + iv_overlaps, mirrored below). Three modes:
+# stamping begin/end windows into its own log. The reading pin lives in the shared
+# snippet tests/fixtures/serial-overlap-pin.sh, sourced by this fixture and smoke
+# part 03 alike (ticket #340). Three modes:
 #
 #   default         N gate runs under L busy loops (defaults N=10, L=32). The pin must
 #                   flag ZERO runs. Exit 0 on zero flags, 1 on any flag or a red gate.
@@ -99,30 +100,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# The pin, mirrored from tests/smoke-parts/03-gate-chain.sh (leg (c)). Keep the two in
-# step: a pin change there belongs here in the same change, and vice versa.
+# The pin lives in the shared snippet, sourced by the fixture and smoke part 03 alike:
+# one copy, no keep-in-step comment left to drift (ticket #340).
 logs="$W/home/project/logs"
-ts_begin() { awk -v k="$2" '$1 == "begin" && $2 == k { print $3; exit }' "$1"; }
-ts_end() { awk -v k="$2" '$1 == "end" && $2 == k { print $3; exit }' "$1"; }
-iv_overlaps() { [ "$1" -lt "$4" ] && [ "$3" -lt "$2" ]; }
-# pin_flag LOGDIR — print the overlap the logs show, or nothing when the pin is clean.
-pin_flag() {
-  local d=$1 pb pe s1b s1e s2b s2e
-  pb=$(ts_begin "$d/train-sp-par.log" p1); pe=$(ts_end "$d/train-sp-par.log" p1)
-  s1b=$(ts_begin "$d/train-sp-ser1.log" s1); s1e=$(ts_end "$d/train-sp-ser1.log" s1)
-  s2b=$(ts_begin "$d/train-sp-ser2.log" s2); s2e=$(ts_end "$d/train-sp-ser2.log" s2)
-  local v
-  for v in "$pb" "$pe" "$s1b" "$s1e" "$s2b" "$s2e"; do
-    [[ "$v" =~ ^[0-9]+$ ]] || { echo "NONNUMERIC stamps par=[$pb,$pe] ser1=[$s1b,$s1e] ser2=[$s2b,$s2e]"; return 0; }
-  done
-  if iv_overlaps "$pb" "$pe" "$s1b" "$s1e"; then
-    echo "OVERLAP par/ser1 par=[$pb,$pe] ser1=[$s1b,$s1e] gap=$((s1b - pe))ms"
-  elif iv_overlaps "$pb" "$pe" "$s2b" "$s2e"; then
-    echo "OVERLAP par/ser2 par=[$pb,$pe] ser2=[$s2b,$s2e] gap=$((s2b - pe))ms"
-  elif iv_overlaps "$s1b" "$s1e" "$s2b" "$s2e"; then
-    echo "OVERLAP ser1/ser2 ser1=[$s1b,$s1e] ser2=[$s2b,$s2e] gap=$((s2b - s1e))ms"
-  fi
-}
+# shellcheck disable=SC1091 # the sourced snippet is its own checked input under the
+# Makefile's pinned scripts/ CWD; this fixture reaches it through $plugin at run time.
+. "$plugin/tests/fixtures/serial-overlap-pin.sh"
 
 # --- the fixture project: leg (c)'s shape on its own branch --------------------------
 git init -q --bare "$W/origin.git"
@@ -208,8 +191,8 @@ for ((n = 1; n <= ITERS; n++)); do
     flags=$((flags + 1))
     echo "RUN $n: FLAG $flag"
   else
-    pb=$(ts_begin "$logs/train-sp-par.log" p1); pe=$(ts_end "$logs/train-sp-par.log" p1)
-    s1b=$(ts_begin "$logs/train-sp-ser1.log" s1); s1e=$(ts_end "$logs/train-sp-ser1.log" s1)
+    pe=$(ts_end "$logs/train-sp-par.log" p1)
+    s1b=$(ts_begin "$logs/train-sp-ser1.log" s1)
     echo "RUN $n: clean gap(par->ser1)=$((s1b - pe))ms"
   fi
 done

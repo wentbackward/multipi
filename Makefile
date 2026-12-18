@@ -36,7 +36,7 @@ ts:
 shellcheck:
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		rc=0; \
-		(cd scripts && shellcheck *.sh multipi multipi-approve lib/*.sh policy-shims/git policy-shims/gh policy-shims/lib/*.sh ../tests/fake-gh ../tests/fake-pi ../tests/smoke-scratch.sh ../tests/smoke.sh ../tests/fixtures/serial-overlap-stress.sh) || rc=1; \
+		(cd scripts && shellcheck *.sh multipi multipi-approve lib/*.sh policy-shims/git policy-shims/gh policy-shims/lib/*.sh ../tests/fake-gh ../tests/fake-pi ../tests/smoke-scratch.sh ../tests/smoke.sh ../tests/fixtures/serial-overlap-pin.sh ../tests/fixtures/serial-overlap-stress.sh) || rc=1; \
 		(cd scripts && shellcheck --severity=warning ../tests/smoke-lib.sh ../tests/smoke-runner.sh ../tests/smoke-parts/*.sh) || rc=1; \
 		exit $$rc; \
 	else \
