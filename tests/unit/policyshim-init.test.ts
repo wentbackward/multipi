@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const COMMON_SRC = path.join(REPO, "scripts", "lib", "common.sh");
 const BASH = ["/usr/bin/bash", "/bin/bash"].find((p) => existsSync(p)) ?? "/bin/bash";
 assert.ok(BASH, "bash for the shim runs");
 
@@ -57,7 +58,13 @@ function armedHarness(): Harness {
 	mkdirSync(selfTree);
 	// The fixture root must BE a repo: the driver's loadConfig resolves the config through
 	// the main worktree root (config.ts mainRoot), and a non-repo root reads as "missing".
-	const gi = spawnSync("git", ["init", "-q", root], { encoding: "utf8" });
+	// The setup call runs under a SCRUBBED PATH (ticket #151 discipline): a dogfood session
+	// carries the policy-shims dir on PATH, an mkdtemp root is foreign to whatever that
+	// shim tree protects, and the unscrubbed setup call would die DENIED — or worse, pass
+	// only while some checkout's shim is stale. Scrub with the gate's own resolver.
+	const scrub = spawnSync(BASH, ["-c", `. "${COMMON_SRC}"\ndl_scrub_policy_shims "$PATH"`], { encoding: "utf8" });
+	assert.equal(scrub.status, 0, `the PATH scrub must run: ${scrub.stderr}`);
+	const gi = spawnSync("git", ["init", "-q", root], { encoding: "utf8", env: { ...process.env, PATH: scrub.stdout.trim() } });
 	assert.equal(gi.status, 0, `the fixture root must init as a repo: ${gi.stderr}`);
 	// The stand-in: the seam target. It logs argv and exits 0 — never a compiled artifact,
 	// which the seam explicitly allows (policyshim.sh shim_find_real).
