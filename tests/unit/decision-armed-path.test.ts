@@ -1,21 +1,25 @@
 // Armed-PATH immunity pin for tests/unit/decision.test.ts (ticket #373).
 //
 // The residue this pins: #369 scrubbed tests/fixtures.ts's PATH, but
-// decision.test.ts builds its own repos with bare `git init` spawns that
-// inherit the ambient PATH. Under a dogfood PATH armed with the policy-shims
-// dir, the shims deny those inits (exit 126, #322), the fixture dirs never
-// become repos, and 9 tests die "not inside a git repository" — reddening the
-// suite for a reason unrelated to the branch under test. The cure is the codified
-// scrub the file already applies to its own helper spawns (the node twin of
-// dl_scrub_policy_shims, scripts/lib/common.sh): every git spawn rides the
-// scrubbed PATH, so an armed dir is invisible to the file's fixtures.
+// decision.test.ts still builds its own repos with bare `git init` spawns.
+// Those spawns inherit the ambient PATH. Under a dogfood PATH armed with the
+// policy-shims dir, the shims deny the inits (exit 126, #322). The fixture dirs
+// never become repos. 9 tests then die "not inside a git repository" — a suite
+// reddened for a reason unrelated to the branch under test.
 //
-// Regressions prevented: a git spawn in decision.test.ts inheriting the ambient
-// PATH again — the suite would redden only on armed hosts, far from the cause;
-// and a vacuous green, where the child's runner skips the files and exits 0
-// without running anything (see the NODE_TEST_CONTEXT strip below).
-// The stub is the shape the scrub looks for (2-byte `#!` magic on git), the same
-// fake #369's fixtures pin uses; the real shim dir is the manual verification.
+// The cure is the codified scrub the file already applies to its own helper
+// spawns. It is the node twin of dl_scrub_policy_shims (scripts/lib/common.sh).
+// Every git spawn rides the scrubbed PATH, so an armed dir stays invisible to
+// the file's fixtures.
+//
+// Regressions prevented: a git spawn inheriting the ambient PATH again, which
+// would redden the suite only on armed hosts, far from the cause. And a vacuous
+// green: the child's runner skips the files and exits 0 without running them
+// (see the NODE_TEST_CONTEXT strip below).
+//
+// The stub is the shape the scrub looks for: 2-byte `#!` magic on git. It is
+// the same fake #369's fixtures pin uses. The real shim dir is the manual
+// verification.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -28,8 +32,8 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TARGET = path.join(ROOT, "tests", "unit", "decision.test.ts");
 
-// The multipi-unit- prefix joins the fixtures.ts sweep backstop (#224 discipline):
-// a root orphaned by a killed runner is swept after a day like any other.
+// The multipi-unit- prefix joins the fixtures.ts sweep backstop (#224 discipline).
+// A root orphaned by a killed runner is swept after a day like any other.
 function sandbox(): string {
 	return mkdtempSync(path.join(tmpdir(), "multipi-unit-373-armed-"));
 }
