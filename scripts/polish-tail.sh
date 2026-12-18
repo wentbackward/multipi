@@ -30,7 +30,7 @@
 # bookkeeping share ONE implementation with the unit tests.
 #
 # Exit codes: 0 accepted (parked + dl/approved) · 10 below cap (re-dispatch)
-#             2 bad usage / no config / no node · 3 tracker or import error
+#             2 bad usage / no config file / no node · 3 config refused, tracker or import error
 set -u
 die() { echo "polish-tail: $1" >&2; exit "${2:-2}"; }
 
@@ -80,7 +80,7 @@ process.stdout.write(JSON.stringify(acceptTail({
 })));
 ' 2>"$pt_err"
 ) || {
-  echo "polish-tail: tracker or import error: $(head -n 1 "$pt_err")" >&2
+  echo "polish-tail: config refused, tracker or import error: $(head -n 1 "$pt_err")" >&2
   exit 3
 }
 [ -n "$pt_json" ] || { echo "polish-tail: empty decision (node import failed: $(head -n 1 "$pt_err"))" >&2; exit 3; }

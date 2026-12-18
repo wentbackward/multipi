@@ -494,6 +494,19 @@ echo "$out" | grep -qF "factory collaborative, scenarios off (default)" &&
   fail "factory line lost after fixing the manifest"
 rm -rf "$BROKEN_EXT" node_modules
 
+# --- doctor.sh: a refused config is a counted PROBLEM (ticket #328) ----------------
+# loadConfig refuses a config with duplicate check names (ticket #309). Doctor already
+# reddens on the resolvers' bare PROBLEM lines, but none names the config, and the
+# factory surface blames "node import failed" — the import did not fail. The one-shot
+# marks the refusal; doctor counts an attributed PROBLEM. The section above pins the
+# other half: a genuine import failure stays a note carrying its reason.
+node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.checks=[{name:"dup",command:"true"},{name:"dup",command:"true"}];fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/dup-cfg.json"
+out=$(MULTIPI_CONFIG="$work/dup-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
+expect "a refused config fails the doctor" "1" "$rc"
+echo "$out" | grep -qE '^PROBLEM config .*duplicate check name "dup" at positions 1, 2' &&
+  pass "the PROBLEM names the refused config and its duplicate" ||
+  fail "no attributed PROBLEM line for the refused config: $out"
+
 # --- policy: doctor section + policy.sh (permission-policy spec §8, #42) ------
 # The doctor and policy.sh share ONE evaluator: both import loadPolicy/evaluate from
 # the plugin's extension/src (doctor's second candidate), so the fixture needs no .pi

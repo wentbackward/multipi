@@ -312,8 +312,11 @@ grep -qF 'duplicate check name "same" at positions 1, 3' <<<"$out" &&
 # exponential below its own decimal threshold). The stall parser must accept either
 # rendering: the bound floors at 1 s, the silent check is stopped (rc 124) and the
 # train reddens. Pre-#309 the regex read 1E-7 as malformed and dropped the guard —
-# the check ran its full sleep and the train went green. The log path is read off
-# the report line, so the pin does not depend on the log-naming of the same ticket.
+# the check ran its full sleep and the train went green. One backend's pin hides the
+# other: an [E]-only regex passes the jq leg and drops the guard on python3-only
+# boxes (#328). So the leg runs BOTH: the default backend, then MULTIPI_NO_JQ=1.
+# The log path is read off the report line, so the pin does not depend on the
+# log-naming of the same ticket.
 git checkout -q -B feat/309-stall origin/main
 echo stall-fixture >>src.txt && git commit -q -am "feat: stall-render fixture (Refs #309)"
 cat >.devloop.json <<'EOF'
@@ -326,21 +329,30 @@ cat >.devloop.json <<'EOF'
 }
 EOF
 git add -A && git commit -q -m "test: exponential stall-bound config (Refs #309)" && git push -q -u origin feat/309-stall
-out=$(bash "$plugin/scripts/gate-train.sh" feat/309-stall 2>&1)
-rc=$?
-expect "the exponent-rendered stall bound reddens the train" "1" "$rc"
-vlog=$(sed -n 's/^ex-victim rc=[0-9]* (log: \(.*\))$/\1/p' <<<"$out")
-if [ -n "$vlog" ] && grep -qi "stalled" "$vlog"; then
-  pass "the guard armed on the exponential rendering and recorded the stop"
-else
-  fail "the exponent stall bound left no stop trace (log: '$vlog')"
-fi
-grep -q "^ex-victim rc=124" <<<"$out" &&
-  pass "the stopped check reports rc 124" ||
-  fail "the stalled check did not report rc 124: $out"
-grep -q "^ex-witness rc=0" <<<"$out" &&
-  pass "the stop left the other check alone" ||
-  fail "the stalled check stopped the other checks: $out"
+stall_render_leg() { # stall_render_leg LABEL [ENV=VALUE...] — one gate run, the four pins
+  local label=$1
+  shift
+  local out rc vlog
+  out=$(env "$@" bash "$plugin/scripts/gate-train.sh" feat/309-stall 2>&1)
+  rc=$?
+  expect "the exponent-rendered stall bound reddens the train ($label)" "1" "$rc"
+  vlog=$(sed -n 's/^ex-victim rc=[0-9]* (log: \(.*\))$/\1/p' <<<"$out")
+  if [ -n "$vlog" ] && grep -qi "stalled" "$vlog"; then
+    pass "the guard armed on the exponential rendering and recorded the stop ($label)"
+  else
+    fail "the exponent stall bound left no stop trace (log: '$vlog') [$label]"
+  fi
+  grep -q "^ex-victim rc=124" <<<"$out" &&
+    pass "the stopped check reports rc 124 ($label)" ||
+    fail "the stalled check did not report rc 124: $out [$label]"
+  grep -q "^ex-witness rc=0" <<<"$out" &&
+    pass "the stop left the other check alone ($label)" ||
+    fail "the stalled check stopped the other checks: $out [$label]"
+}
+# First run: the backend this box HAS (jq here, rendering 1E-7).
+# Second run: MULTIPI_NO_JQ=1 forces python3, rendering 1e-07.
+stall_render_leg "default backend"
+stall_render_leg "python3 backend" MULTIPI_NO_JQ=1
 git checkout -q -- .devloop.json
 git checkout -q main
 
