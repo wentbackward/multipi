@@ -171,7 +171,8 @@ dl_canonical() {
 # `## Standing decisions` section. The section is the heading plus its tight list:
 # it ends at the first blank line, at the next `## ` heading, or at the last line —
 # whichever comes first (a LOOSE standing list, blank lines between its items, leaks
-# its later items into the entry count: the compaction ticket writes a tight one).
+# its later items into the entry count: the Standing decisions summary
+# ticket writes a tight one).
 # The fence rule (a line opening with up to three spaces then ``` or ~~~ toggles) is
 # repeated verbatim in the two awk programs below; they sit side by side on purpose.
 # A trailing CR is stripped from every line before any test. A CRLF journal therefore
