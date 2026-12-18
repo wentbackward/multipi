@@ -16,7 +16,7 @@
  */
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { loadConfig, proseRules } from "./config.ts";
+import { loadConfig, proseRules, type DevloopConfig } from "./config.ts";
 import { lintProse } from "./prose.ts";
 
 const usage = (): never => {
@@ -40,7 +40,14 @@ for (let i = 0; i < argv.length; i++) {
 if (files.length === 0) usage();
 
 const cwd = process.cwd();
-const cfg = loadConfig(cwd);
+let cfg: DevloopConfig | null = null;
+try {
+	cfg = loadConfig(cwd);
+} catch (e) {
+	// A refused config (duplicate check names, #309): the pinned rc-2 config error.
+	console.error(`multipi: ${e instanceof Error ? e.message : String(e)}`);
+	process.exit(2);
+}
 if (!cfg) {
 	console.error(`multipi: no .devloop.json found at or above ${cwd}`);
 	process.exit(2);

@@ -768,6 +768,27 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 			stallMinutes: stall > 0 ? stall : undefined,
 		};
 	});
+	// Duplicate check names (ticket #309): a check's name identifies its report line and
+	// its log — two checks sharing one made the parallel gate write one log from two
+	// processes at once (interleaved lines, mixed summary extraction: a verdict that could
+	// be wrong in either direction). The contract: names are unique; the loader refuses
+	// the config, naming every duplicate and the 1-based positions of its checks. The
+	// gate mirrors the refusal shell-side (gate-train.sh reads the config itself).
+	// Plain-string entries resolve to the default name `check-<n>` first, so a string
+	// entry can collide with an explicit name.
+	const namePositions = new Map<string, number[]>();
+	for (const [i, c] of checks.entries()) {
+		const positions = namePositions.get(c.name) ?? [];
+		positions.push(i + 1);
+		namePositions.set(c.name, positions);
+	}
+	const dupDescriptions: string[] = [];
+	for (const [name, positions] of namePositions) {
+		if (positions.length > 1) dupDescriptions.push(`duplicate check name "${name}" at positions ${positions.join(", ")}`);
+	}
+	if (dupDescriptions.length > 0) {
+		throw new Error(`${dupDescriptions.join("; ")} — every check needs a unique name`);
+	}
 	const heavySlots = num(h.slots, 2);
 	// implementers.max (ticket #287): the implementer capacity, defaulting to heavy.slots so an
 	// existing config behaves the same. A present-but-invalid value is heard as rejected:

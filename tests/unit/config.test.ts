@@ -166,6 +166,37 @@ test("loadConfig parses checks[].serial and checks[].stall_minutes with safe coe
 	} finally { fx.cleanup(); }
 });
 
+test("loadConfig refuses duplicate check names, naming each duplicate and the positions of its checks", () => {
+	// Regression guard (#309): two checks sharing a name wrote ONE log at the same time
+	// (the parallel runner made the collision observable) — interleaved lines, mixed
+	// summary extraction, a gate verdict that could be wrong. The contract: the loader
+	// refuses the config at load, naming every duplicate and the 1-based positions of
+	// its checks. Plain-string entries take the default name `check-<n>`, so a string
+	// entry can collide with an explicit name — names resolve before the comparison.
+	const pair = makeFixture(JSON.stringify({ checks: [
+		{ name: "lint", command: "true" },
+		{ name: "unit", command: "true" },
+		{ name: "lint", command: "false" },
+	] }));
+	const twoNames = makeFixture(JSON.stringify({ checks: [
+		{ name: "a", command: "true" },
+		{ name: "a", command: "true" },
+		{ name: "b", command: "true" },
+		{ name: "b", command: "true" },
+	] }));
+	const defaultCollision = makeFixture(JSON.stringify({ checks: ["true", { name: "check-1", command: "true" }] }));
+	try {
+		assert.throws(() => loadConfig(pair.repo),
+			/duplicate check name "lint" at positions 1, 3/);
+		assert.throws(() => loadConfig(twoNames.repo),
+			/duplicate check name "a" at positions 1, 2; duplicate check name "b" at positions 3, 4/);
+		assert.throws(() => loadConfig(defaultCollision.repo),
+			/duplicate check name "check-1" at positions 1, 2/);
+	} finally {
+		pair.cleanup(); twoNames.cleanup(); defaultCollision.cleanup();
+	}
+});
+
 test("loadConfig defaults factory to collaborative and scenarios to absent", () => {
 	const fx = makeFixture(BASE_CONFIG);
 	try {

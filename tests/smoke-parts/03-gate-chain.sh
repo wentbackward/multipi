@@ -57,7 +57,7 @@ echo "$out" | grep -q "TRAIN RED" && pass "red train announced" || fail "no TRAI
 grep -qF "branches=feat/3-broken" "$work/home/project/gate-last.txt" &&
   pass "the red last-gate record names the branches too (#176)" ||
   fail "red gate-last lacks branches=: $(cat "$work/home/project/gate-last.txt")"
-[ -f "$work/home/project/logs/train-unit.log" ] && pass "red train kept the check log" ||
+[ -f "$work/home/project/logs/train-0-unit.log" ] && pass "red train kept the check log" ||
   fail "red train lost the check log"
 
 # A rebase conflict names the branch: two branches editing the same line.
@@ -129,12 +129,12 @@ cat >.devloop.json <<'EOF'
 }
 EOF
 git add -A && git commit -q -m "test: parallel-gate config (Refs #288)" && git push -q -u origin feat/288-parallel
-rm -f "$logs288/train-ov-a.log" "$logs288/train-ov-b.log"
+rm -f "$logs288/train-0-ov-a.log" "$logs288/train-1-ov-b.log"
 out=$(bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
 rc=$?
 expect "parallel gate: two light checks gate the train green" "0" "$rc"
-ob=$(ts_begin "$logs288/train-ov-a.log" a); oe=$(ts_end "$logs288/train-ov-a.log" a)
-bb=$(ts_begin "$logs288/train-ov-b.log" b); be=$(ts_end "$logs288/train-ov-b.log" b)
+ob=$(ts_begin "$logs288/train-0-ov-a.log" a); oe=$(ts_end "$logs288/train-0-ov-a.log" a)
+bb=$(ts_begin "$logs288/train-1-ov-b.log" b); be=$(ts_end "$logs288/train-1-ov-b.log" b)
 if ts_all_numeric "$ob" "$oe" "$bb" "$be" && [ "$bb" -lt "$oe" ] && [ "$ob" -lt "$be" ]; then
   pass "the two parallel checks run at the same time (overlapping timestamps in their logs)"
 else
@@ -158,7 +158,7 @@ cat >.devloop.json <<'EOF'
 }
 EOF
 git add -A && git commit -q -m "test: red-while-others-finish config (Refs #288)" && git push -q -u origin feat/288-parallel
-rm -f "$logs288/train-rb-slow-red.log" "$logs288/train-gb-mid.log" "$logs288/train-rb-fast-red.log"
+rm -f "$logs288/train-0-rb-slow-red.log" "$logs288/train-1-gb-mid.log" "$logs288/train-2-rb-fast-red.log"
 out=$(bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
 rc=$?
 expect "a red check reddens the train" "1" "$rc"
@@ -173,10 +173,10 @@ fi
 grep -qF "detail=rb-slow-red,rb-fast-red" "$work/home/project/gate-last.txt" &&
   pass "the failing list names the first failing check in config order first" ||
   fail "failing list wrong: $(cat "$work/home/project/gate-last.txt")"
-grep -q "^end r1" "$logs288/train-rb-slow-red.log" &&
+grep -q "^end r1" "$logs288/train-0-rb-slow-red.log" &&
   pass "the slow red check ran to its end" ||
   fail "the slow red check was cut short"
-grep -q "^end g1" "$logs288/train-gb-mid.log" &&
+grep -q "^end g1" "$logs288/train-1-gb-mid.log" &&
   pass "a green check finished while the train went red" ||
   fail "the green check did not finish beside the red one"
 
@@ -195,13 +195,13 @@ cat >.devloop.json <<'EOF'
 }
 EOF
 git add -A && git commit -q -m "test: serial-alone config (Refs #288)" && git push -q -u origin feat/288-parallel
-rm -f "$logs288/train-sp-par.log" "$logs288/train-sp-ser1.log" "$logs288/train-sp-ser2.log"
+rm -f "$logs288/train-0-sp-par.log" "$logs288/train-1-sp-ser1.log" "$logs288/train-2-sp-ser2.log"
 out=$(bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
 rc=$?
 expect "the serial fixture gates green" "0" "$rc"
-pb=$(ts_begin "$logs288/train-sp-par.log" p1); pe=$(ts_end "$logs288/train-sp-par.log" p1)
-s1b=$(ts_begin "$logs288/train-sp-ser1.log" s1); s1e=$(ts_end "$logs288/train-sp-ser1.log" s1)
-s2b=$(ts_begin "$logs288/train-sp-ser2.log" s2); s2e=$(ts_end "$logs288/train-sp-ser2.log" s2)
+pb=$(ts_begin "$logs288/train-0-sp-par.log" p1); pe=$(ts_end "$logs288/train-0-sp-par.log" p1)
+s1b=$(ts_begin "$logs288/train-1-sp-ser1.log" s1); s1e=$(ts_end "$logs288/train-1-sp-ser1.log" s1)
+s2b=$(ts_begin "$logs288/train-2-sp-ser2.log" s2); s2e=$(ts_end "$logs288/train-2-sp-ser2.log" s2)
 if ts_all_numeric "$pb" "$pe" "$s1b" "$s1e" "$s2b" "$s2e" \
   && ! iv_overlaps "$pb" "$pe" "$s1b" "$s1e" \
   && ! iv_overlaps "$pb" "$pe" "$s2b" "$s2e" \
@@ -225,19 +225,19 @@ cat >.devloop.json <<'EOF'
 }
 EOF
 git add -A && git commit -q -m "test: stall-stop config (Refs #288)" && git push -q -u origin feat/288-parallel
-rm -f "$logs288/train-st-victim.log" "$logs288/train-st-witness.log"
+rm -f "$logs288/train-0-st-victim.log" "$logs288/train-1-st-witness.log"
 start288=$(date +%s)
 out=$(bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
 rc=$?
 dur288=$(( $(date +%s) - start288 ))
 expect "the stalled check reddens the train" "1" "$rc"
-grep -q "^begin-quiet" "$logs288/train-st-victim.log" &&
+grep -q "^begin-quiet" "$logs288/train-0-st-victim.log" &&
   pass "the stalled check ran until the stall guard fired" ||
   fail "the stalled check never started"
-grep -qi "stalled" "$logs288/train-st-victim.log" &&
+grep -qi "stalled" "$logs288/train-0-st-victim.log" &&
   pass "the stall is recorded in the check's log" ||
   fail "the stall left no trace in the log"
-grep -q "^end w1" "$logs288/train-st-witness.log" &&
+grep -q "^end w1" "$logs288/train-1-st-witness.log" &&
   pass "the stopped check did not stop the other checks" ||
   fail "the other checks did not finish beside the stopped one"
 if pgrep -f "p288-stallsleep" >/dev/null 2>&1; then
@@ -265,22 +265,22 @@ cat >.devloop.json <<'EOF'
 }
 EOF
 git add -A && git commit -q -m "test: heavy-serialization config (Refs #288)" && git push -q -u origin feat/288-parallel
-rm -f "$logs288/train-hv-a.log" "$logs288/train-hv-b.log"
+rm -f "$logs288/train-0-hv-a.log" "$logs288/train-1-hv-b.log"
 out=$(MULTIPI_HEAVY_SLOTS=1 bash "$plugin/scripts/gate-train.sh" feat/288-parallel 2>&1)
 rc=$?
 expect "the heavy fixture gates green on one slot" "0" "$rc"
-h1b=$(ts_begin "$logs288/train-hv-a.log" h1); h1e=$(ts_end "$logs288/train-hv-a.log" h1)
-h2b=$(ts_begin "$logs288/train-hv-b.log" h2); h2e=$(ts_end "$logs288/train-hv-b.log" h2)
+h1b=$(ts_begin "$logs288/train-0-hv-a.log" h1); h1e=$(ts_end "$logs288/train-0-hv-a.log" h1)
+h2b=$(ts_begin "$logs288/train-1-hv-b.log" h2); h2e=$(ts_end "$logs288/train-1-hv-b.log" h2)
 if ts_all_numeric "$h1b" "$h1e" "$h2b" "$h2e" &&
   { [ "$h2b" -ge "$h1e" ] || [ "$h1b" -ge "$h2e" ]; }; then
   pass "heavy checks serialize through the slot (one slot: the two runs never overlap, either order)"
 else
   fail "heavy checks overlapped on one slot: a=[$h1b,$h1e] b=[$h2b,$h2e]"
 fi
-grep -qF "slot 1/1 acquired" "$logs288/train-hv-a.log" &&
+grep -qF "slot 1/1 acquired" "$logs288/train-0-hv-a.log" &&
   pass "the first heavy check took its slot through heavy.sh" ||
   fail "no slot line in the first heavy log"
-grep -qF "slot 1/1 acquired" "$logs288/train-hv-b.log" &&
+grep -qF "slot 1/1 acquired" "$logs288/train-1-hv-b.log" &&
   pass "the second heavy check took its slot through heavy.sh" ||
   fail "no slot line in the second heavy log"
 
@@ -289,6 +289,68 @@ grep -qF "slot 1/1 acquired" "$logs288/train-hv-b.log" &&
 # commit-to-main would land on the wrong branch. Discard any local config change, then
 # switch — each leg's config is committed on the fixture branch, and main's committed
 # config arrives with the checkout.
+git checkout -q -- .devloop.json
+git checkout -q main
+
+# --- gate-train.sh: check-name uniqueness + stall-bound rendering (ticket #309) -----
+# (a) DUPLICATE NAMES REFUSED AT LOAD — a config with two same-named checks never
+# reaches the parallel runner: the gate dies rc 2 (the config-error code) naming the
+# duplicate and the positions of both offenders. Pre-#309 the two same-named checks
+# wrote one log at the same time — interleaved lines, a verdict that could be wrong.
+git checkout -q -B feat/309-dup origin/main
+echo dup-fixture >>src.txt && git commit -q -am "feat: dup-name fixture (Refs #309)"
+cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "checks": [
+    {"name": "same", "command": "echo one", "heavy": false},
+    {"name": "other", "command": "echo two", "heavy": false},
+    {"name": "same", "command": "echo three", "heavy": false}
+  ]
+}
+EOF
+git add -A && git commit -q -m "test: duplicate-check-names config (Refs #309)" && git push -q -u origin feat/309-dup
+out=$(bash "$plugin/scripts/gate-train.sh" feat/309-dup 2>&1)
+rc=$?
+expect "a duplicate check name is refused at load (rc 2)" "2" "$rc"
+grep -qF 'duplicate check name "same" at positions 1, 3' <<<"$out" &&
+  pass "the refusal names the duplicate and both offender positions" ||
+  fail "the refusal did not name the duplicate: $out"
+
+# (b) STALL BOUND IN EXPONENTIAL RENDERING — stall_minutes 0.0000001 renders
+# exponentially on BOTH json backends (jq: 1E-7, python3: 1e-07 — each switches to
+# exponential below its own decimal threshold). The stall parser must accept either
+# rendering: the bound floors at 1 s, the silent check is stopped (rc 124) and the
+# train reddens. Pre-#309 the regex read 1E-7 as malformed and dropped the guard —
+# the check ran its full sleep and the train went green. The log path is read off
+# the report line, so the pin does not depend on the log-naming of the same ticket.
+git checkout -q -B feat/309-stall origin/main
+echo stall-fixture >>src.txt && git commit -q -am "feat: stall-render fixture (Refs #309)"
+cat >.devloop.json <<'EOF'
+{
+  "base_branch": "main",
+  "checks": [
+    {"name": "ex-victim", "command": "echo begin-quiet; sleep 10", "heavy": false, "stall_minutes": 0.0000001},
+    {"name": "ex-witness", "command": "echo witness-done", "heavy": false}
+  ]
+}
+EOF
+git add -A && git commit -q -m "test: exponential stall-bound config (Refs #309)" && git push -q -u origin feat/309-stall
+out=$(bash "$plugin/scripts/gate-train.sh" feat/309-stall 2>&1)
+rc=$?
+expect "the exponent-rendered stall bound reddens the train" "1" "$rc"
+vlog=$(sed -n 's/^ex-victim rc=[0-9]* (log: \(.*\))$/\1/p' <<<"$out")
+if [ -n "$vlog" ] && grep -qi "stalled" "$vlog"; then
+  pass "the guard armed on the exponential rendering and recorded the stop"
+else
+  fail "the exponent stall bound left no stop trace (log: '$vlog')"
+fi
+grep -q "^ex-victim rc=124" <<<"$out" &&
+  pass "the stopped check reports rc 124" ||
+  fail "the stalled check did not report rc 124: $out"
+grep -q "^ex-witness rc=0" <<<"$out" &&
+  pass "the stop left the other check alone" ||
+  fail "the stalled check stopped the other checks: $out"
 git checkout -q -- .devloop.json
 git checkout -q main
 

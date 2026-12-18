@@ -26,7 +26,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { loadConfig, proseRules, resolveDecisionsPath } from "./config.ts";
+import { loadConfig, proseRules, resolveDecisionsPath, type DevloopConfig } from "./config.ts";
 import { buildDecisionEntry, checkDecisionEntry } from "./decision.ts";
 import { renderFindingLines } from "./prose.ts";
 
@@ -85,7 +85,15 @@ if (seam === "") {
 const root = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
 if (root.status !== 0) usage("not inside a git repository");
 const repoRoot = root.stdout.trim();
-const cfg = loadConfig(repoRoot);
+let cfg: DevloopConfig | null = null;
+try {
+	cfg = loadConfig(repoRoot);
+} catch (e) {
+	// A refused config (duplicate check names, #309): the pinned rc-2 config error,
+	// carrying the loader's named defect instead of a missing-config guess.
+	console.error(`decision: ${e instanceof Error ? e.message : String(e)}`);
+	process.exit(2);
+}
 if (!cfg) usage(`no .devloop.json found at or above ${repoRoot}`);
 
 // The journal path is RESOLVED (docs.decisions, ticket #274) — an unresolved placeholder

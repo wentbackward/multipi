@@ -654,8 +654,8 @@ expect "stall(#249): the baseline tick with a quiet logs dir is HEALTHY" "1" "$(
 # The gate's shape: between ticks a leg log lands with a fresh mtime — the streak resets
 # (pre-fix the triad saw no artifact move and accrued STALL n=1 against a working gate).
 LV_NOW=$((LV_NOW + 60000))
-printf 'unit leg output\n' >"$lvstate/logs/train-unit.log"
-touch -d "@$((LV_NOW / 1000))" "$lvstate/logs/train-unit.log"
+printf 'unit leg output\n' >"$lvstate/logs/train-0-unit.log"
+touch -d "@$((LV_NOW / 1000))" "$lvstate/logs/train-0-unit.log"
 mkstate active 1000 0 0
 lvwatch MULTIPI_WATCH_STALL_TICKS=3
 expect "stall(#249): a fresh gate leg log write resets the streak (the #249 false-fire shape)" "0" "$(stallget streak)"

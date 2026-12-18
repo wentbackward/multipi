@@ -20,7 +20,7 @@
  * rc 0 · 2 unresolved (the error names the key and the variable) or no config · 4 usage.
  * Pure node.
  */
-import { loadConfig, resolveDecisionsPath, resolveDocsPaths, resolveState } from "./config.ts";
+import { loadConfig, resolveDecisionsPath, resolveDocsPaths, resolveState, type DevloopConfig } from "./config.ts";
 import { sessionPaths } from "./sessionpaths.ts";
 import { formatPairs } from "./vars.ts";
 
@@ -32,7 +32,14 @@ if (cmd === "path") {
 		process.exit(4);
 	}
 	const cwd = process.cwd();
-	const cfg = loadConfig(cwd);
+	let cfg: DevloopConfig | null = null;
+	try {
+		cfg = loadConfig(cwd);
+	} catch (e) {
+		// A refused config (duplicate check names, #309): the pinned rc-2 config error.
+		console.error(`multipi: ${e instanceof Error ? e.message : String(e)}`);
+		process.exit(2);
+	}
 	if (!cfg) {
 		console.error(`multipi: no .devloop.json found at or above ${cwd}`);
 		process.exit(2);
@@ -60,7 +67,14 @@ if (cmd === "path") {
 	process.exit(4);
 } else {
 	const cwd = process.cwd();
-	const cfg = loadConfig(cwd);
+	let cfg: DevloopConfig | null = null;
+	try {
+		cfg = loadConfig(cwd);
+	} catch (e) {
+		// A refused config (duplicate check names, #309): the pinned rc-2 config error.
+		console.error(`multipi: ${e instanceof Error ? e.message : String(e)}`);
+		process.exit(2);
+	}
 	if (!cfg) {
 		console.error(`multipi: no .devloop.json found at or above ${cwd}`);
 		process.exit(2);

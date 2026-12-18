@@ -37,7 +37,7 @@
 // git-dir); the P3 shim converts --git-common-dir output to the root before calling.
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import { DEFAULT_POLICY, loadConfig, type PolicyConfig } from "./config.ts";
+import { DEFAULT_POLICY, loadConfig, type DevloopConfig, type PolicyConfig } from "./config.ts";
 
 /** One compiled rule. `id` is the raw rule string (audit-friendly); `re`/`cls` are internal. */
 export interface PolicyRule {
@@ -234,9 +234,17 @@ function mainRootOf(p: string): string {
  */
 export function loadPolicy(root: string, env: NodeJS.ProcessEnv = process.env): Policy {
 	const scopeRoot = mainRootOf(root);
-	const cfg = loadConfig(root, env);
+	let cfg: DevloopConfig | null = null;
+	let cfgError = `${DEVLOAD_ERROR_MARKER} missing or unparseable`;
+	try {
+		cfg = loadConfig(root, env);
+	} catch (e) {
+		// A refused config (duplicate check names, #309) is unusable too — fail closed
+		// carrying the loader's own words, so the operator sees the defect, not "missing".
+		cfgError = `${DEVLOAD_ERROR_MARKER} ${e instanceof Error ? e.message : String(e)}`;
+	}
 	const base: Policy = { ok: false, root, scopeRoot, config: DEFAULT_POLICY, rules: [], hasPermissionsFile: false };
-	if (!cfg) return { ...base, error: `${DEVLOAD_ERROR_MARKER} missing or unparseable` };
+	if (!cfg) return { ...base, error: cfgError };
 	const permPath = path.join(root, "permissions.json");
 	if (!existsSync(permPath)) return { ok: true, root, scopeRoot, config: cfg.policy, rules: [], hasPermissionsFile: false };
 	let parsed: unknown;
