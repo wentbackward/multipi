@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, realpathSync, openSync, readSync, closeSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDecisionEntry, checkDecisionEntry, journalEntries, decisionsCompact } from "../../extension/src/decision.ts";
 import { defaultProseConfig, proseRules } from "../../extension/src/config.ts";
+import { scrubPolicyShims } from "../fixtures.ts";
 
 /**
  * The append-only decisions journal (spec 2026-12-13-plain-language §7.1, ticket #211):
@@ -79,30 +80,14 @@ function makeMainAndWorktree(): { base: string; main: string; wt: string } {
 
 const journal = (dir: string): string => readFileSync(path.join(dir, "docs", "DECISIONS.md"), "utf8");
 
-/**
- * Authority separation (ticket #70/#151 precedent — tests/smoke.sh opens the same way):
- * an ad-hoc run inherited from a dogfood loop session arrives ARMED — its PATH carries
- * the policy-shims dir, and every fixture mutation died `DENIED oneshot:foreign-repo`.
- * The scrub rule is the gate's (dl_scrub_policy_shims): drop a PATH entry whose git or
- * gh is an interpreted script. The shims never adjudicate the loop's own verification,
- * and the fixture repo is this file's own — created and removed by the test.
- */
-const SCRUBBED_PATH = (process.env.PATH ?? "").split(":").filter((entry) => {
-	if (entry === "") return false;
-	for (const bin of ["git", "gh"]) {
-		let head = "";
-		try {
-			const fd = openSync(path.join(entry, bin), "r");
-			try {
-				const buf = Buffer.alloc(2);
-				readSync(fd, buf, 0, 2, 0);
-				head = buf.toString("latin1");
-			} finally { closeSync(fd); }
-		} catch { /* the binary is not there — the entry stays */ }
-		if (head === "#!") return false;
-	}
-	return true;
-}).join(":");
+/** PATH minus every entry whose git or gh is an interpreted script — the EXPORTED scrub (#383):
+ * one copy, tests/fixtures.ts's twin of dl_scrub_policy_shims. The inline copy this replaces
+ * skipped the entry realpathSync the shell twin performs; the dedup is the whole fix (#375's
+ * precedent for doctor.test.ts, #379's for documented-flow.test.ts). The authority-separation
+ * posture is unchanged (#70/#151): the shims never adjudicate the loop's own verification,
+ * and the fixture repo is this file's own — created and removed by the test. The armed-PATH
+ * pin in decision-armed-path.test.ts stays the behavioral guard. */
+const SCRUBBED_PATH = scrubPolicyShims(process.env.PATH ?? "");
 
 test("a short clean entry passes the decision checks", () => {
 	const entry = buildDecisionEntry("2030-01-01", "99", "Pick the simplest option that fits.");
