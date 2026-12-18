@@ -485,12 +485,12 @@ sg_stub_deviates_once() { # drive 1 deviates (junk line, rc 5); drive 2 lands th
 }
 lvfresh; rm -f "$lvstate/watch-stall.json"
 stallguard "guard-probe-silent" 0 " STALL n=1" sg_stub_silent; SG_RC=$?
-case "$SG_RC|$SG_DIAG" in
-  1|*"guard-probe-silent"*"' STALL n=1'"*)
-    pass "stallguard: a persistently deviating tick fails NAMED after one retry (the transient class gets a verdict, not an opaque zero)" ;;
-  *)
-    fail "stallguard: the deviating tick's named verdict is missing (rc=$SG_RC diag='$SG_DIAG')" ;;
-esac
+if [ "$SG_RC" = 1 ] && printf '%s' "$SG_DIAG" | grep -qF "guard-probe-silent" \
+  && printf '%s' "$SG_DIAG" | grep -qF "' STALL n=1'"; then
+  pass "stallguard: a persistently deviating tick fails NAMED after one retry (the transient class gets a verdict, not an opaque zero)"
+else
+  fail "stallguard: the deviating tick's named verdict is missing (rc=$SG_RC diag='$SG_DIAG')"
+fi
 lvfresh; rm -f "$lvstate/watch-stall.json"
 stallguard "guard-probe-absorb" 0 " STALL n=1" sg_stub_deviates_once; SG_RC=$?
 if [ "$SG_RC" = 0 ] && [ "$(grep -cF ' STALL n=1' "$wl" 2>/dev/null)" = 1 ] && [ "$(stallget streak)" = 1 ]; then
