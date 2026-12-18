@@ -943,13 +943,16 @@ an audit record for every non-default verdict. Two enforcement layers:
    action summaries, appends audit lines.
 2. **The policy shims** (`scripts/policy-shims/git`, `…/gh`, PATH-prepended at session start):
    the child's shell-level escape hatch. A shim never accepts an interpreted SCRIPT as the real
-   binary (`shim_find_real` requires a compiled artifact outside the shim dir), consults
-   `MULTIPI_SHIM_REAL_GH` / `MULTIPI_SHIM_REAL_GIT` first (a SET-but-unusable target fails
-   closed with exit 127, never falling back), and refuses mutual-exec with itself
+   binary: `shim_find_real` requires a compiled artifact outside the shim dir. It consults
+   `MULTIPI_SHIM_REAL_GH` / `MULTIPI_SHIM_REAL_GIT` first; a SET-but-unusable target fails
+   closed with exit 127, never falling back. It also refuses mutual-exec with itself
    (`_POLICYSHIM_DEPTH` > 3 → exit 126). Denied/asked calls and the recursion-depth guard
-   all exit 126 (nothing executed); anything else is the real binary's own exit. The git
-   shim's mutation set includes `git init` (ticket #322): the repo-scope rule applies to the
-   init target, the first positional or the acting dir. The verdict lands before any exec,
+   all exit 126 (nothing executed); anything else is the real binary's own exit.
+
+   The git shim's mutation set includes `git init` (ticket #322): the repo-scope rule applies
+   to the init target, the first positional or the acting dir. The redirected creation sites
+   (`--git-dir`, `--separate-git-dir`; ticket #335) join the judged target set, and the
+   target is physicalized through symlinked ancestors. The verdict lands before any exec,
    so a denied init leaves no repo behind.
 
 Trusted programs (loop scripts in a checkout of THIS repo, verified by a `/proc` PPID-chain
