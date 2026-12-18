@@ -276,10 +276,12 @@ case "$sub" in
     # positional is absent): the repo-scope rule applies to the INIT TARGET, never to the
     # cwd (ticket #322 — pre-fix the subcommand fell through unconsulted and a foreign
     # init left a valid repo). Scan the positional with init's CLOSED option grammar:
-    # the short set is {-q, -b <name>} (a cluster carrying `b` consumes a value), bare
-    # long flags (--quiet, --bare, --shared[=…]) swallow nothing, = forms are
-    # self-contained, and the value-consumers --initial-branch / --template /
-    # --object-format / --ref-format / --separate-git-dir eat the NEXT word (space form).
+    # the short set is {-q, -b <name>}. A short cluster eats the next word ONLY when
+    # the rest after its FIRST `b` is empty. `-b` and `-qb` consume; `-bmain` and
+    # `-qb2` do not — git attaches short values. Bare long flags (--quiet, --bare,
+    # --shared[=…]) swallow nothing. = forms are self-contained. The value-consumers
+    # --initial-branch / --template / --object-format / --ref-format / --separate-git-dir
+    # eat the NEXT word (space form).
     # The DANGEROUS direction is a flag eating the directory: the target would fall back
     # to the acting dir (self) and a foreign repo would sail through — the grammar names
     # every consumer, and a value-consumer at the END of argv stops the scan (no target
@@ -304,12 +306,21 @@ case "$sub" in
                                                        # eat the target: the push scanner's
                                                        # round-6 lesson, same shape)
         -?*)
-          # Short flag / cluster (init's shorts are q and b): a cluster carrying `b`
-          # consumes a value, `-qb main` ≙ `-q -b main` (git's parse-options grammar).
-          case "${a#-}" in
-            *b*) [ "$((j + 1))" -lt "${#args[@]}" ] || break; j=$((j + 2)) ;;
-            *) j=$((j + 1)) ;;
-          esac ;;
+          # Short flag / cluster (init's shorts are q and b). `-b` takes a value, and
+          # git accepts an ATTACHED value too: `-bmain` sets branch main, `-qb2` sets
+          # branch 2 (verified on git 2.53). Consume the next word ONLY when the rest
+          # after the FIRST `b` is EMPTY. `-b` and `-qb` consume; `-bmain`, `-qb2`,
+          # `-bq`, `-bb` do not. Without a `b` the expansion keeps the whole cluster,
+          # which is never empty here, so nothing is consumed. Consuming on an attached
+          # value eats the init target. It falls back to the acting dir, and a foreign
+          # repo sails through under ALLOW (review-322 MUST FIX, reproduced).
+          sim_shorts="${a#-}"
+          if [ "${sim_shorts#*b}" = "" ]; then
+            [ "$((j + 1))" -lt "${#args[@]}" ] || break
+            j=$((j + 2))
+          else
+            j=$((j + 1))
+          fi ;;
         -*) j=$((j + 1)) ;;                             # any other flag shape: no value here
         *) _SIM_INIT_DIR="$a"; break ;;                 # the first positional IS the target
       esac
