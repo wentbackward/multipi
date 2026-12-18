@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -144,4 +144,19 @@ test("a FIFO named git does not wedge the scrub — the entry passes, as the she
 	} finally {
 		drop(sb);
 	}
+});
+
+test("documented-flow.test rides the exported scrub — no second copy lives in the file", () => {
+	// The drift this prevents: a hand-rolled inline scrub diverging from the export. The
+	// inline copy in documented-flow.test.ts skipped the entry realpathSync the shell twin
+	// performs, so a symlinked shim dir survived it (#375's named drift case). The ticket
+	// pins the cure via the suite, following #375's precedent for doctor.test.ts.
+	const src = readFileSync(path.join(here, "documented-flow.test.ts"), "utf8");
+	assert.match(
+		src,
+		/import\s*\{[^}]*\bscrubPolicyShims\b[^}]*\}\s*from\s*"\.\.\/fixtures\.ts"/,
+		"documented-flow.test.ts must import scrubPolicyShims from ../fixtures.ts",
+	);
+	assert.ok(!src.includes("openSync") && !src.includes("readSync"),
+		"documented-flow.test.ts still carries a hand-rolled magic scan — it must ride the export");
 });
