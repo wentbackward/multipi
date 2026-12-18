@@ -113,8 +113,10 @@ fi
 # (review of #390). The pid-derived name is assigned BEFORE the traps and the mkdir:
 # a kill at ANY point after the traps are installed finds the variable set, so no
 # birth window can strand the directory. (A mktemp capture lags the creation by one
-# scheduling quantum — the very window this closes; a stale same-pid directory refuses
-# by name instead, and the mkdir's success itself proves coreutils is present, rm
+# scheduling quantum — the very window this closes; a stale same-pid directory
+# refuses by name instead — and the refused run's EXIT trap sweeps it too, safe
+# because a live process cannot share this run's pid, so the directory has no
+# live owner. The mkdir's success itself proves coreutils is present, rm
 # included.) The traps answer every stop signal this script controls; SIGKILL cannot
 # be trapped — the timeout's KILL backstop fires only when TERM went unanswered for
 # the whole kill-after window, and no path below leaves TERM unanswered. The late
