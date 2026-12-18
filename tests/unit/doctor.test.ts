@@ -129,6 +129,43 @@ test("a stray MULTIPI_CONFIG in the ambient environment cannot hijack the doctor
 	}
 });
 
+// --- the fixture build survives an armed PATH (ticket #369) -------------------------------
+
+/**
+ * Regression prevented: makeFx's `git init` inherited the AMBIENT PATH. A dogfood run
+ * armed with the policy-shims dir died `DENIED oneshot:foreign-repo`, the repo never
+ * formed, and every pin below reported "not inside a git repository" (#366's report).
+ * The fixture build rides SCRUBBED_PATH — this file's copy of the codified scrub rule
+ * (dl_scrub_policy_shims): the shims never veto the loop's own verification.
+ */
+test("the doctor fixture builds a git repo under an armed policy-shim PATH", () => {
+	const sb = mkdtempSync(path.join(os.tmpdir(), "doctor-test-armed-"));
+	try {
+		// The fake shim dir: an interpreted `git` denying every call (exit 126).
+		const armed = path.join(sb, "bin");
+		mkdirSync(armed, { recursive: true });
+		writeFileSync(path.join(armed, "git"), "#!/bin/sh\nprintf 'DENIED armed doctor fixture\\n' >&2\nexit 126\n", { mode: 0o755 });
+		// Arm the ambient PATH BEFORE the fixture build: the build must never ride it.
+		const prior = process.env.PATH;
+		process.env.PATH = `${armed}:${prior ?? ""}`;
+		let fx: string | undefined;
+		try {
+			fx = makeFx(false);
+			const probe = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+				cwd: path.join(fx, "repo"), encoding: "utf8", env: { ...process.env, PATH: SCRUBBED_PATH },
+			});
+			assert.equal(probe.status, 0, `the fixture repo must exist under an armed PATH: ${probe.stderr}`);
+			assert.equal(probe.stdout.trim(), "true");
+		} finally {
+			if (prior === undefined) delete process.env.PATH;
+			else process.env.PATH = prior;
+			if (fx !== undefined) rmSync(fx, { recursive: true, force: true });
+		}
+	} finally {
+		rmSync(sb, { recursive: true, force: true });
+	}
+});
+
 /** n dated journal entries in the dl_journal_index grammar (oldest first). */
 function journal(n: number): string {
 	const out: string[] = ["# Decisions"];
