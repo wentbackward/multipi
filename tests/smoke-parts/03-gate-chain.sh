@@ -2550,8 +2550,8 @@ out=$(bash "$plugin/scripts/maint-branch.sh" arch -- sh -c 'echo compacted > com
 rc=$?
 echo "$out"
 expect "maint-branch.sh writes the branch (rc 0)" "0" "$rc"
-git ls-remote --heads origin 'refs/heads/dl/maint/arch-*' | grep -q 'dl/maint/arch-1' &&
-  pass "the lane branch dl/maint/arch-1 exists on origin" || fail "no lane branch on origin: $out"
+git ls-remote --heads origin 'refs/heads/dl/maint-arch-*' | grep -q 'dl/maint-arch-1' &&
+  pass "the lane branch dl/maint-arch-1 exists on origin" || fail "no lane branch on origin: $out"
 expect "the lane branch carries exactly ONE commit on the base" "1" \
   "$(git rev-list --count origin/main..origin/dl/maint-arch-1)"
 git log -1 --format=%B origin/dl/maint-arch-1 | grep -qF "Maintenance-Branch: dl/maint-arch-1" &&
@@ -2563,7 +2563,7 @@ git log -1 --format=%B origin/dl/maint-arch-1 | grep -qF "Maintenance-Branch: dl
 out=$(bash "$plugin/scripts/maint-branch.sh" noop -- true 2>&1)
 rc=$?
 expect "maint-branch.sh exits 1 when the command changes nothing" "1" "$rc"
-git ls-remote --heads origin 'refs/heads/dl/maint/noop-*' | grep -q . &&
+git ls-remote --heads origin 'refs/heads/dl/maint-noop-*' | grep -q . &&
   fail "a no-change run wrote a branch anyway" || pass "a no-change run leaves no branch"
 
 # The gate trains the lane branch beside a ticket branch — green, then merged.
