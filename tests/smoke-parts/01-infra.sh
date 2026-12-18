@@ -265,6 +265,40 @@ expect "dl_state is under MULTIPI_HOME/<repo>" \
 cfg_out 'dl_die boom' >/dev/null 2>&1
 expect "dl_die exits 2 with a message" "2" "$?"
 
+# --- dl_question_marked / dl_first_err: locale-safe extraction, named cause -----------
+# Two pins from ticket #310. First: dl_question_marked's dash stripper must not lean on
+# the ambient locale. Under LC_ALL=C the old bracket class matched ONE byte of each
+# multi-byte dash. Bytes 0x80 0x94 and 0x80 0x93 then leaked into the output. The suite
+# pins no locale, so an env -i runner trips this on a host that passes everything else.
+# Second: dl_first_err must never name a config warning as the resolver's cause when the
+# resolver crashed without a 'multipi: ' line (review-294's SHOULD FIX, folded into #310).
+# It names the crash line, or says the capture holds only config warnings.
+qmarked() { # qmarked LOCALE TEXT — the extractor under LOCALE ("" = the ambient one)
+  if [ -z "$1" ]; then
+    bash -c '. "$1/scripts/lib/common.sh" && dl_question_marked "$2"' _ "$plugin" "$2"
+  else
+    LC_ALL="$1" bash -c '. "$1/scripts/lib/common.sh" && dl_question_marked "$2"' _ "$plugin" "$2"
+  fi
+}
+expect "dl_question_marked strips the em dash byte-clean under LC_ALL=C" \
+  "need the target repo" "$(qmarked C 'STATUS: BLOCKED — need the target repo')"
+expect "dl_question_marked strips the en dash byte-clean under LC_ALL=C" \
+  "pick a base" "$(qmarked C 'STATUS: BLOCKED – pick a base')"
+expect "dl_question_marked strips the em dash under the ambient locale" \
+  "need the target repo" "$(qmarked '' 'STATUS: BLOCKED — need the target repo')"
+fe() { bash -c '. "$1/scripts/lib/common.sh" && dl_first_err "$2"' _ "$plugin" "$1"; }
+printf 'devloop config: prose decision_entries: "009" is not a number — falling back to 60\nnode: heap out of memory\n' >"$work/err-crash.txt"
+expect "dl_first_err names the crash line, never the config warning before it" \
+  "resolver produced no parsable line: node: heap out of memory" \
+  "$(fe "$work/err-crash.txt")"
+printf 'devloop config: gate.train_max: "x" is not a positive integer — falling back to 12\n' >"$work/err-warn.txt"
+expect "dl_first_err says the capture holds only config warnings, not a cause" \
+  "the resolver produced no parsable line — the captured stderr holds only config warnings" \
+  "$(fe "$work/err-warn.txt")"
+: >"$work/err-empty.txt"
+expect "dl_first_err prints nothing for an empty capture (the caller's rc fallback stands)" \
+  "" "$(fe "$work/err-empty.txt")"
+
 # --- GH_REPO pin (fork trap): a fork-shaped fixture ------------------------------
 # In a FORK the origin URL points at the fork, not the parent tracker, and a bare
 # `gh` call guesses from the git remote — it can resolve against the parent.
