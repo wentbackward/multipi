@@ -13,6 +13,9 @@
 //      until the 24 h sweep, against the #224 removal policy;
 //   6. a runner knob leaking into the part: heavy.sh exports MULTIPI_SLOT=<outer slot>,
 //      and a part reading it would act on a slot number that is not its own.
+//   7. the summary understating the legs a reader sees (#326): a part whose trailer is
+//      missing or malformed contributed nothing to the counts while its PASS/FAIL lines
+//      still printed — the legs must be counted from the emitter's own log lines.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawn } from "node:child_process";
@@ -166,6 +169,60 @@ test("the runner's knobs never reach the part: no outer slot number leaks in", a
 		const { rc, out } = await run("bash", [RUNNER, parts], { cwd: REPO, env });
 		assert.equal(rc, 0, `the green run exits 0 (output: ${out})`);
 		assert.match(out, /slot knob after init: UNSET/, "MULTIPI_SLOT must not leak from the wrapper's heavy slot into the part");
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+test("a part with an unusable trailer still counts its emitted legs in the summary", async () => {
+	// #326: the deleted-trailer acceptance criterion, through the runner's parsed output.
+	// One part exits without ever writing its trailer; one writes a malformed trailer
+	// (empty passed= field). Both are red and named as before; their emitted PASS/FAIL
+	// legs must ALSO land in the summary, so the counts agree with the printed legs.
+	const { fx, parts, env } = makePartsFixture();
+	writePart(parts, "01-good", [{ ok: true, text: "good leg" }]);
+	writeFileSync(
+		path.join(parts, "02-no-trailer.sh"),
+		[
+			"#!/usr/bin/env bash",
+			"set -u",
+			`. "${LIB}"`,
+			'smoke_part_init "02-no-trailer"',
+			'pass "counted despite no trailer"',
+			'fail "counted despite no trailer"',
+			"exit 0",
+			"",
+		].join("\n"),
+	);
+	writeFileSync(
+		path.join(parts, "03-malformed.sh"),
+		[
+			"#!/usr/bin/env bash",
+			"set -u",
+			`. "${LIB}"`,
+			'smoke_part_init "03-malformed"',
+			'fail "counted despite a malformed trailer"',
+			'fail "counted despite a malformed trailer"',
+			'echo "# SMOKE_PART_RESULT name=03-malformed passed= failed=2 rc=1"',
+			"exit 1",
+			"",
+		].join("\n"),
+	);
+	writeManifest(parts, [
+		["01-good", 1],
+		["02-no-trailer", 2],
+		["03-malformed", 2],
+	]);
+	try {
+		const { rc, out } = await run("bash", [RUNNER, parts], { cwd: REPO, env });
+		assert.notEqual(rc, 0, "an unusable trailer must still redden the run");
+		assert.match(out, /02-no-trailer/, "the no-trailer part is named red");
+		assert.match(out, /03-malformed/, "the malformed-trailer part is named red");
+		assert.match(
+			out,
+			/^smoke: 2 passed, 3 failed$/m,
+			"the summary counts both unusable-trailer parts' emitted legs (1+1 passed, 1+2 failed)",
+		);
 	} finally {
 		rmSync(fx, { recursive: true, force: true });
 	}

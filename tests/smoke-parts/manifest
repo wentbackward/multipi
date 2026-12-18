@@ -4,12 +4,13 @@
 # run: a part whose leg count drifts, a manifest entry whose part file is gone, a missing
 # or malformed trailer — each reddens the run. Seeded from observed green runs (the twelve
 # part trials plus the full runner run of 2026-12-17); update a count IN THE SAME CHANGE
-# that adds or removes a leg, and say why in the commit. Totals: 1968 legs
+# that adds or removes a leg, and say why in the commit. Totals: 1978 legs
 # = the monolith's 1960 (1950 at 2813789 + 10 from #311/#314) + the scrub restore-
-# verification leg the split adds + 7 git-init legs from #322.
+# verification leg the split adds + 14 git-init legs from #322 + 3 conflict-fixture
+# legs #326 adds to 03-gate-chain.
 01-infra 47
 02-heavy 23
-03-gate-chain 334
+03-gate-chain 337
 04-doctor-policy 209
 05-install-scenario-cleanup 183
 06-doctorfix-permissions 150

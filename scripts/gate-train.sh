@@ -268,8 +268,11 @@ upstream_of() {
 #     the dated entries and pushes the non-entry remainder to the tail, reordering
 #     body content (a section header landed at the tail of the 2026-11-30 feat/134
 #     rebase) instead of refusing.
-#   tests/smoke.sh — smoke-additive-both: an additive hunk on either side survives
-#     (`git merge-file --union` keeps both, in file order, lower branch first).
+#   tests/smoke.sh and tests/smoke-parts/* — smoke-additive-both: an additive hunk on
+#     either side survives (`git merge-file --union` keeps both, in file order, lower
+#     branch first). The part directory joined in #326: two smoke-area branches each
+#     adding parts collide on the shared manifest (the part files themselves stack
+#     cleanly), and the union keeps both sides' lines.
 #   the resolved docs.ledger path (when docs.prd is set) — ledger-row-union: the spec
 #     ledger's rows compose — every row of both sides survives, a row one side ticked is
 #     ticked, a row one side numbered keeps its number; anything else (row text changed
@@ -291,7 +294,7 @@ RULE_LEDGER="ledger-row-union"
 # conflict_rule FILE — echo the rule covering FILE, or nothing.
 conflict_rule() {
   case "$1" in
-    tests/smoke.sh) printf '%s\n' "$RULE_SMOKE" ;;
+    tests/smoke.sh | tests/smoke-parts/*) printf '%s\n' "$RULE_SMOKE" ;;
     *)
       if [ "$DECISIONS_MODE" = active ] && [ -n "$DECISIONS_REL" ] && [ "$1" = "$DECISIONS_REL" ]; then
         printf '%s\n' "$RULE_DECISIONS"

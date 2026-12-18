@@ -358,6 +358,38 @@ section A
 section B' \
 "$(git -C "$gate" show train-feat/134-smk-b:tests/smoke.sh)"
 
+# smoke-parts additive-both (#326): the codified smoke rule covers the part directory
+# too — the split's own shape. Two branches each ADD a part file and append a manifest
+# line: the manifest is the collision (both appended at the tail), the part files stack
+# cleanly on their own paths. The union keeps both manifest lines and the train proceeds;
+# two smoke-area branches no longer escalate to an exit-3 semantic conflict.
+git checkout -q main
+mkdir -p tests/smoke-parts
+printf '# fixture manifest\n' >tests/smoke-parts/manifest
+git add tests/smoke-parts && git commit -q -m "chore: smoke-parts fixture (Refs #326)" && git push -q origin main
+git checkout -q -B feat/326-parts-a origin/main
+mkdir -p tests/smoke-parts
+printf '01-fixture-a 1\n' >>tests/smoke-parts/manifest
+printf '#!/usr/bin/env bash\npass "a leg"\n' >tests/smoke-parts/13-fixture-a.sh
+git add tests/smoke-parts && git commit -q -m "test: part A (Refs #326)" && git push -q -u origin feat/326-parts-a
+git checkout -q -B feat/326-parts-b origin/main
+mkdir -p tests/smoke-parts
+printf '01-fixture-b 1\n' >>tests/smoke-parts/manifest
+printf '#!/usr/bin/env bash\npass "b leg"\n' >tests/smoke-parts/14-fixture-b.sh
+git add tests/smoke-parts && git commit -q -m "test: part B (Refs #326)" && git push -q -u origin feat/326-parts-b
+out=$(bash "$plugin/scripts/gate-train.sh" feat/326-parts-a feat/326-parts-b 2>&1)
+rc=$?
+echo "$out"
+expect "a two-branches-adding-parts collision auto-resolves and the train proceeds" "0" "$rc"
+echo "$out" | grep -qF 'auto-resolved: smoke-additive-both on tests/smoke-parts/manifest' &&
+  pass "the smoke-parts manifest auto-resolution is logged with rule and file" ||
+  fail "no auto-resolved line for tests/smoke-parts/manifest"
+expect "the resolved manifest keeps BOTH added lines, lower branch first" \
+'# fixture manifest
+01-fixture-a 1
+01-fixture-b 1' \
+"$(git -C "$gate" show train-feat/326-parts-b:tests/smoke-parts/manifest)"
+
 # Duplicate DECISIONS entry (the second branch re-logs what the first landed, plus
 # its own): a genuine three-way tail collision whose only resolution is the rule's
 # dedup — the identical line lands once, each distinct line once, the train green.
