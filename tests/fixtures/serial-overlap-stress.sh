@@ -13,7 +13,8 @@
 #                   Exit 0 when the pin reddens (it is not blind), 1 when it stays
 #                   silent. Guards every future hardening against blinding the pin.
 #   --old-stamps    The historical shape: date +%s%3N stamps. Reports flags per run.
-#                   Informational — always exit 0. The inversion is load-dependent, so
+#                   Diagnostic-only: it always exits 0, so it can never fail a gate.
+#                   Never wire this mode into one. The inversion is load-dependent, so
 #                   a clean run here proves nothing; a flagged run reproduces #327.
 #
 # Why the fixture stamps are monotonic (the #327 fix): date +%s%3N reads CLOCK_REALTIME
