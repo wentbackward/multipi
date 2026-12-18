@@ -30,7 +30,9 @@ const BASE_JOURNAL = "# Decisions\n- 2026-01-01 — base entry\n";
 /** A throwaway repo: git root + a config + a one-entry journal. Removed after the test. */
 function makeRepo(config = "{}"): string {
 	const dir = mkdtempSync(path.join(os.tmpdir(), "decision-test-"));
-	spawnSync("git", ["init", "-q"], { cwd: dir });
+	// gitOk rides the scrubbed PATH (#373): an armed ambient policy-shim dir must
+	// not deny the fixture's init and redden the suite off-branch.
+	gitOk(dir, ["init", "-q"]);
 	writeFileSync(path.join(dir, ".devloop.json"), config);
 	mkdirSync(path.join(dir, "docs"), { recursive: true });
 	writeFileSync(path.join(dir, "docs", "DECISIONS.md"), BASE_JOURNAL);
@@ -279,7 +281,7 @@ test("an unreadable config is a usage error (rc 2)", () => {
 	// rules, so it refuses instead of guessing.
 	const dir = mkdtempSync(path.join(os.tmpdir(), "decision-noconfig-"));
 	try {
-		spawnSync("git", ["init", "-q"], { cwd: dir });
+		gitOk(dir, ["init", "-q"]);
 		const r = run(dir, ["add", "--ticket", "99", "Pick the simplest option."]);
 		assert.equal(r.status, 2, `rc 2 without a config: ${r.stdout}${r.stderr}`);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
