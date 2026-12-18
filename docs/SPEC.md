@@ -276,7 +276,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `format` | string \| null | (unset) | format command, `{file}` = path |
 | `format_extensions` | string[] | (unset) | plain suffixes (list every distinct extension) |
 | `checks` | array | `[]` | the gate's check set; required for the gate; read from the MAIN repo root (a gated branch cannot redefine the checks validating it) |
-| `checks[].name` | string | `check-<n>` | check label — unique across the config: a duplicate is refused at load (the config loader and the gate both, rc 2), naming the duplicate and the positions of its checks (#309) |
+| `checks[].name` | string | `check-<n>` | check label — unique across the config. A duplicate is refused at load (rc 2, the config loader and the gate both), naming the duplicate and its check positions (#309) |
 | `checks[].command` | string | — | what to run (a plain-string entry sets only this) |
 | `checks[].heavy` | boolean | `true` | route through `heavy.sh` (machine-wide slots) |
 | `checks[].serial` | boolean | `false` | keeps the check out of the gate's parallel set — it runs alone, after the parallel set drains (for a check that cannot share the machine) |

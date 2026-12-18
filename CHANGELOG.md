@@ -243,9 +243,9 @@ gate verdict could go wrong in either direction. Now the config loader and the g
 refuse duplicate names at load (rc 2), naming each duplicate and the positions of its
 checks. As a belt, each check's log name folds the check index in
 (`train-<index>-<name>.log`), so no two checks can share a log path. The stall guard's
-parser also accepts exponential notation: the JSON readers render a tiny `stall_minutes`
-exponentially (jq `1E-7`, python3 `1e-05`), and such a bound was dropped as malformed.
+parser also accepts exponential notation. The JSON readers render a tiny `stall_minutes`
+exponentially (jq `1E-7`, python3 `1e-05`) — the old parser dropped such a bound as malformed.
 
 - **If your project runs this loop:** nothing changes unless your config carries duplicate
-  check names — those configs were silently at risk and are now refused with a named error.
+  check names. Those configs were silently at risk. They are now refused with a named error.
   Re-run `scripts/install.sh <repo>` so the installed scripts gain the fix.
