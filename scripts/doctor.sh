@@ -530,8 +530,18 @@ else
         SCEN_SRC=$factory_src node --input-type=module -e '
 const { loadConfig, scenariosOn, resolvePaths } = await import(process.env.SCEN_SRC + "/config.ts");
 const { scanStore, storeCounts } = await import(process.env.SCEN_SRC + "/scenarios.ts");
-const cfg = loadConfig(process.cwd());
-if (cfg) {
+// A refused config is reported, not swallowed: the marker lets doctor print an
+// attributed PROBLEM instead of blaming a failed import (ticket #328).
+let cfg = null;
+let cfgErr = "";
+try {
+  cfg = loadConfig(process.cwd());
+} catch (e) {
+  cfgErr = String((e && e.message) || e);
+}
+if (cfgErr) {
+  process.stdout.write(JSON.stringify({ configError: cfgErr }));
+} else if (cfg) {
   const on = scenariosOn(cfg);
   const source = cfg.scenarios === undefined ? (on ? "preset" : "default") : "explicit";
   const report = { mode: cfg.factory, on, source };
@@ -556,6 +566,14 @@ if (cfg) {
       if [ -z "$factory_json" ]; then
         err_first=$(head -n 1 "$factory_err")
         optional "factory report unavailable (node import failed${err_first:+: $err_first})"
+      fi
+      # The one-shot marks a refused config (ticket #328): an attributed PROBLEM
+      # replaces the report, and the import-failed note above never fires — the
+      # import did not fail, the loader refused the config.
+      f_cfgerr=$(json_get configError <<<"$factory_json")
+      if [ -n "$f_cfgerr" ]; then
+        problem "config $DL_CONFIG: $f_cfgerr"
+        factory_json=""
       fi
       rm -f "$factory_err"
       trap - EXIT
