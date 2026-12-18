@@ -429,6 +429,32 @@ out=$(cd "$work/p3-foreign" && PATH="$PSH:$PATH" git init -q 2>&1); rc=$?
   pass "P3 smoke: git init with no positional in a foreign cwd is denied (the cwd is the target)" ||
   fail "P3 smoke: the no-positional init was not denied as foreign (rc $rc): $out"
 
+# 2g. An attached short value cannot eat the target (review-322 MUST FIX). git accepts
+#     attached short values: `-bmain` sets branch main, `-qb2` sets branch 2 (git 2.53).
+#     The scan must consume the next word ONLY when the rest after the FIRST `b` in the
+#     cluster is empty. The old arm consumed for ANY cluster carrying `b`. It ate the
+#     target, fell back to the acting dir, and ALLOWED from this self cwd. Real git then
+#     CREATED the foreign repo with rc 0 — the dangerous direction.
+for shape in -bmain -qb2; do
+  init_a="$work/p3-init-attach${shape}"
+  out=$(PATH="$PSH:$PATH" git init "$shape" "$init_a" 2>&1); rc=$?
+  expect "P3 smoke: a foreign git init $shape <foreign> is denied (the attached value cannot eat the target)" "126" "$rc"
+  echo "$out" | grep -qF "DENIED oneshot:foreign-repo:" && pass "P3 smoke: the attached-value init deny carries the rule id" ||
+    fail "P3 smoke: the attached-value init deny line is wrong: $out"
+  [ ! -e "$init_a" ] && pass "P3 smoke: the denied attached-value init leaves NO side effect" ||
+    fail "P3 smoke: the denied attached-value init created the repo anyway"
+done
+# Control: the attached shape aimed INSIDE the self tree must still pass and land. No
+# earlier pin drives a self-tree target behind a `b` cluster, so an over-correction would
+# be silent. The pin creates the dir; it is removed right after, as in 2e.
+init_as="$work/project/p3-init-attach-self"
+rc=0
+PATH="$PSH:$PATH" git init -bmain "$init_as" >/dev/null 2>&1 || rc=$?
+{ [ "$rc" = 0 ] && [ -e "$init_as/.git" ]; } &&
+  pass "P3 smoke: a self-tree git init -bmain passes the shims and lands" ||
+  fail "P3 smoke: the self-tree attached-value init was blocked (rc $rc)"
+rm -rf "$init_as"
+
 # 3. unresolvable acting repo ⇒ deny (spec §7.2 fail direction)
 mkdir -p "$work/p3-nr"
 out=$(cd "$work/p3-nr" && PATH="$PSH:$PATH" git commit -q --allow-empty -m x 2>&1); rc=$?
