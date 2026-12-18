@@ -24,6 +24,17 @@ const FIXTURE = path.join(REPO, "tests", "fixtures", "serial-overlap-stress.sh")
 const PIN = path.join(REPO, "tests", "fixtures", "serial-overlap-pin.sh");
 const PART03 = path.join(REPO, "tests", "smoke-parts", "03-gate-chain.sh");
 
+/** The five functions the shared pin owns; a consumer must never own a copy. */
+const PIN_FNS = ["ts_begin", "ts_end", "ts_all_numeric", "iv_overlaps", "pin_flag"];
+
+/**
+ * Build the no-local-copy detector for one pin function: a definition of `fn`
+ * at the start of a line, in either spelling — `fn()` or `function fn()`.
+ */
+function redefinitionPattern(fn: string): RegExp {
+	return new RegExp(`^\\s*(?:function\\s+)?${fn}\\s*\\(\\)`, "m");
+}
+
 /** One throwaway directory; the fixture's TMPDIR points here. */
 function sandbox(prefix: string): string {
 	return mkdtempSync(path.join(tmpdir(), prefix));
@@ -84,17 +95,31 @@ test("the shared overlap pin flags a planted overlap, stays silent on clean wind
 });
 
 test("the fixture and part 03 source the shared pin and keep no local copy", () => {
-	const pinFns = ["ts_begin", "ts_end", "ts_all_numeric", "iv_overlaps", "pin_flag"];
 	for (const file of [FIXTURE, PART03]) {
 		const src = readFileSync(file, "utf8");
 		assert.ok(src.includes("serial-overlap-pin.sh"), `${file} must source the shared pin`);
-		for (const fn of pinFns) {
-			const re = new RegExp(`^\\s*${fn}\\s*\\(\\)`, "m");
+		for (const fn of PIN_FNS) {
 			assert.ok(
-				!re.test(src),
+				!redefinitionPattern(fn).test(src),
 				`${file} must not re-define ${fn} locally — the shared snippet is the only copy`,
 			);
 		}
+	}
+});
+
+test("the no-local-copy guard flags a function-style redefinition of every pin", () => {
+	// Regression: the guard's regex only knew the `fn()` spelling, so a consumer
+	// re-defining a pin as `function fn() { ... }` slipped past it unnoticed.
+	const planted = PIN_FNS.map((fn, i) =>
+		i % 2 === 0 ? `function ${fn}() { :; }` : `${fn}() { :; }`,
+	).join("\n");
+	for (const fn of PIN_FNS) {
+		assert.ok(redefinitionPattern(fn).test(planted), `the ${fn} definition must be flagged`);
+	}
+	// The guard must not over-widen: sourcing and calling the pin stays clean.
+	const consumer = [`source "${PIN}"`, `out=$(pin_flag "$d")`].join("\n");
+	for (const fn of PIN_FNS) {
+		assert.ok(!redefinitionPattern(fn).test(consumer), `sourcing and calling must stay clean (${fn})`);
 	}
 });
 
