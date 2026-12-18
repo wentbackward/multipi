@@ -1176,17 +1176,19 @@ if wait_for 200 [ -f "$work/lv-waitfor-never" ]; then
 else
   pass "bounded poll: a condition that never arrives exhausts the 200 ms bound with rc 1 (finite, no hang)"
 fi
-# --- concurrent-run isolation of the watch-daemon pins (ticket #227) --------------------
+# --- concurrent-run isolation of the watch-daemon pins (ticket #227, narrowed by #358) ---
 # Every fixture daemon this suite starts carries its ownership in MULTIPI_HOME: a path
 # under this run's private scratch root ($work — one mktemp per run). The old hygiene
 # lines killed by a MACHINE-WIDE cmdline pattern (`pkill -f 'multipi-watch.sh --daemon
 # --interval 1'`): two concurrent smoke runs on one host killed each other's daemons
 # mid-run — symmetric spurious FAILs on untouched sections, and failures that LOOKED like
-# product defects (the two 2026-12-14 incidents). Every count and kill below resolves
-# candidates through /proc and keeps ONLY processes whose MULTIPI_HOME is under $work:
-# a foreign suite's daemon can never match, however identical its cmdline. /proc is the
-# same surface the product's own pidfile identity check reads (lv_watch_daemon). The
-# reads are pure bash (no per-pid fork): the count feeds a 0.2 s poll loop.
+# product defects (the two 2026-12-14 incidents). The KILL surface resolves candidates
+# through /proc and keeps ONLY processes whose MULTIPI_HOME is under $work: a foreign
+# suite's daemon can never match, however identical its cmdline. The COUNT surface does
+# NOT resolve through /proc at all (#358): it reads this run's pidfile registration —
+# see daemon_loop_count. /proc is the same surface the product's own pidfile identity
+# check reads (lv_watch_daemon). The reads are pure bash (no per-pid fork): the count
+# feeds a 0.2 s poll loop.
 lv_owned_pids() { # lv_owned_pids FRAGMENT — one pid per line: every process whose
   # cmdline carries FRAGMENT (literal substring) AND whose MULTIPI_HOME is under this
   # run's scratch root. A process outside the root — a foreign suite's — is never listed,
@@ -1212,11 +1214,53 @@ lv_owned_pids() { # lv_owned_pids FRAGMENT — one pid per line: every process w
     esac
   done
 }
-daemon_loop_count() { # 0-safe: an empty candidate list counts 0 — pgrep -fc's contract
-  # (it PRINTS 0 at zero matches), ownership-scoped per #227.
-  local n=0 p
-  while read -r p; do n=$((n + 1)); done < <(lv_owned_pids 'multipi-watch.sh --daemon --interval 1')
-  printf '%s' "$n"
+# The pidfile readers (ticket #149) live HERE, above their first consumer: daemon_loop_count
+# (below) and the settle poll call them at runtime, and bash resolves a callee at call time
+# — a definition sourced later would read as "command not found" at the first settle.
+pidfile_stamped() { # 0 iff FILE is exactly one line "<digits>\t<16-hex>"
+  local f=$1 line pid rest
+  [ -f "$f" ] || return 1
+  line=$(cat "$f" 2>/dev/null) || return 1
+  case "$line" in *$'\n'*) return 1 ;; esac
+  pid=${line%%$'\t'*}; rest=${line#*$'\t'}
+  [ "$rest" != "$line" ] || return 1
+  case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+  [ ${#rest} -eq 16 ] || return 1
+  case "$rest" in *[!0-9a-f]*) return 1 ;; esac
+  return 0
+}
+pidfile_pid() { # pidfile_pid FILE — the pid field of "<pid>\t<hash>" (the whole line if
+  # legacy). A `${line%%$'\t'*}` INSIDE double quotes is a bad substitution (ANSI-C
+  # quoting does not apply there) — a prior revision of these pins aborted SILENTLY on
+  # exactly that construct (the assertion never ran), hence the helper.
+  local line
+  line=$(cat "$1" 2>/dev/null || true)
+  printf '%s' "${line%%$'\t'*}"
+}
+daemon_loop_count() { # Prints 0 or 1: the count of THIS run's registered watch daemon.
+  # #358 scope: the count reads this run's registration surface — the pidfile in the
+  # run's own state dir ($lvstate/watch.pid) — and counts the daemon it names, once.
+  # A pid counts only when the line is the STAMPED <pid>\t<16-hex> form, the pid is
+  # alive, and its cmdline verifies as a watch daemon (the product's own identity
+  # check, lv_watch_daemon). A legacy (unstamped) line never counts: an upgrade-test
+  # resident rides one, and it is not a started daemon.
+  # WHY not the old /proc-environ scope: it counted every process whose cmdline carried
+  # the fragment AND whose environ MULTIPI_HOME sat under the run's scratch root. The
+  # suite shell exports MULTIPI_HOME under that root (smoke_part_init), so any
+  # co-spawned process inheriting it sat inside the scope's home half — and a live
+  # daemon from another repo or session could enter the count whenever its environment
+  # lined up (#358's gate flake: expected 1, got 2). A daemon registers in its OWN
+  # state dir, whatever its cmdline or MULTIPI_HOME: it cannot enter this count.
+  local pid cmd arg
+  pidfile_stamped "$lvstate/watch.pid" || { printf '0'; return; }
+  pid=$(pidfile_pid "$lvstate/watch.pid")
+  kill -0 "$pid" 2>/dev/null || { printf '0'; return; }
+  cmd=
+  while IFS= read -r -d '' arg; do cmd+="$arg "; done 2>/dev/null <"/proc/$pid/cmdline" || true
+  case "$cmd" in
+    *multipi-watch.sh*--daemon*) printf '1' ;;
+    *) printf '0' ;;
+  esac
 }
 lv_hygiene_kill() { # lv_hygiene_kill FRAGMENT — TERM then a bounded KILL to every watch
   # daemon THIS run owns (lv_owned_pids): the hygiene goal is unchanged — no stray daemon
@@ -1299,26 +1343,6 @@ lv_hygiene_kill 'multipi-watch.sh --daemon --interval 1'   # no stragglers may l
 # no re-stamp); a dead pid (either form) is swept cleanly with no upgrade; a cap timeout
 # keeps the single-instance invariant (rc 4, pidfile untouched, no second daemon).
 pid_dead() { ! kill -0 "$1" 2>/dev/null; }
-pidfile_stamped() { # 0 iff FILE is exactly one line "<digits>\t<16-hex>"
-  local f=$1 line pid rest
-  [ -f "$f" ] || return 1
-  line=$(cat "$f" 2>/dev/null) || return 1
-  case "$line" in *$'\n'*) return 1 ;; esac
-  pid=${line%%$'\t'*}; rest=${line#*$'\t'}
-  [ "$rest" != "$line" ] || return 1
-  case "$pid" in '' | *[!0-9]*) return 1 ;; esac
-  [ ${#rest} -eq 16 ] || return 1
-  case "$rest" in *[!0-9a-f]*) return 1 ;; esac
-  return 0
-}
-pidfile_pid() { # pidfile_pid FILE — the pid field of "<pid>\t<hash>" (the whole line if
-  # legacy). A `${line%%$'\t'*}` INSIDE double quotes is a bad substitution (ANSI-C
-  # quoting does not apply there) — a prior revision of these pins aborted SILENTLY on
-  # exactly that construct (the assertion never ran), hence the helper.
-  local line
-  line=$(cat "$1" 2>/dev/null || true)
-  printf '%s' "${line%%$'\t'*}"
-}
 pidfile_mine() { # 0 iff FILE is exactly one line "<$2>\t<16-hex>" — OUR pid AND the stamped
   # shape. The acquire wait must key off the new daemon's own pid, not merely "some
   # stamped line": the dead-stamped fixture PLANTS a valid stamped line, and a
@@ -1583,14 +1607,17 @@ wait "$WD2_PID" 2>/dev/null || true
 lv_hygiene_kill 'multipi-watch.sh --daemon --interval 2'
 rm -f "$DERR"
 
-# (d3) concurrent-run collision (ticket #227): the two 2026-12-14 incidents — two smoke
-# suites on one host, each killing the other's watch daemon by the machine-wide pattern
-# (`pkill -f` over a cmdline fragment any suite's daemon carries). Symmetric spurious
+# (d3) concurrent-run collision (ticket #227, scoped by #358): the two 2026-12-14 incidents
+# — two smoke suites on one host, each killing the other's watch daemon by the machine-wide
+# pattern (`pkill -f` over a cmdline fragment any suite's daemon carries). Symmetric spurious
 # FAILs on untouched sections, and a failure that LOOKS like a product defect. The leg
 # pins the regression from BOTH sides: the FOREIGN daemon (same cmdline fragment, a state
 # root outside this run's scratch) is invisible to the loop count and SURVIVES this run's
 # cleanup; this run's OWN daemon does not. Pre-fix the count saw 2 and the machine-wide
-# kill took the foreign daemon with it — the leg fails.
+# kill took the foreign daemon with it — the leg fails. #358: the count reads this run's
+# pidfile registration (daemon_loop_count), and the leg carries a DECOY daemon inside the
+# old scope — an extra live daemon the old count would have seen — so the pin is red
+# before the scoping fix and green after.
 lvfresh
 mkstate idle 1000 0 0
 # The foreign fixture root is a SIBLING of this run's scratch root: unique per run
@@ -1609,7 +1636,7 @@ if mkdir -p "$FOREIGN_HOME/project" 2>/dev/null; then
   # this run's pidfile. Pre-fix the count read 2 — this pin is the ticket's named red.
   DECOY_HOME="$work/lv-decoy-home"
   mkdir -p "$DECOY_HOME/project"
-  env MULTIPI_HOME="$DECOY_HOME" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & DECOY_WD=$!
+  env MULTIPI_HOME="$DECOY_HOME" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 &
   wait_for 5000 pidfile_stamped "$DECOY_HOME/project/watch.pid" \
     || fail "concurrent-run collision: the decoy daemon never started"
   env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & COLLIDE_WD=$!
