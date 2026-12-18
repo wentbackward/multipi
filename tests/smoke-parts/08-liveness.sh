@@ -1601,10 +1601,21 @@ if mkdir -p "$FOREIGN_HOME/project" 2>/dev/null; then
   env MULTIPI_HOME="$FOREIGN_HOME" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & FOREIGN_WD=$!
   wait_for 5000 pidfile_stamped "$FOREIGN_HOME/project/watch.pid" \
     || fail "concurrent-run collision: the foreign fixture daemon never started"
+  # #358 decoy: an extra live daemon INSIDE the old count's scope — the same cmdline
+  # fragment AND a MULTIPI_HOME under this run's scratch root, the two criteria the old
+  # /proc-environ count keyed off (the suite shell exports a MULTIPI_HOME under $work,
+  # so every co-spawned process inheriting it sits inside the scope's home half).
+  # The scoped count must still read 1: the decoy registers in ITS OWN state dir, not
+  # this run's pidfile. Pre-fix the count read 2 — this pin is the ticket's named red.
+  DECOY_HOME="$work/lv-decoy-home"
+  mkdir -p "$DECOY_HOME/project"
+  env MULTIPI_HOME="$DECOY_HOME" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & DECOY_WD=$!
+  wait_for 5000 pidfile_stamped "$DECOY_HOME/project/watch.pid" \
+    || fail "concurrent-run collision: the decoy daemon never started"
   env MULTIPI_HOME="$lvhome" bash "$plugin/scripts/multipi-watch.sh" --daemon --interval 1 >/dev/null 2>&1 & COLLIDE_WD=$!
   wait_for 5000 pidfile_mine "$lvstate/watch.pid" "$COLLIDE_WD" \
     || fail "concurrent-run collision: the local fixture daemon never started"
-  expect "concurrent-run collision: the loop count sees only this run's daemon (the foreign one is invisible)" "1" "$(daemon_loop_count)"
+  expect "concurrent-run collision: the scoped count sees only this run's registered daemon (the foreign fixture and the decoy are invisible)" "1" "$(daemon_loop_count)"
   lv_hygiene_kill 'multipi-watch.sh --daemon --interval 1'
   kill -0 "$FOREIGN_WD" 2>/dev/null \
     && pass "concurrent-run collision: the foreign suite's daemon SURVIVES this run's cleanup" \
