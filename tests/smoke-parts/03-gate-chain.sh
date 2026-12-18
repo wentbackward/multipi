@@ -1809,10 +1809,10 @@ else
     fail "the CRLF rerun does not report nothing-to-move: $out"
 
   # Leg F3 — the clamp (review-212 should-fix #1): a mid-journal Standing section
-  # stops the move. Entries sit before AND after the section; the budget (3) forces a
+  # stops the move. Entries sit before AND after the section; the trigger (3) forces a
   # 5-entry span that crosses the heading. The clamp moves only the pre-section
   # entries: the section stays home verbatim, the archive holds only entries 01-02,
-  # and the journal stays over budget. A future off-by-one here would archive the
+  # and the journal stays over the trigger. A future off-by-one here would archive the
   # Standing lines with byte-identity intact and the gate green — this leg reddens.
   rm -rf docs/archive
   { printf '# Decisions\n\nDecisions the dev loop made. Newest last.\n\n'
@@ -1841,7 +1841,7 @@ else
   grep -c '^- 2020-' docs/DECISIONS.md | grep -qx 2 &&
     pass "the clamped journal keeps both Standing lines" ||
     fail "the clamped journal lost its Standing lines"
-  echo "$out" | grep -qF "stays over 3" && pass "the clamp warns the journal stays over budget" ||
+  echo "$out" | grep -qF "stays over the trigger 3" && pass "the clamp warns the journal stays over the trigger" ||
     fail "the clamp does not warn about the standing overage: $out"
 
   # Leg F4 — a leading-zero budget (review-212 round 3 #1): "009" passes a digit
