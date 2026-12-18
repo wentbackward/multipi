@@ -150,6 +150,24 @@ test("install.sh ships the brief template beside the scripts (installed targets 
 	);
 });
 
+test("the brief claims only that the installed target's templates/ dir carries no copy of the brief", () => {
+	// #382: the #377 wording "Installed targets carry no `templates/` dir" was
+	// literally false — install.sh ships templates/style.md into every fresh target,
+	// and .pi/templates/ always holds devloop.json. A literal verifier saw the dir,
+	// found the claim false, and would flag a healthy train (#370's harm class). The
+	// narrow true claim replaces it; the false shape must never return. Whitespace is
+	// normalized so a reflow cannot hide the forbidden sentence.
+	assert.ok(
+		TEMPLATE.includes("carries no copy of the brief"),
+		"the brief must state the narrow truth: the target's templates/ dir carries no copy of the brief",
+	);
+	const flat = TEMPLATE.replace(/\s+/g, " ");
+	assert.ok(
+		!/targets carry no `templates\//.test(flat),
+		"the brief must not claim an installed target lacks a templates/ dir — the dir exists (style.md, #382)",
+	);
+});
+
 test("the #108 record survives compaction in exactly one journal file — live or archive", () => {
 	// The pinned property is WHERE THE READER FINDS IT, not which file: the live journal
 	// or one docs/archive/DECISIONS-*.md. Zero carriers = compaction lost the record;

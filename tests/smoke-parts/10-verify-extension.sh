@@ -154,6 +154,12 @@ git init -q -b main "$vb_inst"
 bash "$plugin/scripts/install.sh" "$vb_inst" >/dev/null 2>&1
 [ -f "$vb_inst/scripts/verify-brief.template.md" ] && pass "install ships the brief template beside the scripts" || fail "no verify-brief.template.md in the installed scripts"
 cmp -s "$vb_inst/scripts/verify-brief.template.md" "$plugin/templates/verify-brief.md" && pass "the installed template is a byte-identical copy" || fail "installed template drifts"
+# #382: the brief's narrow claim is the installed layout's truth: the target's
+# templates/ dir exists (install.sh ships style.md here, #207) but carries no copy
+# of the brief. The old "no templates/ dir" wording was literally false; these two
+# legs pin the true state so the sentence cannot be re-falsified silently.
+[ ! -f "$vb_inst/templates/verify-brief.md" ] && pass "the installed target's templates/ dir carries no copy of the brief" || fail "the installed target's templates/ dir carries a copy of the brief"
+[ -f "$vb_inst/templates/style.md" ] && pass "the target's templates/ dir exists with style.md — the falsifier of the old no-dir claim" || fail "the installed target's templates/ dir is missing style.md"
 out=$(bash "$vb_inst/scripts/verify-brief.sh" "$vb_pre..$vb_post" 2>&1); rc=$?
 expect "the installed verify-brief.sh resolves the installed template twin (rc 0)" "0" "$rc"
 echo "$out" | grep -q "Fresh clone" && pass "the installed twin renders the full brief" || fail "installed twin rendered no brief"
