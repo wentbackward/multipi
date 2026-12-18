@@ -56,7 +56,9 @@ function makeFx(withFakeGh: boolean): string {
 	const dir = mkdtempSync(path.join(os.tmpdir(), "doctor-test-"));
 	const repo = path.join(dir, "repo");
 	mkdirSync(repo, { recursive: true });
-	spawnSync("git", ["init", "-q"], { cwd: repo, encoding: "utf8" });
+	// The scrubbed PATH, never the ambient one (#369): an armed dogfood PATH carries the
+	// policy-shims dir, and this init would die DENIED before the first doctor pin ran.
+	spawnSync("git", ["init", "-q"], { cwd: repo, encoding: "utf8", env: { ...process.env, PATH: SCRUBBED_PATH } });
 	mkdirSync(path.join(dir, "home"), { recursive: true });
 	mkdirSync(path.join(dir, "locks"), { recursive: true });
 	mkdirSync(path.join(dir, "gh"), { recursive: true });
