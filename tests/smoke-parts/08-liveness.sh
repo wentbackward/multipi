@@ -1297,6 +1297,11 @@ echo "$dl_daemon_second" | grep -qF "already running" && pass "watch daemon: the
 # (or a first-1 poll) is racy under load. Require the count to hold at exactly 1 across
 # CONSECUTIVE reads inside a bound: the steady state is one persistent loop; anything else
 # is the startup/teardown transient, which consecutive-stable reads outlast.
+#
+# Narrowed guarantee (#362): the count sees registered daemons only — the pid this run's
+# pidfile names. A live loop the pidfile does not name stays invisible here. Catching an
+# unregistered duplicate is the acquire path's job: its pins sit above. A second launch
+# must exit 0 saying "already running", and the #82 wait pins the pidfile registration.
 settle_one_loop() { # settle_one_loop — 0 once the count is 1 for 5 consecutive 0.2s reads
   local stable=0 i=0
   while [ "$i" -lt 50 ]; do
