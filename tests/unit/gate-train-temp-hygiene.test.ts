@@ -114,7 +114,11 @@ async function poll<T>(budgetMs: number, probe: () => T | null): Promise<T | nul
 	return null;
 }
 
-/** Kill the gate's whole group and wait for it to exit; return the exit descriptor, or null if it hung. */
+/**
+ * Kill the gate's whole group and wait for it to exit; return the exit descriptor, or
+ * null if it hung. A gate that already exited (ESRCH on a gone group) yields the exit
+ * descriptor Node recorded — it exited, it did not hang (review of #390).
+ */
 async function killAndWait(
 	gate: ReturnType<typeof spawnGate>,
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null } | null> {
@@ -123,7 +127,16 @@ async function killAndWait(
 	});
 	const pid = gate.pid;
 	assert.ok(pid !== undefined, "the gate spawn must have a pid");
-	process.kill(-pid, "SIGTERM");
+	try {
+		process.kill(-pid, "SIGTERM");
+	} catch (err) {
+		// ESRCH: the gate exited and was reaped between the probe and the kill. Treat
+		// it as "already exited": adopt the descriptor Node recorded, so the caller
+		// asserts the aftermath instead of facing an opaque errno. Any other errno
+		// propagates — only "no such process" means the run is over.
+		if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+		return { code: gate.exitCode, signal: gate.signalCode };
+	}
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const result = await Promise.race([
 		exited,
