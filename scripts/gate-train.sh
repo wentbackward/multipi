@@ -34,7 +34,15 @@
 # docs.decisions path (default docs/DECISIONS.md, ticket #274) — is append-only —
 # green exactly when the train's change to it only adds lines at the end, red naming the first changed
 # old line otherwise; `prose: false` removes it entirely like the prose step; its output lands in
-# $logs/train-decisions.log and a red step joins the failing list. The gate's own git work and every check run with
+# $logs/train-decisions.log and a red step joins the failing list. Whenever the config's
+# `prose` block is not `false` and the resolved journal exists on the train, an in-gate
+# journal compaction step runs BEFORE every check (ticket #280): when the stacked journal
+# is OVER the `prose.decision_entries` trigger (default 100),
+# `scripts/docs-archive.sh journal --apply` compacts it to the `prose.decision_keep` floor
+# (default 40) as ONE extra commit on the stacked train, and the `decisions` step then
+# verifies the reconstruction. A failed compaction reddens the train (`compact` joins the
+# failing list); `prose: false` removes the step entirely — no line, no log file.
+# The gate's own git work and every check run with
 # the dogfood policy-shim dirs SCRUBBED from PATH (entries whose git or gh is an interpreted
 # script, 2-byte `#!` magic — ticket #70, authority separation); the seam
 # MULTIPI_GATE_SCRUB_POLICY_SHIMS controls it (default 1 = scrub; 0 restores the armed PATH).
@@ -276,6 +284,11 @@ git checkout -q --detach "$DL_REMOTE/$DL_BASE" || dl_die "cannot check out $DL_R
 base_ref="$DL_REMOTE/$DL_BASE"
 previous=""
 records=""
+# The record's per-branch facts (the train record's fields 2 and 3): the remote head at
+# gate time and the stacked head. The compaction step (ticket #280) rewrites the TOP
+# branch's stacked head when the gate adds a compaction commit on the stack.
+stack_src=()
+stack_gated=()
 
 # upstream_of BRANCH: the commit after which the branch's own commits start.
 upstream_of() {
@@ -568,7 +581,8 @@ for branch in "$@"; do
   stack_branch "$branch"
   base_ref="train-$branch"
   previous=$branch
-  records+="$branch $source_head $(git rev-parse HEAD) pending"$'\n'
+  stack_src+=("$source_head")
+  stack_gated+=("$(git rev-parse HEAD)")
   echo "stacked $branch -> $(git rev-parse --short HEAD)"
 done
 
@@ -579,6 +593,96 @@ if [ -n "$setup" ]; then
     echo "gate_setup failed (log: $logs/train-setup.log)"
     echo "TRAIN RED"
     exit 1
+  fi
+fi
+
+# --- the in-gate journal compaction step (ticket #280) ------------------------------------
+# The gate's verdict accumulators live from here on: every step below (this one,
+# ledger, prose, decisions) and every configured check folds its verdict into them.
+all_green=yes
+summary=""
+failures=""
+# The hysteresis's gate side. When the STACKED journal is OVER the trigger
+# (prose.decision_entries, default 100), the gate compacts it with
+# scripts/docs-archive.sh journal --apply — the move lands at the prose.decision_keep
+# floor (default 40) — and commits the result as ONE extra commit on the stacked
+# train, BEFORE any check runs. The built-in decisions step then verifies the
+# reconstruction (the #212 contract, unchanged). The compaction commit rides the TOP
+# of the stack: the train-<last> ref and the record's gated head follow it, so
+# merge-train replays and merges it with the last branch — the compaction reaches
+# main without a ticket, ever.
+#
+# The arms mirror the decisions step's: `prose: false` removes the step entirely (no
+# line, no log file); an undeterminable journal path leaves the train to the decisions
+# check, which reddens fail-closed; a missing journal has nothing to compact. A
+# MALFORMED trigger is a NOTE, never a failure: the over/under call is undeterminable,
+# so the step suspends with one line and the train proceeds (a warning-riding config
+# still gates — the #292/#294 posture). A FAILED compaction is the opposite: fail
+# closed, `compact` joins the failing list.
+#
+# run_compact_step — the step body; its lines go to stdout (the caller tees them to
+# the log AND the gate output). rc 0 = done, within the trigger, or suspended; rc 1 = red.
+run_compact_step() {
+  local knob n last
+  knob=$(cfg prose.decision_entries 100)
+  case $knob in
+    "" | *[!0-9]* | 0 | 0*)
+      echo "compact: prose.decision_entries \"$knob\" is not a positive integer — gate compaction suspended; fix the config"
+      return 0
+      ;;
+  esac
+  if [ ! -f "$DECISIONS_REL" ]; then
+    echo "compact: no $DECISIONS_REL in the train — nothing to compact"
+    return 0
+  fi
+  n=$(dl_journal_index "$DECISIONS_REL" | LC_ALL=C awk 'END{print NR}')
+  if [ "$n" -le "$knob" ]; then
+    echo "compact: $DECISIONS_REL has $n entries, within the trigger $knob — nothing to do"
+    return 0
+  fi
+  echo "compact: $DECISIONS_REL has $n entries, over the trigger $knob — compacting to the keep floor"
+  if ! "$scripts_dir/docs-archive.sh" journal --apply 2>&1; then
+    echo "compact: the compaction failed (the carrier's refusal or a failed verification) — nothing committed"
+    return 1
+  fi
+  if [ -z "$(git status --porcelain -- "$DECISIONS_REL" "$DECISIONS_ARCH")" ]; then
+    echo "compact: the carrier moved nothing (the Standing decisions section clamps the span) — no commit"
+    return 0
+  fi
+  git add -A -- "$DECISIONS_REL"
+  [ -d "$DECISIONS_ARCH" ] && git add -A -- "$DECISIONS_ARCH"
+  if ! git commit -q -m "docs: compact the decisions journal to the keep floor (gate step)"; then
+    echo "compact: the compaction commit failed — the train is red"
+    return 1
+  fi
+  # The commit rides the TOP of the stack: the record's gated head follows it (the
+  # parent reads the move off HEAD itself — this function runs in a command
+  # substitution, a subshell whose array writes cannot cross the boundary). The ref:
+  # the commit already advanced the checked-out train ref; only a detached HEAD (a
+  # gate_setup that left it so) needs the ref moved by hand.
+  last=${stacked[$((${#stacked[@]} - 1))]}
+  if [ "$(git symbolic-ref -q HEAD 2>/dev/null || true)" != "refs/heads/train-$last" ]; then
+    git update-ref "refs/heads/train-$last" HEAD
+  fi
+  echo "compact: committed $(git rev-parse --short HEAD) — one compaction commit on train-$last"
+  return 0
+}
+
+if [ "$(cfg prose '')" != false ] && [ "$DECISIONS_MODE" = active ]; then
+  compact_pre=$(git rev-parse HEAD)
+  compact_out=$(run_compact_step 2>&1)
+  compact_rc=$?
+  # A moved HEAD is the compaction commit: the TOP branch's gated head follows it.
+  compact_post=$(git rev-parse HEAD)
+  if [ "$compact_pre" != "$compact_post" ]; then
+    stack_gated[${#stack_gated[@]} - 1]=$compact_post
+  fi
+  printf '%s\n' "$compact_out" >"$logs/train-compact.log"
+  [ -n "$compact_out" ] && printf '%s\n' "$compact_out"
+  echo "compact rc=$compact_rc (log: $logs/train-compact.log)"
+  if [ "$compact_rc" -ne 0 ]; then
+    all_green=""
+    failures="${failures:+$failures,}compact"
   fi
 fi
 
@@ -886,9 +990,6 @@ for r in rows:
   return 0
 }
 
-all_green=yes
-summary=""
-failures=""
 # The built-in ledger step (ticket #189): detail lines to $logs/train-ledger.log AND the
 # gate output; a red step joins the failing list like any configured check.
 ledger_out=$(run_ledger_step 2>&1)
@@ -1437,6 +1538,13 @@ fi
 
 git checkout -q --detach "$DL_REMOTE/$DL_BASE"
 if [ -n "$all_green" ]; then
+  # The record rows: the stacking loop's per-branch facts. The TOP branch's gated
+  # head carries the gate's compaction commit when the gate added one — the merge
+  # replays train-<branch> ranges against this head and verifies it (#251, #280).
+  records=""
+  for ((ri = 0; ri < ${#stacked[@]}; ri++)); do
+    records+="${stacked[ri]} ${stack_src[ri]} ${stack_gated[ri]} pending"$'\n'
+  done
   printf '%s' "$records" >"$train_file"
   # Per-train green ledger (ticket #251): one entry per green train, keyed by the base oid
   # and the ordered branch list; the ts-prefixed name lets the merge pick the newest entry
