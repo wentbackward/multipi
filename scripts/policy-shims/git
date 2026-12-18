@@ -369,6 +369,10 @@ _sim_physicalize() { # _sim_physicalize ABSOLUTE-PATH — print the physical pat
     [ -n "$p" ] || p=/
   done
   real=$(cd "$p" 2>/dev/null && pwd -P) || real=$p
+  # Root contributes no separator of its own: an all-absent path must not grow a DOUBLE
+  # leading slash (tail #345). The driver's path.resolve collapsed it, so no verdict ever
+  # depended on the difference — the single-slash form is the fixed contract.
+  if [ "$real" = / ]; then tail=${tail#/}; fi
   printf '%s%s\n' "$real" "$tail"
 }
 
