@@ -254,13 +254,14 @@ grep -qF "OS user" "$agents_md" && grep -qF "not v1" "$agents_md" &&
 skill_md="$plugin/skills/devloop/SKILL.md"
 grep -qi "going dark" "$skill_md" &&
   pass "the skill carries the going-dark runbook" || fail "the skill has no going-dark runbook"
-grep -qiF "record the switch in docs/DECISIONS.md" "$skill_md" &&
-  pass "the runbook records the switch in DECISIONS.md" ||
-  fail "the runbook does not record the switch in DECISIONS.md"
+grep -qiE "record the switch .*scripts/decision\.sh" "$skill_md" &&
+  pass "the runbook records the switch through scripts/decision.sh" ||
+  fail "the runbook does not record the switch through scripts/decision.sh"
 grep -qiF "scenario-writer" "$skill_md" &&
   pass "the runbook dispatches the scenario-writer for the open tickets" ||
   fail "the runbook does not dispatch the scenario-writer"
-grep -qiF "ordinary pipeline" "$skill_md" &&
+# Wrap-tolerant: the phrase may straddle a soft-wrapped line boundary in the prose.
+tr '\n' ' ' <"$skill_md" | grep -qiF "ordinary pipeline" &&
   pass "the runbook merges through the ordinary pipeline" ||
   fail "the runbook does not say the switch merges through the ordinary pipeline"
 grep -qiE "never ask[s]? the human to read a diff" "$skill_md" &&
