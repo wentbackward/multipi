@@ -13,7 +13,7 @@ smoke_seed_project
 lvhome="$work/lv/home"
 lvstate="$lvhome/project"
 LVSC="$lvstate/orchestrator-state.json"
-sleep 300 & LVPID=$!
+sleep 3600 & LVPID=$!
 sleep 0.2 & DPID=$!; wait "$DPID" 2>/dev/null || true   # a known-DEAD pid
 printf 'MemTotal:       16777216 kB\nMemAvailable:     1048576 kB\nBuffers:               0 kB\nSwapTotal:        2097152 kB\nSwapFree:          524288 kB\n' >"$work/lv-meminfo"
 # mkstate STATE HB_AGO_MS SEQ STARTED_AGO_MS [PID] — a fabricated sidecar (LV_NOW pins the clock, else wall)
@@ -103,7 +103,15 @@ echo "$LV_LINE" | grep -qF 'journalctl --since <start> | grep oom-kill' && \
   pass "status rc 3 (vanished pid) names the oom-kill journal check (the confirmed root cause)" || \
   fail "status rc 3 line lacks the oom hint: $LV_LINE"
 rm -f "$LVSC"
-lvstatus MULTIPI_STATUS_PI_PAT='zz-zzygote-no-such-process'
+# The pattern rides the ENVIRONMENT, never an argv (#395): lvstatus hands its args to
+# `env`, and an argv-carried pattern sits in the wrapper's cmdline. pgrep -f scans
+# EVERY process's cmdline machine-wide, so a loaded box — or a sibling run's wrapper,
+# or a shell writing a script that carries the pattern — can hand the probe a match
+# that is the harness itself (reproduced: rc 1 instead of rc 3 under burners). Environ
+# is not cmdline: the probe then sees only real carriers of the pattern.
+export MULTIPI_STATUS_PI_PAT='zz-zzygote-no-such-process'
+lvstatus
+unset MULTIPI_STATUS_PI_PAT
 expect "status rc 3: no sidecar and no matching process" "3" "$LV_RC"
 bash -c 'exec -a fake-pi-coding-agent sleep 20' & FPID=$!
 sleep 0.3
@@ -499,8 +507,16 @@ else
   fail "stallguard: the absorbed retry left a dirty ledger (rc=$SG_RC n1-lines=$(grep -cF ' STALL n=1' "$wl" 2>/dev/null) streak=$(stallget streak))"
 fi
 lvfresh; rm -f "$lvstate/watch-stall.json"; rm -rf "$sg_snaps"
-sleep 300 & STPID=$!
+sleep 3600 & STPID=$!
 sleep 0.2
+# The fixture children must outlive every stall tick: the section runs for minutes on a
+# loaded box, and the wall clock is the one thing LV_NOW synthesis cannot freeze. An
+# expired fixture pid reddens the wake legs opaquely (the target resolution reads the
+# sidecar pid, the wake message the child pid). The bound is generous — an hour against
+# a run of minutes — and the tripwire names the expiry if it ever happens anyway.
+if ! kill -0 "$LVPID" 2>/dev/null || ! kill -0 "$STPID" 2>/dev/null; then
+  fail "stall section: a fixture child expired (LVPID=$LVPID, STPID=$STPID) — the run outlived its fixture"
+fi
 LV_NOW=1000000000000
 lvfresh; rm -f "$lvstate/watch-stall.json"
 # The artifact baseline is set by the FIRST tick: a loop with state, but nothing moving.
