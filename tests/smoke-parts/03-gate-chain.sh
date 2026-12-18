@@ -2537,5 +2537,57 @@ git worktree remove "$mwd/issue-16-mp"
 git branch -q -D feat/16-mp
 git checkout -q main
 
+# --- the maintenance lane (ticket #283) ---------------------------------------------------
+# scripts/maint-branch.sh writes a dl/maint-* branch with no ticket: the gate trains it
+# beside a ticket branch, and it refuses a hand-made one.
+git checkout -q -b feat/20-lane origin/main
+echo "lane partner" >lane-partner.txt && git add lane-partner.txt && git commit -q -m "feat: lane partner (Refs #20)" && git push -q -u origin feat/20-lane
+git checkout -q main
+printf 'feat: lane partner (#20)\n\nCloses #20\n' >"$("$plugin/scripts/paths.sh" notes feat/20-lane)"
+
+# The writer: one commit with the trailer, the notes file, and the round.
+out=$(bash "$plugin/scripts/maint-branch.sh" arch -- sh -c 'echo compacted > compacted.txt' 2>&1)
+rc=$?
+echo "$out"
+expect "maint-branch.sh writes the branch (rc 0)" "0" "$rc"
+git ls-remote --heads origin 'refs/heads/dl/maint-arch-*' | grep -q 'dl/maint-arch-1' &&
+  pass "the lane branch dl/maint-arch-1 exists on origin" || fail "no lane branch on origin: $out"
+expect "the lane branch carries exactly ONE commit on the base" "1" \
+  "$(git rev-list --count origin/main..origin/dl/maint-arch-1)"
+git log -1 --format=%B origin/dl/maint-arch-1 | grep -qF "Maintenance-Branch: dl/maint-arch-1" &&
+  pass "the commit carries the writer trailer" || fail "no writer trailer on the lane commit"
+[ -f "$("$plugin/scripts/paths.sh" notes dl/maint-arch-1)" ] &&
+  pass "the writer wrote the PR notes file" || fail "no notes file for the lane branch"
+
+# No change means no branch (exit 1).
+out=$(bash "$plugin/scripts/maint-branch.sh" noop -- true 2>&1)
+rc=$?
+expect "maint-branch.sh exits 1 when the command changes nothing" "1" "$rc"
+git ls-remote --heads origin 'refs/heads/dl/maint-noop-*' | grep -q . &&
+  fail "a no-change run wrote a branch anyway" || pass "a no-change run leaves no branch"
+
+# The gate trains the lane branch beside a ticket branch — green, then merged.
+out=$(bash "$plugin/scripts/gate-train.sh" feat/20-lane dl/maint-arch-1 2>&1)
+rc=$?
+echo "$out"
+expect "the mixed train (ticket + lane branch) gates green" "0" "$rc"
+out=$(bash "$plugin/scripts/merge-train.sh" feat/20-lane dl/maint-arch-1 2>&1)
+rc=$?
+echo "$out"
+expect "the mixed train merges" "0" "$rc"
+git fetch -q origin
+grep -q compacted <(git show origin/main:compacted.txt) &&
+  pass "the lane commit reached main with no ticket" || fail "the lane change never reached main"
+
+# A hand-made dl/maint-* branch refuses: no trailer, no train.
+git checkout -q -b dl/maint-forged-1 origin/main
+echo forged >forged.txt && git add forged.txt && git commit -q -m "chore: hand-made lane branch" && git push -q -u origin dl/maint-forged-1
+git checkout -q main
+out=$(bash "$plugin/scripts/gate-train.sh" dl/maint-forged-1 2>&1)
+rc=$?
+echo "$out"
+expect "the gate refuses a dl/maint-* branch the writer did not write" "2" "$rc"
+echo "$out" | grep -q "dl/maint-forged-1" && echo "$out" | grep -q "maint-branch.sh" &&
+  pass "the refusal names the branch and the writer" || fail "the refusal does not name branch and writer: $out"
 
 smoke_part_done

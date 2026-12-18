@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { makeTools } from "../../extension/src/tools.ts";
 import { REGISTERED_TOOL_NAMES } from "../../extension/src/toolnames.ts";
 import { DEVLOOP_CONFIG_KEYS, LOOP_LABELS, LOOP_LABEL_FAMILIES } from "../../extension/src/config.ts";
+import { MAINTENANCE_LANE_SCRIPTS, MAINT_BRANCH_PREFIX } from "../../extension/src/maint.ts";
 
 /**
  * Spec-freshness pins (ticket #110 — the durable part of the living spec): when a
@@ -128,6 +129,7 @@ const EXIT_CONTRACTS: { script: string; codes: [number, string][] }[] = [
 	{ script: "prose-lint.sh", codes: [[0, "clean"], [1, "findings"], [2, "usage"]] },
 	{ script: "decision.sh", codes: [[0, "appended"], [1, "refused"], [2, "usage"], [2, "write failure"]] },
 	{ script: "docs-archive.sh", codes: [[0, "done"], [2, "usage"], [3, "verification"]] },
+	{ script: "maint-branch.sh", codes: [[0, "written"], [1, "no change"], [2, "usage"]] },
 ];
 
 test("SPEC.md's exit-code table carries every pinned per-script rc contract", () => {
@@ -140,6 +142,17 @@ test("SPEC.md's exit-code table carries every pinned per-script rc contract", ()
 			assert.ok(line!.toLowerCase().includes(word), `${t.script}: rc ${code} meaning "${word}" missing from the SPEC.md row`);
 		}
 	}
+});
+
+// --- the maintenance lane (ticket #283): branch class, writer, closed script list ---------
+
+test("SPEC.md carries the maintenance lane: its branch class, its writer and the closed script list", () => {
+	assert.ok(SPEC.includes(MAINT_BRANCH_PREFIX), `SPEC.md never names the lane's branch class ${MAINT_BRANCH_PREFIX}*`);
+	assert.ok(SPEC.includes("scripts/maint-branch.sh"), "SPEC.md never names the lane's writer script");
+	for (const s of MAINTENANCE_LANE_SCRIPTS) {
+		assert.ok(SPEC.includes(`scripts/${s}`), `the closed script list member "${s}" is missing from SPEC.md`);
+	}
+	assert.ok(MAINTENANCE_LANE_SCRIPTS.length > 0, "the closed list is never empty — a lane with no sanctioned script is dead machinery");
 });
 
 // --- config keys: SPEC.md ↔ DEVLOOP_CONFIG_KEYS (the single source) ------------

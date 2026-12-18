@@ -1016,6 +1016,52 @@ test("an injected label failure surfaces in the merge result and completes on th
 	} finally { fx.cleanup(); }
 });
 
+// --- the maintenance lane (ticket #283): script-written branches, no ticket -----------------
+
+/** Push a lane branch in the writer's shape: one commit carrying the Maintenance-Branch trailer. */
+function pushMaintBranch(fx: ReturnType<typeof makeFixture>, name: string, file: string) {
+	sh(fx.repo, "checkout", "-qb", name, "origin/main");
+	writeFileSync(path.join(fx.repo, file), `${file}\n`);
+	sh(fx.repo, "add", "-A");
+	sh(fx.repo, "commit", "-qm", `chore(maint): ${name}\n\nMaintenance-Branch: ${name}`);
+	sh(fx.repo, "push", "-q", "-u", "origin", name);
+	sh(fx.repo, "checkout", "-q", "main");
+}
+
+test("devloop_gate lets a maintenance branch through the stage check — no ticket, no review, no stage record (#283)", async () => {
+	const fx = makeFixture(STAGE_CFG({}, { checks: [{ name: "unit", command: "true", heavy: false }] }));
+	setupEnv(fx);
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		pushMaintBranch(fx, "dl/maint-css-1", "page.css");
+		const res = await call(ctx, "devloop_gate", { branches: ["dl/maint-css-1"] });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		assert.match(textOf(res), /GATE GREEN/);
+	} finally { fx.cleanup(); }
+});
+
+test("devloop_merge merges a maintenance branch with no ticket to label or close (#283)", async () => {
+	const fx = makeFixture(dispatchCfg());
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Unrelated ticket");
+		pushMaintBranch(fx, "dl/maint-css-1", "page.css");
+		notesFor(fx, "dl/maint-css-1");
+		const gateRes = await call(ctx, "devloop_gate", { branches: ["dl/maint-css-1"] });
+		assert.equal(gateRes.isError ?? false, false, textOf(gateRes));
+		const mergeRes = await call(ctx, "devloop_merge", { branches: ["dl/maint-css-1"] });
+		assert.equal(mergeRes.isError ?? false, false, textOf(mergeRes));
+		assert.match(textOf(mergeRes), /MERGED dl\/maint-css-1/);
+		assert.match(textOf(mergeRes), /resolves to no ticket/);
+		// The unrelated issue is untouched: open, unlabeled, and no follow-up ledger.
+		assert.ok(existsSync(path.join(fx.dir, "gh", "issues", String(n))), `#${n} stays open`);
+		assert.ok(!existsSync(path.join(fx.dir, "gh", "labels", String(n))), `#${n} carries no label`);
+		assert.ok(!existsSync(path.join(ctx.stateDir, "merge-followups.json")), "no bookkeeping follow-up for a lane branch");
+	} finally { fx.cleanup(); }
+});
+
 test("status renders a merged dependency with the done marker and an unmerged one without (#186)", async () => {
 	const fx = makeFixture(dispatchCfg());
 	setupEnv(fx);

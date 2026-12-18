@@ -61,8 +61,16 @@
 # train-green.txt stays the global last-green record (board, stop-gate, dependency check)
 # and the fallback acceptance for a train gated before the ledger existed.
 #
+# A `dl/maint-*` branch is the maintenance lane (ticket #283): a branch a loop SCRIPT
+# wrote alone for a job no ticket carries — `scripts/maint-branch.sh` is its only
+# writer. The gate refuses one whose commits on the base are not exactly ONE carrying
+# the writer trailer `Maintenance-Branch: <branch>` (rc 2, before any stacking — a
+# hand-made branch never joins a train). A genuine lane branch stacks and runs every
+# check like any other, and merges with no ticket to label or close.
+#
 # Exit: 0 TRAIN GREEN (recorded for merge-train.sh), 1 TRAIN RED (includes gate_setup failure),
-# 2 usage/config (includes a stage usage/config error), 3 rebase conflict (the output names the branch:
+# 2 usage/config (includes a stage usage/config error and a dl/maint-* branch the writer
+# did not write), 3 rebase conflict (the output names the branch:
 # drop it from the train, rebase it after the others merge).
 set -u
 # Pure-bash bootstrap (no dirname, no pwd(1)): a PATH the scrub below empties entirely
@@ -571,9 +579,31 @@ stack_branch() {
   exit 3
 }
 
+# --- the maintenance lane's provenance (ticket #283) --------------------------------------
+# A dl/maint-* branch is written only by scripts/maint-branch.sh: ONE commit on the
+# base, carrying the trailer `Maintenance-Branch: <branch>`. Anything else wearing the
+# name — a hand-made branch, a reused round — refuses the train before any stacking or
+# check runs (rc 2, the usage family, like a branch that does not exist). The prefix
+# mirrors MAINT_BRANCH_PREFIX in extension/src/maint.ts; the extension's stage check
+# skips the same class, and the merge books no ticket for it.
+check_maint_provenance() {
+  local mb=$1 count trailer
+  count=$(git rev-list --count "$DL_REMOTE/$DL_BASE..$DL_REMOTE/$mb")
+  if [ "$count" != 1 ]; then
+    dl_die "$mb wears the maintenance name dl/maint-* but was not written by scripts/maint-branch.sh — it carries $count commits on the base, not one"
+  fi
+  trailer=$(git log -1 --format='%(trailers:key=Maintenance-Branch,valueonly=true)' "$DL_REMOTE/$mb" 2>/dev/null)
+  if [ "$trailer" != "$mb" ]; then
+    dl_die "$mb wears the maintenance name dl/maint-* but was not written by scripts/maint-branch.sh — its commit carries no Maintenance-Branch trailer naming it"
+  fi
+}
+
 for branch in "$@"; do
   git rev-parse -q --verify "$DL_REMOTE/$branch^{commit}" >/dev/null ||
     dl_die "$DL_REMOTE/$branch does not exist (push the branch first)"
+  case "$branch" in
+    dl/maint-*) check_maint_provenance "$branch" ;;
+  esac
   source_head=$(git rev-parse "$DL_REMOTE/$branch")
   git branch -q -f "train-$branch" "$source_head"
   git checkout -q "train-$branch"
