@@ -115,7 +115,9 @@ async function killAndWait(
 	const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null } | null>((resolve) => {
 		gate.on("exit", (code, signal) => resolve({ code, signal }));
 	});
-	process.kill(-gate.pid as number, "SIGTERM");
+	const pid = gate.pid;
+	assert.ok(pid !== undefined, "the gate spawn must have a pid");
+	process.kill(-pid, "SIGTERM");
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const result = await Promise.race([
 		exited,
