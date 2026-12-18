@@ -15,11 +15,15 @@
 //      and a part reading it would act on a slot number that is not its own.
 //   7. the summary understating the legs a reader sees (#326): a part whose trailer is
 //      missing or malformed contributed nothing to the counts while its PASS/FAIL lines
-//      still printed — the legs must be counted from the emitter's own log lines.
+//      still printed — the legs must be counted from the emitter's own log lines;
+//   8. the summary understating a part KILLED before its rc file landed (#333): the
+//      died-before-it-reported shape counted nothing while its legs still printed;
+//   9. the manifest's Totals comment drifting false from the part sums (#333,
+//      review-322 r2): the stated total must equal the sum of the part counts.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -226,4 +230,59 @@ test("a part with an unusable trailer still counts its emitted legs in the summa
 	} finally {
 		rmSync(fx, { recursive: true, force: true });
 	}
+});
+
+test("a part killed mid-run has its emitted legs counted in the summary", async () => {
+	// #333 (review-326 SHOULD FIX): a part whose process group is killed before the
+	// wrapper writes the rc file took the died-before-it-reported branch, which counted
+	// nothing — the report printed its emitted legs while the summary said 0. The shape
+	// must count its emitted legs like every other unusable-trailer shape.
+	const { fx, parts, env } = makePartsFixture();
+	writeFileSync(
+		path.join(parts, "01-killed.sh"),
+		[
+			"#!/usr/bin/env bash",
+			"set -u",
+			`. "${LIB}"`,
+			'smoke_part_init "01-killed"',
+			'pass "counted despite the group kill"',
+			"kill -9 0",
+			"",
+		].join("\n"),
+	);
+	writeManifest(parts, [["01-killed", 1]]);
+	try {
+		const { rc, out } = await run("bash", [RUNNER, parts], { cwd: REPO, env });
+		assert.notEqual(rc, 0, "a part killed before it reported must redden the run");
+		assert.match(out, /died before it reported/, "the killed part is named with the missing-trailer reason");
+		assert.match(out, /PASS counted despite the group kill/, "the part's emitted leg is shown");
+		assert.match(
+			out,
+			/^smoke: 1 passed, 0 failed$/m,
+			"the summary counts the killed part's emitted leg",
+		);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+test("the smoke-parts manifest Totals comment equals the sum of its part counts", () => {
+	// #333 (review-322 r2 SHOULD FIX 2): the Totals line claimed a delta the part entries
+	// contradicted — arithmetically false, and nothing reddened because the runner does
+	// not enforce the comment. Pin the arithmetic on the real manifest: the stated total
+	// must equal the sum of the part counts.
+	const text = readFileSync(path.join(REPO, "tests", "smoke-parts", "manifest"), "utf8");
+	const totals = /Totals: ([0-9]+) legs/.exec(text);
+	assert.ok(totals, "the manifest header states its Totals leg count");
+	let sum = 0;
+	let entries = 0;
+	for (const line of text.split("\n")) {
+		const fields = line.trim().split(/\s+/);
+		if (fields.length !== 2 || fields[0].startsWith("#")) continue;
+		assert.match(fields[1], /^[0-9]+$/, `manifest entry '${fields[0]}' carries a numeric leg count`);
+		sum += Number(fields[1]);
+		entries += 1;
+	}
+	assert.ok(entries >= 12, `the manifest lists the twelve parts (found ${entries})`);
+	assert.equal(sum, Number(totals?.[1]), `the part entries (${sum}) must sum to the stated Totals`);
 });
