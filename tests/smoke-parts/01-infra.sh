@@ -298,6 +298,20 @@ expect "dl_first_err says the capture holds only config warnings, not a cause" \
 : >"$work/err-empty.txt"
 expect "dl_first_err prints nothing for an empty capture (the caller's rc fallback stands)" \
   "" "$(fe "$work/err-empty.txt")"
+# Ticket #343's tail: a blank line must not win the first-non-warning match. Under the
+# old matcher the blank line below won the match. $line stayed empty. The function then
+# claimed "only config warnings" — hiding the crash beneath it.
+printf 'devloop config: gate.train_max: "x" is not a positive integer — falling back to 12\n\n   \nnode: heap out of memory\n' >"$work/err-blank-then-crash.txt"
+expect "dl_first_err skips blank and whitespace-only lines between a warning and a crash" \
+  "resolver produced no parsable line: node: heap out of memory" \
+  "$(fe "$work/err-blank-then-crash.txt")"
+# The unchanged happy path, pinned (ticket #343): a capture whose FIRST line is
+# `multipi: `-prefixed names it verbatim. Without this leg, a future edit that breaks
+# the prefix anchor passes every other dl_first_err leg.
+printf 'multipi: resolver failed: cannot open config\nnode: secondary noise\n' >"$work/err-prefixed.txt"
+expect "dl_first_err names a 'multipi: '-prefixed first line verbatim" \
+  "multipi: resolver failed: cannot open config" \
+  "$(fe "$work/err-prefixed.txt")"
 
 # --- GH_REPO pin (fork trap): a fork-shaped fixture ------------------------------
 # In a FORK the origin URL points at the fork, not the parent tracker, and a bare
