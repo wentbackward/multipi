@@ -157,9 +157,9 @@ real-overlap)
   # A serial check genuinely sharing the machine: ser1's window sits inside par's.
   # The stamp values are arbitrary integers — the pin reads intervals, not sources.
   mkdir -p "$logs"
-  printf 'begin p1 1000\nend p1 3000\n' >"$logs/train-sp-par.log"
-  printf 'begin s1 2500\nend s1 4500\n' >"$logs/train-sp-ser1.log"
-  printf 'begin s2 4600\nend s2 6600\n' >"$logs/train-sp-ser2.log"
+  printf 'begin p1 1000\nend p1 3000\n' >"$logs/train-0-sp-par.log"
+  printf 'begin s1 2500\nend s1 4500\n' >"$logs/train-1-sp-ser1.log"
+  printf 'begin s2 4600\nend s2 6600\n' >"$logs/train-2-sp-ser2.log"
   flag=$(pin_flag "$logs")
   if [ -n "$flag" ]; then
     echo "REAL-OVERLAP FLAGGED: $flag"
@@ -182,7 +182,7 @@ fi
 flags=0
 runs=0
 for ((n = 1; n <= ITERS; n++)); do
-  rm -f "$logs/train-sp-par.log" "$logs/train-sp-ser1.log" "$logs/train-sp-ser2.log"
+  rm -f "$logs/train-0-sp-par.log" "$logs/train-1-sp-ser1.log" "$logs/train-2-sp-ser2.log"
   # The bound: timeout exits 124 when it ends the run (137 when the KILL backstop was
   # needed). gate-train forwards TERM to its check groups, so the bound reaches them.
   out=$(timeout --kill-after=10 "$GATE_TIMEOUT" bash "$plugin/scripts/gate-train.sh" feat/327-serial 2>&1)
@@ -204,8 +204,8 @@ for ((n = 1; n <= ITERS; n++)); do
     flags=$((flags + 1))
     echo "RUN $n: FLAG $flag"
   else
-    pe=$(ts_end "$logs/train-sp-par.log" p1)
-    s1b=$(ts_begin "$logs/train-sp-ser1.log" s1)
+    pe=$(ts_end "$logs/train-0-sp-par.log" p1)
+    s1b=$(ts_begin "$logs/train-1-sp-ser1.log" s1)
     echo "RUN $n: clean gap(par->ser1)=$((s1b - pe))ms"
   fi
 done

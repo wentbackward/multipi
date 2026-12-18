@@ -19,8 +19,10 @@
 #   ts_end LOG KEY       — the end stamp for KEY in LOG, empty when absent
 #   ts_all_numeric V...  — rc 0 when every arg is a non-empty decimal
 #   iv_overlaps A B C D  — rc 0 when [A,B] and [C,D] overlap
-#   pin_flag LOGDIR      — print the overlap the sp-*.log windows show, or nothing
-#                          when the pin is clean; NONNUMERIC names unreadable stamps
+#   pin_flag LOGDIR      — print the overlap the three sp-*.log windows show, or nothing
+#                          when the pin is clean; NONNUMERIC names unreadable stamps.
+#                          Log names are gate-train's indexed form since #309:
+#                          train-<config position>-<check name>.log.
 
 ts_begin() { awk -v k="$2" '$1 == "begin" && $2 == k { print $3; exit }' "$1"; }
 ts_end() { awk -v k="$2" '$1 == "end" && $2 == k { print $3; exit }' "$1"; }
@@ -33,11 +35,13 @@ iv_overlaps() { # [a,b] vs [c,d] overlap: a<d && c<b
   [ "$1" -lt "$4" ] && [ "$3" -lt "$2" ]
 }
 # pin_flag LOGDIR — print the overlap the logs show, or nothing when the pin is clean.
+# The three logs carry gate-train's indexed naming (train-<position>-<name>.log, #309);
+# the positions are leg (c)'s fixed check order: sp-par 0, sp-ser1 1, sp-ser2 2.
 pin_flag() {
   local d=$1 pb pe s1b s1e s2b s2e
-  pb=$(ts_begin "$d/train-sp-par.log" p1); pe=$(ts_end "$d/train-sp-par.log" p1)
-  s1b=$(ts_begin "$d/train-sp-ser1.log" s1); s1e=$(ts_end "$d/train-sp-ser1.log" s1)
-  s2b=$(ts_begin "$d/train-sp-ser2.log" s2); s2e=$(ts_end "$d/train-sp-ser2.log" s2)
+  pb=$(ts_begin "$d/train-0-sp-par.log" p1); pe=$(ts_end "$d/train-0-sp-par.log" p1)
+  s1b=$(ts_begin "$d/train-1-sp-ser1.log" s1); s1e=$(ts_end "$d/train-1-sp-ser1.log" s1)
+  s2b=$(ts_begin "$d/train-2-sp-ser2.log" s2); s2e=$(ts_end "$d/train-2-sp-ser2.log" s2)
   if ! ts_all_numeric "$pb" "$pe" "$s1b" "$s1e" "$s2b" "$s2e"; then
     echo "NONNUMERIC stamps par=[$pb,$pe] ser1=[$s1b,$s1e] ser2=[$s2b,$s2e]"
     return 0
