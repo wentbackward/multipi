@@ -101,6 +101,35 @@ if [ "${MULTIPI_GATE_SCRUB_POLICY_SHIMS:-1}" != 0 ]; then
   export PATH
 fi
 
+# --- per-run temp directory (ticket #390) -------------------------------------------------
+# Every temp file the gate creates lives under this ONE directory, and the traps remove
+# it on EVERY terminal path — a normal exit, a dl_die, or a stop signal — so a killed
+# run (the fixture's --gate-timeout bound, ticket #340; an operator Ctrl-C) leaves
+# nothing behind in TMPDIR. Before this directory the gate's bare mktemp files survived
+# a timeout kill at unlucky timings, and the next run's cleanup tripped over them.
+# It sits AFTER the PATH scrub on purpose: a kill during the scrub finds no directory
+# yet (nothing to leak), and a kill after it sees the stable scrubbed PATH — a kill
+# mid-scrub would otherwise leave PATH half-assigned and the cleanup's rm unreachable
+# (review of #390). The pid-derived name is assigned BEFORE the traps and the mkdir:
+# a kill at ANY point after the traps are installed finds the variable set, so no
+# birth window can strand the directory. (A mktemp capture lags the creation by one
+# scheduling quantum — the very window this closes; a stale same-pid directory refuses
+# by name instead, and the mkdir's success itself proves coreutils is present, rm
+# included.) The traps answer every stop signal this script controls; SIGKILL cannot
+# be trapped — the timeout's KILL backstop fires only when TERM went unanswered for
+# the whole kill-after window, and no path below leaves TERM unanswered. The late
+# traps (check execution) replace these and route through gate_stop_runners, which
+# removes the same directory.
+GT_TMP=""
+# Invoked via the traps below (trap-by-name; shellcheck cannot trace it — the same
+# disable gate_stop_runners carries further down).
+# shellcheck disable=SC2329
+gt_remove_run_temp() { [ -n "$GT_TMP" ] && rm -rf "$GT_TMP"; }
+trap gt_remove_run_temp EXIT
+trap 'gt_remove_run_temp; exit 143' INT TERM HUP
+GT_TMP="${TMPDIR:-/tmp}/gate-train.$$"
+mkdir -m 700 "$GT_TMP" || dl_die "cannot create the gate's temp directory $GT_TMP — remove a stale one and rerun"
+
 dl_load_config required
 count=$(cfg_len checks)
 [ "$count" -gt 0 ] || dl_die "no \"checks\" in $DL_CONFIG"
@@ -169,7 +198,7 @@ if [ -n "$(cfg docs.prd "")" ]; then
     # stderr is a SEPARATE stream: the config parser's fallback warnings (console.warn)
     # must never pollute the resolved paths (the doctor's dec_err idiom, ticket #274 —
     # these two captures carried the 2>&1 pollution shape until ticket #292).
-    led_err=$(mktemp) || led_err=/dev/null
+    led_err=$(mktemp "$GT_TMP/lederr.XXXXXX") || led_err=/dev/null
     lprd=$(cd "$DL_ROOT" && node "$ledger_src/vars-cli.ts" path docs.prd 2>"$led_err")
     lrc=$?
     if [ "$lrc" -ne 0 ]; then
@@ -229,7 +258,7 @@ elif ! dec_src=$(dl_ext_src 2>/dev/null); then
 else
   # stderr is a SEPARATE stream: the config parser's fallback warnings (console.warn)
   # must never pollute the resolved path (the doctor's dec_err idiom).
-  dec_err=$(mktemp) || dec_err=/dev/null
+  dec_err=$(mktemp "$GT_TMP/decerr.XXXXXX") || dec_err=/dev/null
   dec_abs=$(cd "$DL_ROOT" && node "$dec_src/vars-cli.ts" path docs.decisions 2>"$dec_err"); dec_rc=$?
   if [ "$dec_rc" -ne 0 ]; then
     DECISIONS_MODE=error
@@ -424,7 +453,7 @@ resolve_decisions() {
   fi
   for ((i = 0; i < p; i++)); do printf '%s\n' "${a[$i]}"; done
   local seen drop btmp ctmp d cs cn
-  seen=$(mktemp); drop=$(mktemp); btmp=$(mktemp); ctmp=$(mktemp)
+  seen=$(mktemp "$GT_TMP/seen.XXXXXX"); drop=$(mktemp "$GT_TMP/drop.XXXXXX"); btmp=$(mktemp "$GT_TMP/btmp.XXXXXX"); ctmp=$(mktemp "$GT_TMP/ctmp.XXXXXX")
   # Seed the dedup map with the shared head: a tail entry the context ALREADY
   # carries in the prefix must not be re-appended (dedup against the context,
   # not only against the tails).
@@ -809,7 +838,7 @@ run_ledger_step() {
   fi
   if git cat-file -e "$DL_REMOTE/$DL_BASE:$LEDGER_REL" 2>/dev/null; then
     has_base=yes
-    base_file=$(mktemp) || { echo "ledger: cannot create a temporary file"; return 1; }
+    base_file=$(mktemp "$GT_TMP/ledgerbase.XXXXXX") || { echo "ledger: cannot create a temporary file"; return 1; }
     if ! git show "$DL_REMOTE/$DL_BASE:$LEDGER_REL" >"$base_file" 2>/dev/null; then
       rc2=1
     else
@@ -889,7 +918,7 @@ run_ledger_step() {
     if ! command -v gh >/dev/null 2>&1; then
       qcause="gh is not on PATH"
     else
-      errf=$(mktemp) || errf=/dev/null
+      errf=$(mktemp "$GT_TMP/gherr.XXXXXX") || errf=/dev/null
       if rows=$(gh issue list --state closed --limit 200 --json number,labels 2>"$errf"); then
         if [ -z "$rows" ]; then
           qcause="the tracker returned an empty body"
@@ -972,7 +1001,7 @@ for r in rows:
   else
     shape_ok=yes
     for ((shape_i = 0; shape_i < ${#stacked[@]}; shape_i++)); do
-      shape_tmp=$(mktemp) || { shape_ok=no; break; }
+      shape_tmp=$(mktemp "$GT_TMP/shape.XXXXXX") || { shape_ok=no; break; }
       shape_temps+=("$shape_tmp")
       if [ "$shape_i" -eq 0 ]; then
         if [ "$has_base" = yes ]; then
@@ -1057,7 +1086,7 @@ else
   # The selector's stderr is CAPTURED, not dropped: a stale/corrupt installed selector
   # crashes node, and the `*` fallback below names that crash (ticket #206 review round 2).
   # The mktemp-else-/dev/null fallback is the errf idiom of the ledger step above.
-  prose_sel_stderr=$(mktemp) || prose_sel_stderr=/dev/null
+  prose_sel_stderr=$(mktemp "$GT_TMP/prosesel.XXXXXX") || prose_sel_stderr=/dev/null
   prose_sel=$(node "$prose_src/prose-gate.ts" "$DL_REMOTE/$DL_BASE" 2>"$prose_sel_stderr")
   prose_selrc=$?
   prose_lines=()
@@ -1193,7 +1222,7 @@ run_decisions_step() {
     return 1
   fi
   local base_file head_file="$DECISIONS_REL" out
-  base_file=$(mktemp) || { echo "decisions: the check could not build its temp file"; return 1; }
+  base_file=$(mktemp "$GT_TMP/decbase.XXXXXX") || { echo "decisions: the check could not build its temp file"; return 1; }
   if ! git cat-file -e "$DL_REMOTE/$DL_BASE:$DECISIONS_REL" 2>/dev/null; then
     # Absent on the base: there is no old line to preserve, so every train line
     # is an append.
@@ -1302,8 +1331,8 @@ decisions_compact_ok() {
     case $date in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) date=0000-00-00 ;; esac
     printf '%s\t%s\n' "$date" "$f"
   done | LC_ALL=C sort -t$'\t' -k1,1 -k2,2 | cut -f2-)
-  comb=$(mktemp) || return 1
-  bfile=$(mktemp) || { rm -f "$comb"; return 1; }
+  comb=$(mktemp "$GT_TMP/comb.XXXXXX") || return 1
+  bfile=$(mktemp "$GT_TMP/bfile.XXXXXX") || { rm -f "$comb"; return 1; }
   dl_journal_index "$base_file" | cut -f3- >"$bfile"
   {
     while IFS= read -r f; do
@@ -1343,7 +1372,7 @@ fi
 # the set drains, in config order. Every check finishes before the result is decided,
 # and the report lines keep the config order and the old shape — the first failing
 # check in config order is named first.
-check_rc_dir=$(mktemp -d) || dl_die "cannot create the check rc directory"
+check_rc_dir=$(mktemp -d "$GT_TMP/rc.XXXXXX") || dl_die "cannot create the check rc directory"
 # The runner pids still in flight (indexed by check position, cleared once waited).
 # Every index starts bound: a serial check is never launched in the parallel phase,
 # and `set -u` refuses an unbound ELEMENT reference even on a declared array.
@@ -1443,13 +1472,15 @@ check_runner() {
   return 0
 }
 
-# gate_stop_runners — the gate's own stop: TERM every runner in flight (each forwards
-# to its check's group), give the escalation a moment, then KILL the runners left.
+# gate_stop_runners — the gate's own stop: remove the run's temp directory (ticket #390),
+# TERM every runner in flight (each forwards to its check's group), give the escalation
+# a moment, then KILL the runners left.
 # Cleared entries keep a recycled pid out of every kill. Invoked via the traps below
 # (shellcheck cannot trace trap-by-name).
 # shellcheck disable=SC2329
 gate_stop_runners() {
   trap - EXIT INT TERM HUP
+  rm -rf "$GT_TMP"
   local p any=""
   for p in ${check_pids[@]+"${check_pids[@]}"}; do
     [ -n "$p" ] && any=yes
