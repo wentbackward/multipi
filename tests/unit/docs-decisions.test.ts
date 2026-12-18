@@ -303,3 +303,62 @@ test("compaction fires only over the trigger and lands on the keep floor", () =>
 		assert.equal(readFileSync(journalPath, "utf8"), live, "the floor rerun leaves the journal byte-identical");
 	} finally { fx.cleanup(); }
 });
+
+// --- the keep guards (ticket #365, review-280 SHOULD FIX 1) -------------------------------
+// The two #280 guards that were verified by hand and never pinned.
+// The failure the reviewer named: a refactor drops the keep case block.
+// A malformed keep then feeds `$((count - keep))` as 0.
+// The move takes the WHOLE journal, the newest entry included — data loss
+// nothing in the suite would notice. The knob is read only over the trigger,
+// so both fixtures sit over the trigger with a newest-last journal.
+
+const THREE_ENTRY_JOURNAL = "# Decisions\n- 2026-01-01 — entry number 1.\n- 2026-01-02 — entry number 2.\n- 2026-01-03 — entry number 3.\n";
+
+test("a malformed decision_keep refuses rc 2 and writes nothing — the whole journal never moves", () => {
+	// One value per refusal alternative.
+	// 0 reads as 0 in the arithmetic — the whole journal would move.
+	// "abc" kills the arithmetic with an unpinned rc.
+	// "007" reads octal and miscomputes the floor.
+	// The refusal precedes any write, so --apply changes nothing;
+	// the byte-identity and no-archive assertions are the pin.
+	const malformed: [keep: unknown, why: string][] = [
+		[0, "reads as 0 in the arithmetic — the whole journal would move"],
+		["abc", "kills the arithmetic with an unpinned rc"],
+		["007", "reads octal and miscomputes the floor"],
+	];
+	for (const [keep, why] of malformed) {
+		const fx = cfgFor({}, { prose: { decision_entries: 2, decision_keep: keep } });
+		try {
+			const journalPath = path.join(fx.repo, "docs", "DECISIONS.md");
+			mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
+			writeFileSync(journalPath, THREE_ENTRY_JOURNAL);
+			const before = readFileSync(journalPath);
+			const r = runScript(DOCS_ARCHIVE_SH, fx.repo, ["journal", "--apply"]);
+			assert.equal(r.status, 2, `keep ${JSON.stringify(keep)} (${why}) must refuse: rc ${r.status} ${r.stdout} ${r.stderr}`);
+			assert.ok((r.stdout + r.stderr).includes("prose.decision_keep"), `the refusal names the knob: ${r.stdout} ${r.stderr}`);
+			assert.deepEqual(readFileSync(journalPath), before, `keep ${JSON.stringify(keep)}: the journal is byte-identical`);
+			assert.ok(!existsSync(path.join(fx.repo, "docs", "archive")), `keep ${JSON.stringify(keep)}: no archive is written`);
+		} finally { fx.cleanup(); }
+	}
+});
+
+test("decision_keep above the entry count is a no-op at rc 0 — the over-trigger journal stays byte-identical", () => {
+	// Trigger 2, the default keep 40, 3 entries: over the trigger but WITHIN the
+	// floor. The floor guard's diagnosis is the pin.
+	// Without the guard the run reaches the move arithmetic with a negative span.
+	// It exits 0 through the Standing-section catch-all — the same rc, a WRONG
+	// diagnosis, and the guard's clean no-op gone.
+	const fx = cfgFor({}, { prose: { decision_entries: 2, decision_keep: 40 } });
+	try {
+		const journalPath = path.join(fx.repo, "docs", "DECISIONS.md");
+		mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
+		writeFileSync(journalPath, THREE_ENTRY_JOURNAL);
+		const before = readFileSync(journalPath);
+		const r = runScript(DOCS_ARCHIVE_SH, fx.repo, ["journal", "--apply"]);
+		assert.equal(r.status, 0, `rc ${r.status}: ${r.stdout} ${r.stderr}`);
+		assert.ok(r.stdout.includes("within the keep floor"), `the no-op names the keep floor: ${r.stdout}`);
+		assert.ok(r.stdout.includes("nothing to move"), `the no-op reports nothing-to-move: ${r.stdout}`);
+		assert.deepEqual(readFileSync(journalPath), before, "the journal is byte-identical — the entry count is untouched");
+		assert.ok(!existsSync(path.join(fx.repo, "docs", "archive")), "no archive is written");
+	} finally { fx.cleanup(); }
+});
