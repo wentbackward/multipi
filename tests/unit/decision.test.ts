@@ -194,6 +194,49 @@ test("usage errors exit 2", () => {
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("text starting with a dash is refused as a pasted journal line — the prefix fix named, rc 2, journal byte-unchanged", () => {
+	// Regression prevented (#354): a child pastes the RENDERED journal line
+	// (`- <date> — #<n> …`) as the text and meets a bare "unknown option" that blames
+	// the option parser for a content mistake. The refusal must name the confusion —
+	// the writer adds the '- <date> — #<n>' prefix itself — so the retry is the right one.
+	const dir = makeRepo();
+	try {
+		const r = run(dir, ["add", "--ticket", "99", "- 2030-01-01 — #99 the rendered line"]);
+		assert.equal(r.status, 2, `rc 2: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /prefix/, "the refusal names the prefix the writer adds");
+		assert.equal(journal(dir), BASE_JOURNAL, "the file is byte-unchanged");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("word-split text is refused with the one-quoted-argument fix named, rc 2, journal byte-unchanged", () => {
+	// Regression prevented (#354): unquoted entry text word-splits into several
+	// positionals, and the bare argument count never says to QUOTE — a child can
+	// conclude the writer cannot take the text at all and hand-append instead. The
+	// refusal names the quoted form.
+	const dir = makeRepo();
+	try {
+		const r = run(dir, ["add", "--ticket", "99", "the", "fix", "rides", "the", "mandated", "path"]);
+		assert.equal(r.status, 2, `rc 2: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /quoted/i, "the refusal names the quoting fix");
+		assert.equal(journal(dir), BASE_JOURNAL, "the file is byte-unchanged");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a real ticket's recorded entry text appends via the writer — the #354 bypass-pressure canary", () => {
+	// Regression prevented (#354): a future tightening of the word budget or the prose
+	// rules starts refusing the journal's REAL entries — the exact pressure that drove
+	// the four hand-appends this ticket investigated. The text is ticket #340's real
+	// second entry, which review-340 proved passes checkDecisionEntry; it must keep
+	// appending clean through the writer.
+	const dir = makeRepo();
+	try {
+		const text = "The stress fixture bounds each gate run with timeout --kill-after, steered by --gate-timeout seconds, default 120. rc 124 or 137 counts as a flagged run with a named line. Reason: a wedged gate hung the diagnostic until an external kill. Alternative: a fixed internal bound with no flag — a test could not shorten it to prove termination.";
+		const r = run(dir, ["add", "--ticket", "340", text], { MULTIPI_DECISION_NOW: "2026-12-17" });
+		assert.equal(r.status, 0, `a real entry appends: ${r.stdout}${r.stderr}`);
+		assert.ok(journal(dir).endsWith(`- 2026-12-17 — #340 ${text}\n`), "the entry lands byte-exact");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a calendar-invalid seam date is rc 2 and leaves the journal byte-unchanged", () => {
 	// review-211 round 2 finding 1: the shape-only regex let `2026-13-45` through —
 	// a month-13 date sorts after every valid date, and the journal is append-only,

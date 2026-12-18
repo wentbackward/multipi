@@ -51,13 +51,27 @@ for (let i = 1; i < argv.length; i++) {
 		ticket = v;
 		ticketSeen++;
 		i++;
-	} else if (a.startsWith("-")) usage(`unknown option: ${a}`);
-	else rest.push(a);
+	} else if (a.startsWith("-")) {
+		// A token carrying a space is never an option (options are single words). The
+		// predictable shape is a RENDERED journal line pasted as the text (#354): the
+		// bare "unknown option" blamed the option parser for a content mistake and a
+		// child walked away. The refusal names the prefix the writer adds itself.
+		if (/\s/.test(a)) {
+			usage(`unknown option: ${a} — an option never carries a space. A journal line beginning "- " is entry text: pass it without that prefix — the writer adds it`);
+		}
+		usage(`unknown option: ${a}`);
+	} else rest.push(a);
 }
 if (ticketSeen > 1) usage("--ticket appears more than once");
 if (ticket === null) usage("missing --ticket");
 if (!/^[1-9][0-9]*$/.test(ticket)) usage(`--ticket must be a positive decimal, got: ${ticket}`);
-if (rest.length !== 1) usage("exactly one <text> argument is required");
+if (rest.length === 0) usage("exactly one <text> argument is required");
+if (rest.length > 1) {
+	// Word-split text (#354): the shell split ONE intended argument into pieces, and
+	// the bare argument count never said to QUOTE — a child can conclude the writer
+	// cannot take the text at all. The refusal names the quoted form.
+	usage(`${rest.length} text arguments given — the entry text is ONE quoted argument (the shell word-split it)`);
+}
 if (/[\r\n]/.test(rest[0])) usage("the text must be a single line — one entry, one line");
 const text = rest[0].trim();
 if (text === "") usage("empty text");
