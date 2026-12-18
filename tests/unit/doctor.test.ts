@@ -63,10 +63,15 @@ function makeFx(withFakeGh: boolean): string {
 	return dir;
 }
 
-function fxEnv(fx: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+/**
+ * The env keys the doctor fixture needs, and nothing else. The ambient spread
+ * let a stray export leak in: MULTIPI_CONFIG alone redirects every script's
+ * config resolution (tickets #320, #331). Pinning the keys keeps the fixture
+ * hermetic in both directions.
+ */
+function fxEnv(fx: string): NodeJS.ProcessEnv {
 	const bin = path.join(fx, "bin");
 	return {
-		...process.env,
 		PATH: (existsSync(bin) ? `${bin}:` : "") + SCRUBBED_PATH,
 		MULTIPI_HOME: path.join(fx, "home"),
 		MULTIPI_LOCK_DIR: path.join(fx, "locks"),
@@ -75,15 +80,43 @@ function fxEnv(fx: string, extra: Record<string, string> = {}): NodeJS.ProcessEn
 		GH_REPO: "",
 		MULTIPI_CHILD: "",
 		MULTIPI_DECISION_NOW: "",
-		...extra,
 	};
 }
 
-function runDoctor(fx: string, args: string[], extra: Record<string, string> = {}) {
+function runDoctor(fx: string, args: string[]) {
 	return spawnSync("bash", [DOCTOR, ...args], {
-		cwd: path.join(fx, "repo"), encoding: "utf8", env: fxEnv(fx, extra), timeout: 120_000,
+		cwd: path.join(fx, "repo"), encoding: "utf8", env: fxEnv(fx), timeout: 120_000,
 	});
 }
+
+// --- fixture env hygiene (ticket #331) -------------------------------------------------
+
+/**
+ * Regression prevented: a stray MULTIPI_CONFIG in the ambient environment
+ * redirects config resolution. doctor.sh reads MULTIPI_CONFIG before the
+ * repo's .devloop.json. The fxEnv spread carries the poison into the child.
+ * Pinning the keys keeps the run hermetic (#320's pattern, extended here).
+ * The test restores the prior value, so the fixture leaks nothing out.
+ */
+test("a stray MULTIPI_CONFIG in the ambient environment cannot hijack the doctor run", () => {
+	const fx = makeFx(false);
+	const prior = process.env.MULTIPI_CONFIG;
+	const poison = path.join(fx, "hijacked.devloop.json");
+	writeFileSync(poison, "{ not json at all\n");
+	process.env.MULTIPI_CONFIG = poison;
+	try {
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), "{}");
+		const r = runDoctor(fx, []);
+		const out = r.stdout + r.stderr;
+		// The hijack signature: the resolved config points at the poisoned file.
+		assert.ok(!out.includes(poison), `the stray env key hijacked the run: ${out}`);
+		assert.ok(out.includes(path.join(fx, "repo", ".devloop.json")), `the repo config was not the one read: ${out}`);
+	} finally {
+		if (prior === undefined) delete process.env.MULTIPI_CONFIG;
+		else process.env.MULTIPI_CONFIG = prior;
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
 
 /** n dated journal entries in the dl_journal_index grammar (oldest first). */
 function journal(n: number): string {
