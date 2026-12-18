@@ -79,16 +79,22 @@ git checkout -q main
 # check out of the parallel set (it runs alone). The pins prove the behaviours with LOG
 # TIMESTAMPS: two checks overlap, a red check reddens the train while the others finish,
 # and a serial check runs alone. A stalled check (stall_minutes) is stopped without
-# stopping the others. tstamp.sh stamps begin/end epoch millis around a sleep; it rides
-# the fixture branch, so the stacked train top carries it.
+# stopping the others. tstamp.sh stamps begin/end monotonic millis around a sleep; it rides
+# the fixture branch, so the stacked train top carries it. The stamp source is
+# /proc/uptime, not date: wall-clock stamps inverted under CPU load (#327) and reddened
+# serialized runs. The pin compares intervals, so the source is transparent to it.
 git checkout -q -B feat/288-parallel origin/main
 echo parallel-fixture >>src.txt && git commit -q -am "feat: parallel-gate fixture (Refs #288)"
 cat >tstamp.sh <<'EOF'
 #!/usr/bin/env bash
-# tstamp.sh LABEL SECONDS — begin/end epoch millis around a sleep (the overlap proof).
-echo "begin $1 $(date +%s%3N)"
+# tstamp.sh LABEL SECONDS — begin/end stamps around a sleep (the overlap proof).
+# Stamps are CLOCK_BOOTTIME millis from /proc/uptime: kernel-formatted, monotonic.
+# date +%s%3N read a clock that could run backwards under load — a later stamp up to
+# ~900 ms behind an earlier one (#327). Resolution 10 ms, ample for 2 s windows.
+stamp() { awk '{ printf "%d", $1 * 1000; exit }' /proc/uptime; }
+echo "begin $1 $(stamp)"
 sleep "$2"
-echo "end $1 $(date +%s%3N)"
+echo "end $1 $(stamp)"
 EOF
 # The stall victim's sleeper: a UNIQUE script name, so the orphan check below can
 # match the fixture's own processes and never a foreign sleep on a shared box.
@@ -175,6 +181,8 @@ grep -q "^end g1" "$logs288/train-gb-mid.log" &&
   fail "the green check did not finish beside the red one"
 
 # (c) SERIAL ALONE — serial checks never share the machine with any other check.
+# The stamps are monotonic (#327): date-based stamps inverted under load and reddened
+# correct serialized runs; the launch path was never the racer.
 cat >.devloop.json <<'EOF'
 {
   "base_branch": "main",
@@ -242,7 +250,10 @@ fi
   fail "the gate took ${dur288}s — the stall guard did not fire near the bound"
 
 # (e) HEAVY SLOTS HOLD — two heavy checks on ONE slot serialize through heavy.sh: the
-# second cannot begin before the first ends (the lock, not luck, orders them).
+# two runs NEVER OVERLAP (the lock, not luck, orders them). Which run takes the slot first
+# is a race — under load hv-b can grab it first (#323, the #313 gate reddened a correct
+# run this way). Acquisition order is not the contract; non-overlap is. The assertion
+# accepts EITHER order; the slot-line greps below prove the lock path order-independently.
 cat >.devloop.json <<'EOF'
 {
   "base_branch": "main",
@@ -260,10 +271,11 @@ rc=$?
 expect "the heavy fixture gates green on one slot" "0" "$rc"
 h1b=$(ts_begin "$logs288/train-hv-a.log" h1); h1e=$(ts_end "$logs288/train-hv-a.log" h1)
 h2b=$(ts_begin "$logs288/train-hv-b.log" h2); h2e=$(ts_end "$logs288/train-hv-b.log" h2)
-if ts_all_numeric "$h1b" "$h1e" "$h2b" "$h2e" && [ "$h2b" -ge "$h1e" ]; then
-  pass "heavy checks serialize through the slot (one slot: the second starts after the first ends)"
+if ts_all_numeric "$h1b" "$h1e" "$h2b" "$h2e" &&
+  { [ "$h2b" -ge "$h1e" ] || [ "$h1b" -ge "$h2e" ]; }; then
+  pass "heavy checks serialize through the slot (one slot: the two runs never overlap, either order)"
 else
-  fail "heavy checks did not serialize: a=[$h1b,$h1e] b=[$h2b,$h2e]"
+  fail "heavy checks overlapped on one slot: a=[$h1b,$h1e] b=[$h2b,$h2e]"
 fi
 grep -qF "slot 1/1 acquired" "$logs288/train-hv-a.log" &&
   pass "the first heavy check took its slot through heavy.sh" ||
