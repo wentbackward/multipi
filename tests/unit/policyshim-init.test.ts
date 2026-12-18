@@ -13,7 +13,7 @@
 // only the structural repo-scope rules decide: self passes, foreign denies.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,12 +33,18 @@ interface Harness {
 	selfTree: string;
 	/** The stand-in's argv log; its mere existence proves the real binary was reached. */
 	callsLog: string;
+	/** The spy driver's argv log; set only in driverSpy mode — the resolved --target
+	 * surface (tail #345). Absent otherwise. */
+	spyLog?: string;
 	run(args: string[], cwd: string, extraEnv?: NodeJS.ProcessEnv): { status: number; stdout: string; stderr: string };
 	cleanup(): void;
 }
 
-/** Build one armed fixture install with a seam stand-in for the real git. */
-function armedHarness(): Harness {
+/** Build one armed fixture install with a seam stand-in for the real git. With
+ * `driverSpy`, the fixture's copied policydriver.ts is REPLACED by a spy that logs every
+ * argv the shim builds and answers ALLOW — the shim crosses a file boundary to reach the
+ * evaluator, so its argv (every resolved --target included) is observable there. */
+function armedHarness(opts: { driverSpy?: boolean } = {}): Harness {
 	const dir = mkdtempSync(path.join(tmpdir(), "multipi-unit-shim335-"));
 	const foreign = mkdtempSync(path.join(tmpdir(), "multipi-unit-shim335-for-"));
 	const root = path.join(dir, "install");
@@ -54,6 +60,13 @@ function armedHarness(): Harness {
 	// Only the structural repo-scope rules decide here.
 	writeFileSync(path.join(root, ".devloop.json"), "{}\n");
 	writeFileSync(path.join(root, "permissions.json"), JSON.stringify({ permissions: { deny: [], allow: [], ask: [] } }));
+	const spyLog = path.join(dir, "driver-argv.log");
+	if (opts.driverSpy) {
+		writeFileSync(
+			path.join(root, ".pi", "extensions", "multipi-devloop", "src", "policydriver.ts"),
+			`import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(spyLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");\nconsole.log("ALLOW");\n`,
+		);
+	}
 	const selfTree = path.join(root, "proj");
 	mkdirSync(selfTree);
 	// The fixture root must BE a repo: the driver's loadConfig resolves the config through
@@ -78,6 +91,7 @@ function armedHarness(): Harness {
 		foreign,
 		selfTree,
 		callsLog,
+		spyLog: opts.driverSpy ? spyLog : undefined,
 		run(args, cwd, extraEnv = {}) {
 			const r = spawnSync(BASH, [shimPath, ...args], {
 				cwd,
@@ -163,6 +177,35 @@ test("an init target behind a symlinked ancestor is physicalized: the symlink es
 		const r = h.run(["init", "link/proj"], h.selfTree);
 		assertForeignDeny(h, r);
 		assert.ok(!existsSync(path.join(h.foreign, "proj")), "the escape must not create anything under the symlink target");
+	} finally {
+		h.cleanup();
+	}
+});
+
+test("the physicalized init target keeps ONE leading slash at root and an intact join below an existing ancestor (#345)", () => {
+	// review-335 SHOULD FIX, reproduced: an ALL-ABSENT path walked up to root and re-added
+	// root's separator, so the resolved target came out //absent/x/y. The verdict never
+	// noticed — the driver's path.resolve collapses the double slash — but the target string
+	// IS the contract handed to the evaluator, and it must be a plain absolute path.
+	// Observation surface: the spy driver at the shim's file-boundary seam logs every
+	// --target the shim resolved (no source grep, no verdict-surface proxy).
+	const h = armedHarness({ driverSpy: true });
+	try {
+		const absent = path.join("/", "multipi-345-absent-tail", "x", "y");
+		const r1 = h.run(["init", absent], h.selfTree);
+		assert.equal(r1.status, 0, `the spy answers ALLOW — the call must ride through: ${r1.stderr}`);
+		// Control leg: the join below an EXISTING ancestor must stay intact — the fix must
+		// not eat a legitimate separator. Compare against the PHYSICAL selfTree (the shim
+		// resolves through pwd -P).
+		const r2 = h.run(["init", "nested-deep"], h.selfTree);
+		assert.equal(r2.status, 0, `the spy answers ALLOW — the call must ride through: ${r2.stderr}`);
+		const lines = readFileSync(h.spyLog!, "utf8").trim().split("\n").map((l) => JSON.parse(l as string) as string[]);
+		const targets = lines.flatMap((a) => a.flatMap((x, i) => (x === "--target" && i + 1 < a.length ? [a[i + 1] as string] : [])));
+		assert.deepEqual(
+			targets.sort(),
+			[absent, path.join(realpathSync(h.selfTree), "nested-deep")].sort(),
+			`the resolved targets must carry one leading slash at root and an intact join below an existing ancestor`,
+		);
 	} finally {
 		h.cleanup();
 	}
