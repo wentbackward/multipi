@@ -1097,7 +1097,11 @@ if (!cfg || cfg.prose === false) {
           if [ "$dec_n" -gt "$dec_trigger" ]; then
             dec_keep=$(cfg prose.decision_keep 40)
             case $dec_keep in
-              "" | *[!0-9]* | 0) dec_keep_note="" ;;
+              # The canonical-form check mirrors docs-archive (ticket #366).
+              # A leading-zero value is refused there, so the line never
+              # advertises it as the floor. It would promise a move the gate
+              # can never make.
+              "" | *[!0-9]* | 0*) dec_keep_note="" ;;
               *) dec_keep_note=" ($dec_keep)" ;;
             esac
             echo "info decisions: compact — $dec_n entries over the prose.decision_entries trigger ($dec_trigger) — the gate compacts to prose.decision_keep$dec_keep_note on the next train"

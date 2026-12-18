@@ -130,6 +130,8 @@ Both `devloop_status` and `scripts/multipi-board.sh` count the over-budget repor
 
 **Journal compaction (ticket #212; hysteresis #280).** `devloop_status` prints the line `decisions: compact — <n> entries over the prose.decision_entries trigger (<b>): the gate compacts to prose.decision_keep (<k>) on the next train` when the journal's entries pass the trigger (default 100). `scripts/doctor.sh` prints the same information line (`info decisions: compact …`). Neither surface ever blocks: the doctor's rc and ready count are unchanged, the status line never names a ticket, and `prose: false` suppresses both. The GATE compacts: `gate-train.sh` runs `scripts/docs-archive.sh journal --apply` on the stacked train when it is over the trigger — ONE extra commit before the checks (§14). The move lands at the `prose.decision_keep` FLOOR (default 40), and the gate's `decisions` check verifies the reconstruction (§14). The devloop skill never raises a compaction ticket; it raises a Standing decisions summary ticket only after every third compaction archive file.
 
+The doctor shows the `(<k>)` floor only for a canonical `prose.decision_keep` (ticket #366). A leading-zero value is refused by docs-archive. The line omits the floor instead of promising a refused move.
+
 Every `devloop_*` call is bounded by `orchestrator.tool_timeout_minutes` (default 45 min;
 `MULTIPI_TOOL_TIMEOUT_MS` overrides, 0 disables): on expiry the call RESOLVES with a
 reconciliation error text — it never rejects and never hangs; abandoned side effects (a spawned
@@ -1457,6 +1459,10 @@ entries. OVER the `prose.decision_entries` trigger (default 100) it runs
 commits ONE extra commit before every check. The train-<last> ref and the record's gated
 head follow the commit, so merge-train replays and merges it with the last branch. The
 compaction reaches main without a ticket, ever.
+
+The commit stages the journal and archive paths wholesale. An uncommitted journal edit
+left by `gate_setup` rides along into the compaction commit. That operator setup is
+pathological; the `decisions` leg verifies the reconstruction either way (ticket #366).
 
 The built-in `decisions` step then verifies the reconstruction exactly as it verifies a
 branch-carried compaction. A failed compaction reddens the train: `compact` joins the

@@ -21,7 +21,9 @@ import { fileURLToPath } from "node:url";
  *   - the --fix pass removing a dispatch entry a concurrent writer added between the
  *     plan read and the lock WITHOUT reporting it (review-282 nit 1);
  *   - a killed fix pass leaving a .fixtmp.<pid> file in the notes dir (review-282 nit 2):
- *     the dead-pid sweep must take the stale file and leave a LIVE process's file alone.
+ *     the dead-pid sweep must take the stale file and leave a LIVE process's file alone;
+ *   - the compact line advertising a non-canonical keep floor, e.g. "(009)", that
+ *     docs-archive refuses outright (review-280 nit, ticket #366).
  * The gate-train legs (archive-skip under DECISIONS_MODE=error, ledger error naming)
  * live in tests/smoke.sh — the artifact the gate invokes.
  */
@@ -182,6 +184,34 @@ test("the compact line trips strictly past the default trigger: at 100 silent, a
 		writeFileSync(path.join(fx, "repo", "docs", "DECISIONS.md"), journal(101));
 		const over = runDoctor(fx, []);
 		assert.ok((over.stdout + over.stderr).includes("info decisions: compact"), `the journal one past the trigger printed no compact line: ${(over.stdout + over.stderr).slice(0, 400)}`);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+// --- the keep annotation mirrors docs-archive's canonical form (review-280 nit, #366) ----
+
+test("the compact line shows no keep floor for a non-canonical decision_keep", () => {
+	// Regression prevented: doctor printing "compacts to prose.decision_keep (009)"
+	// while docs-archive refuses the value outright. The line would promise a move
+	// the gate can never make. The canonical-form check now mirrors docs-archive.
+	const fx = makeFx(false);
+	try {
+		mkdirSync(path.join(fx, "repo", "docs"), { recursive: true });
+		writeFileSync(path.join(fx, "repo", "docs", "DECISIONS.md"), OVER_BUDGET);
+		const compactLine = (out: string): string =>
+			out.split("\n").find((l) => l.includes("info decisions: compact")) ?? "";
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), JSON.stringify({ prose: { decision_keep: "009" } }));
+		const lead = runDoctor(fx, []);
+		const leadLine = compactLine(lead.stdout + lead.stderr);
+		assert.notEqual(leadLine, "", `the over-trigger journal printed no compact line: ${(lead.stdout + lead.stderr).slice(0, 400)}`);
+		assert.ok(!leadLine.includes("(009)"), `the non-canonical keep rode the line as the floor: ${leadLine}`);
+		// The other arm: a canonical keep still rides the line, so the mirror cannot
+		// regress into dropping the annotation for every value.
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), JSON.stringify({ prose: { decision_keep: "40" } }));
+		const canon = runDoctor(fx, []);
+		const canonLine = compactLine(canon.stdout + canon.stderr);
+		assert.ok(canonLine.includes("(40)"), `the canonical keep lost its annotation: ${canonLine}`);
 	} finally {
 		rmSync(fx, { recursive: true, force: true });
 	}
