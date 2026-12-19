@@ -1009,9 +1009,12 @@ fixture pins in `DENIED oneshot:foreign-repo` under the armed PATH. Its P3 secti
 explicitly, per invocation, on its own fixture's shim dir.
 
 The unit fixture harness (`tests/fixtures.ts`) applies the same scrub at import (ticket #369):
-every fixture git call inherits the scrubbed PATH. `scripts/multipi-approve` mints
-single-use ask-tokens (TTL from `policy.token_ttl_minutes`; `MULTIPI_APPROVE_NOW_MS` is the
-issuing-clock test seam). Honest limits are documented in the permission-policy spec §9.
+every fixture git call inherits the scrubbed PATH. `tests/hygiene.sh` applies the same scrub
+before its first git call (ticket #415). An armed local run had the session's shim deny the
+script-mode fixture's `git init`, reddening two legs. The gate's own scrub hid it from CI.
+`scripts/multipi-approve` mints single-use ask-tokens (TTL from `policy.token_ttl_minutes`;
+`MULTIPI_APPROVE_NOW_MS` is the issuing-clock test seam). Honest limits are documented in the
+permission-policy spec §9.
 
 **Ask consumption** (ticket #225): both layers consult the token store on every ask verdict,
 before blocking. A live token for the asking rule passes the call and is consumed, singleshot.

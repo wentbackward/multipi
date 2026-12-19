@@ -5,6 +5,22 @@
 # (ticket #201). Offline. Run: bash tests/hygiene.sh
 set -u
 plugin=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+# Authority separation (tickets #70/#151/#369; this suite by #415): a dogfood session
+# arms PATH with the policy-shims dir, and the session's git shim denies the script-mode
+# fixture's raw `git init` — DENIED oneshot:foreign-repo (rc 126) — so the fixture legs
+# died from an armed local run. The gate scrubs PATH itself, so CI never saw the gap.
+# Apply the SAME rule before the first git call: drop every PATH entry whose git or gh
+# is an interpreted script. Unconditional and seam-free, like the smoke entry (#151) and
+# the unit harness (#369); MULTIPI_GATE_SCRUB_POLICY_SHIMS stays gate-owned. No named
+# empty-PATH error here either: an emptied PATH lacks the coreutils these lines already
+# ran, so the guard would be dead code (the #151 reasoning).
+# shellcheck disable=SC1091 # the sourced library is checked on its own in scripts/;
+# this suite reaches it through $plugin at run time.
+. "$plugin/scripts/lib/common.sh"
+PATH="$(dl_scrub_policy_shims "$PATH")"
+export PATH
+
 work=$(mktemp -d "${TMPDIR:-/tmp}/multipi-hygiene.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
