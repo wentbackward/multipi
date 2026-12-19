@@ -39,12 +39,18 @@ The plugin (scripts, extension, agents, skills, templates) lives in the multipi 
 It copies: `scripts/` (versioned in the target), `.pi/extensions/multipi-devloop/`,
 `.pi/agents/`, `.pi/skills/devloop*/`. Re-runnable; it syncs from the plugin. Commit the copied
 `scripts/` (they are part of the project now); `.pi/` follows the repo's existing policy for it.
+The run ends by writing `.pi/MULTIPI-STAMP` in the target — the source commit oid, the UTC
+install time and the installer version. It is the provenance record `doctor.sh` reads; see
+"Upgrading an installed repo" below.
 
 Dependency note: the extension imports `typebox` and `@earendil-works/pi-coding-agent`. When the
 target is not the multipi repo itself, add them as devDependencies so pi can resolve them from the
 project: `npm i -D typebox @earendil-works/pi-coding-agent` (or the target's equivalent).
 
-## 4. Write `.devloop.json` (committed)
+## 4. Write `.devloop.json` (committed) — first install only
+
+First install only: an upgrade keeps the target's `.devloop.json` — the installer never
+touches it (see "Upgrading an installed repo" below).
 
 Start from the installed template (`.pi/templates/devloop.json` or the plugin's `templates/`) and fill
 only what differs. Required for a functioning gate: `base_branch`, `remote`, `fast_check`,
@@ -62,7 +68,10 @@ ticket-area labels (ticket #134: `dl/area/extension`, `dl/area/smoke`, `dl/area/
 self-heal — on a fresh install, `gh label create` each area label you will use so the first
 labelled ticket does not fail.
 
-## 5. Wire the repo docs
+## 5. Wire the repo docs — first install only
+
+First install only: an upgrade keeps the wired docs as they are (see "Upgrading an
+installed repo" below).
 
 - AGENTS.md: add a short "Dev loop" section pointing at `.devloop.json` and the `devloop` skill
   ("work through the open tickets with the devloop skill"). Keep it three lines — the skill carries
@@ -90,3 +99,21 @@ labelled ticket does not fail.
 
 Done. Hand back to the `devloop` skill: it creates the tickets from the spec and keeps the loop
 turning.
+
+## Upgrading an installed repo
+
+An upgrade is a re-run of the installer, not a re-setup. Steps 4 and 5 (write `.devloop.json`,
+wire the repo docs) are first-install only: an upgrade keeps the target's config and docs.
+
+1. Re-run the installer from the new source: `<plugin>/scripts/install.sh <target-repo>`.
+   Every copy is overwritten. The run ends by rewriting `.pi/MULTIPI-STAMP` in the target:
+   the source commit oid, the install time and the installer version.
+2. Run `<target>/scripts/doctor.sh`. The provenance NOTE names the stamped oid and the install
+   time. When the doctor can resolve the upstream source (`MULTIPI_SOURCE`, or a sibling
+   `multipi` clone beside the target), it names both oids and the gap, so a stale install is
+   visible without a diff. The note is advisory: it never fails the run.
+3. Dogfood repos (the target keeps the plugin source): run the target's mirror sweep — the
+   install-sync test (`node --test tests/unit/installsync.test.ts` in multipi) — so the
+   installed `.pi/` copies cannot lag the sources.
+4. Read what changed since the stamped oid: `git log --oneline <stamped-oid>..HEAD` in the
+   source repo, with `docs/SPEC.md` and `docs/DECISIONS.md` as the contract record.
