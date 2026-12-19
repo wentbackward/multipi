@@ -16,6 +16,14 @@
 #
 # Exit: 0 all merged, 2 usage/config, 3 replay conflict, 4 tree differs from the gated one (re-gate),
 # 5 notes file missing, 6 branch changed since the gate, 7 PR not merged, 8 not gated green.
+#
+# The squash subject (ticket #430) is chosen here, never inherited from the squashed
+# commit: the PR title (the notes file's first line — the branch's Conventional subject
+# by the child protocol), or the branch's own first (oldest) non-synthesis commit subject
+# when the title is absent or WEARS the gate's "stack: … (gate step)" synthesis, or —
+# when a resumed run's remote head is already the synthesis and the title wears it too —
+# the notes file's first line again, the title's own source, which survives the push.
+# The PR-number suffix the merge log carries is composed here, so it survives every service.
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -93,6 +101,9 @@ done
 previous=$(awk '$4 == "merged" {b = $1} END {print b}' "$train_file")
 for branch in "$@"; do
   read -r _ source_head gated _ <<<"$(awk -v b="$branch" '$1 == b' "$train_file")"
+  # Per branch, NOT the preflight's leftover value: the notes path feeds the squash
+  # subject's third fallback below, and a stale $note would read the WRONG branch's file.
+  note=$(dl_note_file "$branch") || dl_die "cannot resolve notes_dir"
   cd "$gate" || exit 2
   git fetch -q --prune "$DL_REMOTE" || dl_die "git fetch $DL_REMOTE failed"
   [ "$(git rev-parse "train-$branch" 2>/dev/null)" = "$gated" ] ||
@@ -101,6 +112,16 @@ for branch in "$@"; do
     echo "MERGE $branch changed on $DL_REMOTE since the gate: re-gate it"
     exit 6
   fi
+  # The branch's OWN first (oldest) commit subject that is not the gate's stack
+  # synthesis (ticket #430). Read it NOW: the replay push below replaces
+  # <remote>/<branch> with the synthesized head, and a resumed run sees only that.
+  own_subject=""
+  while IFS= read -r subj; do
+    case $subj in
+      "stack: "*" as one net-delta commit (gate step)") continue ;;
+      *) own_subject=$subj; break ;;
+    esac
+  done < <(git log --reverse --format=%s "$DL_REMOTE/$DL_BASE..$DL_REMOTE/$branch" 2>/dev/null)
   if [ -z "$previous" ]; then
     from=$(git merge-base "train-$branch" "$DL_REMOTE/$DL_BASE")
   else
@@ -133,7 +154,35 @@ for branch in "$@"; do
   cd "$DL_ROOT" || exit 2
   "$scripts_dir/open-pr.sh" "$branch" >/dev/null || { echo "MERGE could not open the PR for $branch"; exit 7; }
   sleep "${MULTIPI_GH_SETTLE_SECONDS:-3}"
-  gh pr merge "$branch" "--$merge_method" --match-head-commit "$head" >/dev/null 2>&1
+  # The squash subject (ticket #430): never the synthesized stack commit's. The PR
+  # title carries the branch's Conventional subject by construction — the notes
+  # file's first line, which open-pr.sh feeds the PR. A missing title, or one that
+  # WEARS the synthesis, falls back to the branch's own first non-synthesis subject
+  # (computed above, before the replay push replaced it). A RESUMED run can exhaust
+  # both: its remote head is already the synthesis, so no branch-side subject survives.
+  # The third fallback is the notes file's first line — the title's own source, which
+  # survives the push. The service default is no contract: #429's squash took the
+  # synthesized subject off a one-commit PR head.
+  subject=""
+  if [ "$merge_method" = squash ]; then
+    pr_title=$(gh pr view "$branch" --json title --jq .title 2>/dev/null || true)
+    pr_number=$(gh pr view "$branch" --json number --jq .number 2>/dev/null || true)
+    case $pr_title in
+      "" | "stack: "*" as one net-delta commit (gate step)")
+        subject=$own_subject
+        if [ -z "$subject" ] && [ -f "$note" ]; then
+          # Strip a leading "#" exactly as open-pr.sh does, so both sources yield
+          # the same title.
+          subject=$(head -n 1 "$note" | sed -E 's/^[[:space:]]*#+[[:space:]]*//')
+        fi
+        ;;
+      *) subject=$pr_title ;;
+    esac
+    [ -n "$subject" ] && [ -n "$pr_number" ] && subject="$subject (#$pr_number)"
+  fi
+  merge_cmd=(gh pr merge "$branch" "--$merge_method" --match-head-commit "$head")
+  [ -n "$subject" ] && merge_cmd+=(--subject "$subject")
+  "${merge_cmd[@]}" >/dev/null 2>&1
   state=""
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     state=$(gh pr view "$branch" --json state --jq .state 2>/dev/null)

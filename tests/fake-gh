@@ -23,7 +23,10 @@
 #
 # Supported surface (everything the multipi scripts and extension call):
 #   auth status
-#   pr view <branch> [--json state]        0 open, 1 none
+#   pr view <branch> [--json <fields>] [--jq .<field>]   0 open, 1 none
+#     The bare form is the existence probe (silent, the rc is the answer). With
+#     --json, of number/title/state only the named fields are emitted; --jq .<field>
+#     extracts the raw value (the shape the merge scripts query).
 #   pr list --head <branch> --json state   0 always ([] when no PR)
 #     --json number round-trips offline too: PRs are allocated numbers at create (starting at
 #     100, persisted in <dir>/pr-seq) — a stand-in of the real CLI's numbering.
@@ -31,7 +34,10 @@
 #     WITHOUT --state only OPEN PRs are listed — a MERGED PR is invisible
 #     unless the caller asks for all (or merged).
 #   pr create --head B --title T [--body-file F]
-#   pr merge|squash-merge <branch> [--match-head-commit SHA]
+#   pr merge|squash-merge <branch> [--match-head-commit SHA] [--subject TEXT]
+#     --subject is the squash commit's subject, passed through verbatim (the real
+#     CLI's contract); without it the PR title is the message. merge-train.sh
+#     composes the subject itself (ticket #430), so the fake never guesses a default.
 #   issue create (--title T [--body B]|<title> [body])   prints issue URL (both forms:
 #     the FLAG form is the real CLI's contract (positionals are rejected by `gh`);
 #     the positional form is kept for the shell-driven smoke lines)
@@ -223,10 +229,35 @@ case "${1:-} ${2:-}" in
     ;;
   "pr view")
     branch=$3
+    shift 3
+    json="" jq_filter=""
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --json) json=$2; shift 2 ;;
+        --jq) jq_filter=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
     [ -f "$dir/$(key "$branch").state" ] || exit 1
-    case "${5:-}" in
-      state) cat "$dir/$(key "$branch").state" ;;
-    esac
+    st=$(sed -n 1p "$dir/$(key "$branch").state")
+    # The bare form is the existence probe: silent success, the rc is the answer.
+    [ -n "$json" ] || exit 0
+    num=$(sed -n 1p "$dir/$(key "$branch").number" 2>/dev/null)
+    ttl=$(sed -n 1p "$dir/$(key "$branch").title" 2>/dev/null)
+    if [ -n "$jq_filter" ]; then
+      case $jq_filter in
+        .number) printf '%s\n' "$num" ;;
+        .title) printf '%s\n' "$ttl" ;;
+        .state) printf '%s\n' "$st" ;;
+        *) printf 'null\n' ;;
+      esac
+      exit 0
+    fi
+    obj=""
+    case ",$json," in *,number,*) [ -n "$num" ] && obj="\"number\":$num" ;; esac
+    case ",$json," in *,title,*) obj="${obj:+$obj,}\"title\":\"$(jesc "$ttl")\"" ;; esac
+    case ",$json," in *,state,*) obj="${obj:+$obj,}\"state\":\"$st\"" ;; esac
+    printf '{%s}\n' "$obj"
     ;;
   "pr create")
     shift 2
@@ -254,8 +285,15 @@ case "${1:-} ${2:-}" in
     branch=$3
     [ -f "$dir/$(key "$branch").merge-hold" ] && { echo "fake gh: merge held for $branch" >&2; exit 1; }
     origin=$(git remote get-url origin)
-    expected=""
-    [[ " $* " == *" --match-head-commit "* ]] && expected=$(printf '%s\n' "$@" | grep -A1 -- --match-head-commit | tail -1)
+    expected="" subject=""
+    shift 3
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --match-head-commit) expected=$2; shift 2 ;;
+        --subject|-t) subject=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
     work=$(mktemp -d)
     git clone -q "$origin" "$work/clone"
     (
@@ -264,7 +302,11 @@ case "${1:-} ${2:-}" in
       [ -z "$expected" ] || [ "$(git rev-parse "origin/$branch" 2>/dev/null)" = "$expected" ] ||
         { echo "fake gh: head moved" >&2; exit 1; }
       git merge -q --squash "origin/$branch" >/dev/null
-      git commit -q -m "$(cat "$dir/$(key "$branch").title")"
+      if [ -n "$subject" ]; then
+        git commit -q -m "$subject"
+      else
+        git commit -q -m "$(cat "$dir/$(key "$branch").title")"
+      fi
       git push -q origin HEAD:main
     ) || { rm -rf "$work"; exit 1; }
     rm -rf "$work"

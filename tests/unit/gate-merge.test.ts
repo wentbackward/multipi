@@ -3,7 +3,7 @@ import test from "node:test";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runGateTrain } from "../../extension/src/gate.ts";
 import { runMergeTrain } from "../../extension/src/merge.ts";
@@ -91,7 +91,103 @@ test("merge: green train merges in order and reports both branches", async () =>
 		assert.equal(out.status, "merged");
 		assert.deepEqual(out.merged, ["feat/1-a", "feat/2-b"]);
 		const log = sh(fx.repo, "log", "--format=%s", "-2", "origin/main").toString().trim().split("\n");
-		assert.deepEqual(log, ["feat: b (#2)", "feat: a (#1)"]);
+		assert.deepEqual(log, ["feat: b (#2) (#101)", "feat: a (#1) (#100)"]);
+	} finally { fx.cleanup(); }
+});
+
+// Ticket #430: the gate synthesizes ONE net-delta commit per branch with the
+// "stack: … (gate step)" subject, and merge-train pushes that head before merging.
+// A squash whose message source is the squashed commit (the service default on a
+// one-commit PR — merge 5e3fc19 proved it) lands the plumbing subject on main and
+// the branch's Conventional subject + ticket trailer disappear from the history.
+// The pin: the squash subject is chosen by merge-train from the branch's OWN side
+// of the merge, never from the synthesis.
+//
+// The sentinel is BOUND here (review #430): the producer (gate-train.sh), the two
+// matchers (merge-train.sh) and this test used to carry four unbound copies of the
+// subject literal — the producer could drift and the #429 regression return under a
+// green test. The PR title is therefore READ from the gate's own synthesized head,
+// never hand-copied: a producer change moves this fixture's title with it, the
+// matchers miss it, and the assertion below reddens.
+test("merge: the squash subject carries the branch's own Conventional subject, never the synthesized stack subject (#430)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }] }));
+	try {
+		const e = env(fx);
+		// The branch carries its Conventional subject itself (the child protocol).
+		sh(fx.repo, "checkout", "-qb", "feat/1-a", "origin/main");
+		writeFileSync(path.join(fx.repo, "a.txt"), "a\n");
+		sh(fx.repo, "add", "-A");
+		sh(fx.repo, "commit", "-qm", "feat(train): the subject carrier (Refs #430)");
+		sh(fx.repo, "push", "-q", "-u", "origin", "feat/1-a");
+		sh(fx.repo, "checkout", "-q", "main");
+		notes(fx, "feat/1-a", "feat(train): the subject carrier (Refs #430)");
+		const gate = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(gate.status, "green");
+		// The #429 geometry: the PR exists and its title WEARS the gate's synthesized
+		// stack subject — read from the gate's OWN train ref, not a copied literal.
+		const synthesized = sh(fx.repo, "log", "-1", "--format=%s", "train-feat/1-a").toString().trim();
+		assert.ok(synthesized.length > 0, "the gate must synthesize a stack subject to wear");
+		const body = path.join(fx.dir, "pr-body.txt");
+		writeFileSync(body, "body\n");
+		execFileSync("gh", [
+			"pr", "create", "--head", "feat/1-a", "--base", "main",
+			"--title", synthesized,
+			"--body-file", body,
+		], { cwd: fx.repo, env: e });
+		const out = await runMergeTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(out.status, "merged", `the train must merge — ${out.tail}`);
+		const subject = sh(fx.repo, "log", "--format=%s", "-1", "origin/main").toString().trim();
+		assert.equal(subject, "feat(train): the subject carrier (Refs #430) (#100)");
+	} finally { fx.cleanup(); }
+});
+
+// Ticket #430, review round — SHOULD FIX 2: the resume geometry. A crashed first
+// run already pushed the synthesized head over <remote>/<branch>, and the PR title
+// wears the synthesis. The branch's own history no longer carries its subject (the
+// replay push replaced it), and the PR title is no help either: the subject must
+// fall back to the notes file's first line — the PR title's own source, which
+// open-pr.sh feeds and which survives the push. Without it the subject is empty,
+// the merge takes the service default, and #429's regression lands on main.
+test("merge: a resumed run whose remote head is already the synthesis squashes the notes file's subject (#430)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }] }));
+	try {
+		const e = env(fx);
+		sh(fx.repo, "checkout", "-qb", "feat/1-a", "origin/main");
+		writeFileSync(path.join(fx.repo, "a.txt"), "a\n");
+		sh(fx.repo, "add", "-A");
+		sh(fx.repo, "commit", "-qm", "feat(train): the subject carrier (Refs #430)");
+		sh(fx.repo, "push", "-q", "-u", "origin", "feat/1-a");
+		sh(fx.repo, "checkout", "-q", "main");
+		notes(fx, "feat/1-a", "feat(train): the subject carrier (Refs #430)");
+		const gate = await runGateTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(gate.status, "green");
+		const synthesized = sh(fx.repo, "log", "-1", "--format=%s", "train-feat/1-a").toString().trim();
+		assert.ok(synthesized.length > 0);
+		const body = path.join(fx.dir, "pr-body.txt");
+		writeFileSync(body, "body\n");
+		execFileSync("gh", [
+			"pr", "create", "--head", "feat/1-a", "--base", "main",
+			"--title", synthesized, "--body-file", body,
+		], { cwd: fx.repo, env: e });
+		// The crash: fake-gh holds the merge, so the FIRST run pushes the replayed
+		// synthesis over the branch, then refuses to merge (exit 7, PR stays OPEN).
+		const ghDir = path.join(fx.dir, "gh");
+		mkdirSync(ghDir, { recursive: true });
+		const hold = path.join(ghDir, "feat_1-a.merge-hold");
+		writeFileSync(hold, "");
+		const first = await runMergeTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(first.status, "pr-not-merged");
+		// The resume condition is real, not assumed: the remote head IS the synthesis.
+		assert.equal(
+			sh(fx.repo, "rev-parse", "origin/feat/1-a").toString().trim(),
+			sh(fx.repo, "rev-parse", "train-feat/1-a").toString().trim(),
+			"the crashed run must have pushed the synthesized head over the branch",
+		);
+		rmSync(hold);
+		const out = await runMergeTrain({ scriptsDir: SCRIPTS, repoRoot: fx.repo, branches: ["feat/1-a"], env: e });
+		assert.equal(out.status, "merged", `the resumed train must merge — ${out.tail}`);
+		const subject = sh(fx.repo, "log", "--format=%s", "-1", "origin/main").toString().trim();
+		assert.equal(subject, "feat(train): the subject carrier (Refs #430) (#100)");
 	} finally { fx.cleanup(); }
 });
 
