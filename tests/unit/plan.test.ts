@@ -255,15 +255,15 @@ test("#190 lint: a `Depends on #<n>` entry naming an EARLIER ticket literally ti
 
 // ---- ticket #205: the plan lint's prose rule (plain-language spec 2026-12-13 §4.1) -----
 
-// One well-formed ticket block whose Why line carries a 28-word sentence holding the
-// banned "very" and "robust", plus a 7-word sentence holding "note that"; the second
-// ticket is clean, so every error must name the first.
+// One well-formed ticket block whose Why line carries a 43-word sentence (well past
+// the buffered limit of 30) plus a short clean second sentence; the second ticket is
+// clean, so every error must name the first.
 const BAD_PROSE_PLAN = [
 	"# Plan",
 	"",
 	"## Ticket: Widget",
 	"",
-	"Why: the service is very robust and it will handle every request that the system receives during a single day of heavy operation without any failures at all. Note that the cache clears every night.",
+	"Why: the service is very robust and it will handle every request that the system receives during a single day of heavy operation without any failures at all, and it will keep serving them for weeks on end without any rest at all.",
 	"",
 	"- [ ] it works",
 	"Depends on: none",
@@ -287,21 +287,19 @@ const BAD_PROSE_PLAN = [
 test("#205 plan lint: each prose finding of a ticket block is an error naming that ticket, and custom rules shift the findings", () => {
 	const rules = proseRules(defaultProseConfig());
 	if (rules === false) throw new Error("unreachable: the default prose block is on");
-	// the default rules fire four findings, all on the Why line, all naming Widget:
-	// the long sentence, its two banned terms, then the second sentence's banned term
+	// the default rules fire ONE finding: the 43-word Why sentence, strictly past the
+	// buffered limit (cap 25 + buffer 5 = 30 words)
 	const errs = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: rules });
-	assert.equal(errs.length, 4);
+	assert.equal(errs.length, 1);
 	assert.match(errs[0], /^ticket "Widget": line 3 long-sentence: Why: the service is very robust/);
-	assert.match(errs[1], /^ticket "Widget": line 3 banned-word: Why: the service is very robust.* \[hit 1\/2\]$/);
-	assert.match(errs[2], /^ticket "Widget": line 3 banned-word: Why: the service is very robust.* \[hit 2\/2\]$/);
-	assert.match(errs[3], /^ticket "Widget": line 3 banned-word: Note that the cache clears every night\.$/);
 	assert.ok(errs.every((e) => e.startsWith('ticket "Widget"')), "the clean ticket adds no error");
-	// custom rules shift the findings: a higher ceiling lifts the long sentence, and the
-	// custom banned list replaces the default one — only "cache" fires, in sentence two
-	const shifted = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 40, banned: ["cache"] } });
-	assert.deepEqual(shifted, ['ticket "Widget": line 3 banned-word: Note that the cache clears every night.']);
-	// a ceiling above every sentence and an empty banned list leave the plan green
-	assert.deepEqual(lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 100, banned: [] } }), []);
+	// custom rules shift the finding: a ceiling whose buffer covers the sentence lifts it
+	const shifted = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 40 } });
+	assert.deepEqual(shifted, [], "43 ≤ 40 + 5: the buffered override leaves the plan green");
+	// a ceiling whose buffer stays under the sentence still fires
+	assert.equal(lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 30 } }).length, 1, "43 > 30 + 5 fires");
+	// a ceiling far above every sentence leaves the plan green
+	assert.deepEqual(lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 100 } }), []);
 });
 
 test("#205 plan lint: the prose option absent or false yields no prose error; a clean plan stays green with the rules on", () => {
@@ -322,16 +320,16 @@ test("#205 plan lint: the prose option absent or false yields no prose error; a 
 test("#205 plan lint: a ticket block past the 16 KiB window is linted to the cut, and the cut is an error", () => {
 	const rules = proseRules(defaultProseConfig());
 	if (rules === false) throw new Error("unreachable: the default prose block is on");
-	// The filler is one-sentence paragraphs — clean under the rules. The banned "actually"
-	// sits one paragraph PAST the window: the cut must hide it from the engine.
+	// The filler is one-sentence paragraphs — clean under the rules. An over-limit
+	// sentence sits one paragraph PAST the window: the cut must hide it from the engine.
 	const fillerPara = "The cache clears nightly.";
-	const late = "The widget uses actually.";
+	const late = "The late paragraph carries a sentence that runs well past the buffered limit because the linter flags any unit over thirty words and this one keeps going far beyond it indeed now.";
 	const fillerCount = Math.ceil(PROSE_LINT_CHAR_CAP / (fillerPara.length + 2)) + 5;
 	const filler = Array.from({ length: fillerCount }, () => fillerPara).join("\n\n");
 	const plan = parsePlan([
 		"# Plan", "",
 		"## Ticket: Widget", "",
-		"Why: the widget is very robust.", "",
+		"Why: the widget carries a sentence that runs well past the buffered limit because the linter flags any unit over thirty words and this one keeps going far beyond it indeed now.", "",
 		filler, "",
 		late, "",
 		"- [ ] it works",
@@ -343,12 +341,12 @@ test("#205 plan lint: a ticket block past the 16 KiB window is linted to the cut
 		"- sync",
 		"",
 	].join("\n"));
-	// fixture sanity: the late banned word really does sit past the window
-	assert.ok(plan.tickets[0].text.indexOf(late) > PROSE_LINT_CHAR_CAP, "fixture: the late banned word sits past the window");
+	// fixture sanity: the late over-limit sentence really does sit past the window
+	assert.ok(plan.tickets[0].text.indexOf(late) > PROSE_LINT_CHAR_CAP, "fixture: the late over-limit sentence sits past the window");
 	const errs = lintPlan(plan, { prose: rules });
 	assert.ok(errs.some((e) => e.includes(`only the first ${PROSE_LINT_CHAR_CAP} characters were linted`)), `the cut is an error: ${errs.join(" | ")}`);
-	assert.ok(errs.some((e) => e.includes("very robust")), "the pre-cut finding still fires");
-	assert.ok(!errs.some((e) => e.includes("actually")), "the post-cut banned word is never linted");
+	assert.ok(errs.some((e) => e.includes("the widget carries")), "the pre-cut finding still fires");
+	assert.ok(!errs.some((e) => e.includes("late paragraph")), "the post-cut over-limit sentence is never linted");
 });
 
 // ---- ticket #191: the plan loop sliced against the ledger (spec 2026-12-12 §4) ---------
