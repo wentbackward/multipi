@@ -238,6 +238,11 @@ On the child's report (the report tail under "Late reports", once per child):
   on the issue, and move to other startable work. Technical blockers the child misdiagnosed: reply
   with what you know and re-dispatch.
 
+**Digest-first reading (ticket #405).** Every role report opens with a `## Digest`: the verdict
+line, at most six findings, and the record pointers. Read the digest first. Read the full report
+only for a CHANGES verdict, or when routing needs the body. Attach full text to tickets from disk
+(`scripts/verify-brief.sh report <ticket>… < report.md`); never re-type a report into context.
+
 ## 4. Review loop (every branch, before the gate)
 
 **You judge the reviewers (ticket #185).** A reviewer gives a verdict; you decide what the loop

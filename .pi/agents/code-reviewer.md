@@ -45,6 +45,12 @@ self-review: assume nothing it says is true and check the diff against the ticke
 - Approve is a claim: it means you checked every criterion and found no must-fix. If you did not check
   something, say so in your output instead of approving silently.
 
+## Digest
+Every report opens with a fixed `## Digest` block. It carries the verdict line, at most
+six findings one line each, and the record pointers: branch, head commit, report path.
+A reader routes on the digest; the body serves whoever needs it. The digest never
+moves the report's terminal line.
+
 Finish with EXACTLY one final line:
 
 VERDICT: APPROVE
