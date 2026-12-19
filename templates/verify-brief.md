@@ -39,6 +39,9 @@ the session repo, the gate worktree and the loop's state are read-only for you.
 
 ## Verdict and cleanup
 
+- Put the FULL report in your final message. The extension writes your final message to
+  the report path. Never invent a key or path. A file you write yourself is orphaned
+  evidence.
 - Report every command you ran with its rc (the steps above are the minimum; auxiliary
   commands count too).
 - Conclude with EXACTLY one line, before your final STATUS line:
