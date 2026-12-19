@@ -923,6 +923,7 @@ EOF
 # carries the modules the gate's BUILT-IN checks resolve (ticket #206: vars-cli.ts
 # anchors dl_ext_src; prose-gate.ts and its import closure feed the prose selector;
 # ticket #274: sessionpaths.ts and liveness.ts are the decisions resolver's import
+# closure behind vars-cli.ts; ticket #408: compaction.ts is config.ts's import
 # closure behind vars-cli.ts) —
 # in the wild the extension source is always present, so the built-in checks find
 # their engine even while the stage probe degrades. What the candidate must NOT carry
@@ -933,7 +934,7 @@ git add -A && git commit -q -m "feat: store on, probe pin (Refs #11)" && git pus
 rm -rf "$work/scriptscopy" && cp -r "$plugin/scripts" "$work/scriptscopy"
 probe_ext="$work/project/.pi/extensions/multipi-devloop/src"
 mkdir -p "$probe_ext"
-for f in vars-cli.ts prose-gate.ts config.ts vars.ts prose.ts stages.ts state.ts sessionpaths.ts liveness.ts; do
+for f in vars-cli.ts prose-gate.ts config.ts vars.ts prose.ts stages.ts state.ts sessionpaths.ts liveness.ts compaction.ts; do
   cp "$plugin/extension/src/$f" "$probe_ext/$f"
 done
 rm -f "$work/gjudge-ran" "$work/home/project/train-green.txt"
