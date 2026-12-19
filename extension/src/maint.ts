@@ -4,6 +4,9 @@
  * `scripts/maint-branch.sh`. A lane branch joins the next gate train with no ticket,
  * no review and no stage record. A model never writes one: the gate refuses a
  * `dl/maint-*` branch whose single commit lacks the writer's trailer.
+ *
+ * The ledger lane (`dl/ledger-*`, writer `scripts/ledger.sh`) is a lane branch too: no
+ * ticket, no review, no stage record — `isLaneBranch` below classifies both lanes.
  */
 
 /** The branch-name prefix of the lane. */
@@ -12,6 +15,19 @@ export const MAINT_BRANCH_PREFIX = "dl/maint-";
 /** True when the branch name belongs to the maintenance lane. */
 export function isMaintenanceBranch(branch: string): boolean {
 	return branch.startsWith(MAINT_BRANCH_PREFIX);
+}
+
+/** The branch-name prefix of the ledger lane; its writer is `scripts/ledger.sh`. */
+export const LEDGER_BRANCH_PREFIX = "dl/ledger-";
+
+/**
+ * True when the branch belongs to a LANE (spec: "A lane branch joins the gate train with
+ * no ticket, no review and no stage record"): the maintenance lane (`dl/maint-*`) or the
+ * ledger lane (`dl/ledger-*`). A lane branch carries no ticket, so no stage record can
+ * exist for it; the gate's stage obligation exempts it.
+ */
+export function isLaneBranch(branch: string): boolean {
+	return isMaintenanceBranch(branch) || branch.startsWith(LEDGER_BRANCH_PREFIX);
 }
 
 /**
