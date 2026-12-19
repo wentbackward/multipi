@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Type, type TSchema } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, AgentToolUpdateCallback, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { allStages, loadConfig, proseRules, resolveDecisionsPath, resolveDocsPaths, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type ProseConfig, type StageSpec } from "./config.ts";
+import { allStages, loadConfig, planRoundCounter, proseRules, resolveDecisionsPath, resolveDocsPaths, resolvePaths, resolveState, repoSlugFromRemote, scenariosOn, type DevloopConfig, type Paths, type ProseConfig, type StageSpec } from "./config.ts";
 import { decisionsCompact, journalEntries } from "./decision.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
@@ -1196,11 +1196,11 @@ function planNext(ctx: ToolContext, rec: PlanRecord, plan: Plan): { step: PlanSt
 			const shown = items.slice(0, 8).join("; ") + (items.length > 8 ? `; and ${items.length - 8} more` : "");
 			return { step, stop: true, text: `${step.reason}, and round ${rec.round} made NO PROGRESS — ${stuck.lint.length > 0 ? "the same lint errors" : "CHANGES on the same unchanged items"} ${stuck.streak} rounds in a row: ${shown} — STOP: raise no ticket, tell the user what the plan still owes, and wait for a decision (the BLOCKED analyst path).` };
 		}
-		if (rec.round >= max) {
+		if (max > 0 && rec.round >= max) {
 			return { step, stop: true, text: `${step.reason}, and plan.max_rounds (${max}) is reached — STOP: raise no ticket, tell the user what the plan still owes, and wait for a decision (the BLOCKED analyst path).` };
 		}
 		const again = rec.spec ? `devloop_dispatch {role: "analyst", spec: "${rec.spec}"}` : `devloop_dispatch {role: "analyst", focus: <the same feedback>}`;
-		return { step, stop: false, text: `${step.reason} — re-dispatch the analyst (${again}); its brief carries the findings (round ${rec.round + 1}/${max}).` };
+		return { step, stop: false, text: `${step.reason} — re-dispatch the analyst (${again}); its brief carries the findings (round ${planRoundCounter(rec.round + 1, max)}).` };
 	}
 	if (step.kind === "ticket-stage") return { step, stop: false, text: `${step.pending.length} planned ticket(s) await the ticket stage ${step.stage} — devloop_dispatch {stage: "${step.stage}"}.` };
 	return { step, stop: false, text: `every planned ticket is accepted; the whole plan awaits the plan stage ${step.stage} — devloop_dispatch {stage: "${step.stage}"}.` };
@@ -1233,7 +1233,7 @@ function planStatusBlock(ctx: ToolContext, state: DispatchState): string[] {
 	const whole = stages.plan.map((st) => `${st.name}: ${show(rec.plans[st.name], rec.planSha)}`);
 	return [
 		"## Plan",
-		`${rec.planPath} · ${rec.state.toUpperCase()} · round ${rec.round}/${ctx.cfg.plan.maxRounds} · lint ${rec.lint.length === 0 ? "green" : `RED (${rec.lint.length})`}${whole.length > 0 ? ` · ${whole.join("; ")}` : ""}`,
+		`${rec.planPath} · ${rec.state.toUpperCase()} · round ${planRoundCounter(rec.round, ctx.cfg.plan.maxRounds)} · lint ${rec.lint.length === 0 ? "green" : `RED (${rec.lint.length})`}${whole.length > 0 ? ` · ${whole.join("; ")}` : ""}`,
 		...rec.lint.map((e) => `- ${e}`),
 		...(rows.length > 0 ? ["| n | planned ticket | ticket stages |", "|---|---|---|", ...rows] : []),
 		planChildRunning(ctx, state, rec) ? "Next: wait — a plan child is running." : `Next: ${next.text}`,
@@ -1357,7 +1357,7 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 		appendToReport(ctx, key, [
 			"",
 			"## Plan loop (decided by the tool)",
-			`Round ${rec.round}/${ctx.cfg.plan.maxRounds} · ${plan.tickets.length} ticket(s) · lint ${lint.length === 0 ? "GREEN" : `RED — plan-invalid (${lint.length} error(s))`}`,
+			`Round ${planRoundCounter(rec.round, ctx.cfg.plan.maxRounds)} · ${plan.tickets.length} ticket(s) · lint ${lint.length === 0 ? "GREEN" : `RED — plan-invalid (${lint.length} error(s))`}`,
 			...lint.map((e) => `- ${e}`),
 			`Next: ${next.text}`,
 		].join("\n"));

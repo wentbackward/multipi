@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DECISIONS_DEFAULT } from "./config.ts";
+import { DECISIONS_DEFAULT, planRoundCounter } from "./config.ts";
 import type { HeavyConfig, ProseConfig } from "./config.ts";
 import { sha256 } from "./plan.ts";
 
@@ -545,7 +545,7 @@ export interface AnalystBriefInput {
 
 /** The mission of a re-dispatched analyst: fix the previous plan, keep what was accepted. */
 export interface PlanRoundMission {
-	/** This round's number and the limit (`plan.max_rounds`). */
+	/** This round's number and the limit (`plan.max_rounds`; 0 = the cap is disabled, rendered `(no cap)`, ticket #410). */
 	round: number;
 	maxRounds: number;
 	/** The lint errors of the previous plan. */
@@ -604,7 +604,7 @@ literal colour value outside the token file, added to the project's checks. Ever
 	const r = i.round;
 	const roundBlock = r
 		? `
-## Plan round ${r.round}/${r.maxRounds} — the previous plan IS the starting point
+## Plan round ${planRoundCounter(r.round, r.maxRounds)} — the previous plan IS the starting point
 Your previous plan is at \`${i.planPath}\`. It was not accepted. Fix exactly what is listed here
 and write the corrected FULL plan to the same path.
 ${r.lint.length > 0 ? `\nLint errors (the machine):\n${r.lint.map((e) => `- ${e}`).join("\n")}\n` : ""}${r.reports.length > 0 ? `\nReview findings — read each report and act on every finding:\n${r.reports.map((p) => `- ${p}`).join("\n")}\n` : ""}

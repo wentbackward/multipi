@@ -380,7 +380,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `stages[].max_rounds` | number | `3` | CHANGES rounds before a required stage blocks the ticket (a non-required one parks its findings) |
 | `plan` | object | `{}` | the plan loop (§8 "The plan loop") |
 | `plan.review` | bool | `true` | run the built-in `ticket-review` and `plan-review` stages (role `plan-reviewer`); `false` leaves the plan lint only |
-| `plan.max_rounds` | number | `15` | the BACKSTOP: analyst rounds of one plan before the loop stops and asks the user (a value below 1 reads as the default). The main control is the no-progress stop (§8 "The plan loop"). The built-in stages `ticket-review` and `plan-review` carry the same default `max_rounds` |
+| `plan.max_rounds` | number | `15` | the BACKSTOP: analyst rounds of one plan before the loop stops and asks the user. A non-positive integer DISABLES the backstop (the round stop never fires); a non-integer warns and falls back to the default. The no-progress stop (§8 "The plan loop") is the main control and never changes. Residual (#410): with the cap disabled, an oscillating plan runs unbounded in cost. Its owed set may change every round, and no automatic detector exists for it. The built-in stages `ticket-review` and `plan-review` carry the same default `max_rounds` |
 | `plan.design_direction` | string | unset | repo path of the design direction file; set = the design rules of the plan lint apply, and the briefs name the file once it is on the base branch; expands variables ("Variables" below) |
 | `docs` | object | `{}` | the spec-ledger feature (spec 2026-12-12 §1): the PRD file(s) and the ledger file |
 | `docs.prd` | path \| path[] | (unset) | the PRD or spec files — the intent; read-only to the loop; expands variables; unset leaves the whole feature dormant ("The docs keys" below) |
@@ -910,11 +910,16 @@ on the same UNCHANGED content: a planned ticket whose text the analyst did not c
 and white space ignored), or a plan stage on an unchanged plan file. A ticket that is
 rewritten and gets CHANGES again is progress, not a repeat — many review turns on one
 ticket are the normal work of the loop, and only the backstop bounds them. The
-STOP text names the errors or the items that repeated. What a round owes is recorded in the
-plan record (`owed`: the round, the lint errors, the items with CHANGES, the `streak` of equal rounds) when the analyst
-of the next round is dispatched. (2) The **backstop**: `plan.max_rounds` analyst rounds
-(default 15). It caps runaway cost; a plan that makes progress in every round is not stopped
-by it early.
+STOP text names the errors or the items that repeated. Dispatching the next analyst round
+records the round's owed set (`owed`): the lint errors, the CHANGES items, the `streak` of equal rounds.
+
+(2) The **backstop**: `plan.max_rounds` analyst rounds (default 15). It caps runaway cost;
+a plan that makes progress in every round is not stopped by it early. A non-positive integer
+DISABLES the backstop (ticket #410): the round stop never fires, and every round line
+renders `round N (no cap)`. The residual is named: an oscillating plan whose owed set changes
+every round runs unbounded in cost. No automatic detector exists for it — the watchdog wakes
+silent sessions; it does not judge plan economics. Disabling is an operator decision taken
+with that sentence in view.
 
 **Format rules the lint is strict or lenient about** (ticket #181). A ticket title must not
 hold `,` or `;` (they separate titles in `Depends on` and Coverage): a lint error. A
