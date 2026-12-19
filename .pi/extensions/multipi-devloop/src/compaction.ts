@@ -11,7 +11,8 @@
  *
  * Provider overflow recovery stays the backstop: an overflow-triggered
  * compaction is never cancelled, and a manual `/compact` is never cancelled
- * either — the user asked for it. An unknown context window fails open.
+ * either — the user asked for it. An unknown context window fails open, and so
+ * does a non-finite token projection (a harness defect, not a wave signal).
  *
  * Pure node: no pi imports, no IO. The extension (index.ts) wires it to the
  * hook; the trigger site and the projected tokens come from the hook payload
@@ -64,6 +65,12 @@ export function decideCompaction(input: CompactionDecisionInput): CompactionDeci
 	}
 	if (contextWindow === null) {
 		return { cancel: false, why: "context window unknown: compaction proceeds (fail open)" };
+	}
+	if (!Number.isFinite(tokensBefore)) {
+		// Harness defect guard (#405 review): a NaN projection makes every
+		// comparison false, so a bare `>= ceiling` would cancel mid-wave forever.
+		// Fail open, the same direction as an unknown context window.
+		return { cancel: false, why: "projected context is not a finite number: compaction proceeds (fail open)" };
 	}
 	const ceiling = contextWindow - COMPACTION_HARD_RESERVE;
 	if (tokensBefore >= ceiling) {

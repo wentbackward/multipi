@@ -210,11 +210,13 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   sits strictly below the hard ceiling. The ceiling is the context window minus
   `COMPACTION_HARD_RESERVE`, a named 32768-token constant in `extension/src/compaction.ts`; at
   or above it compaction proceeds regardless. At the wake boundary (no children running) the
-  hook allows — the convenient idle-adjacent moment. A manual `/compact` and an
+  hook allows — the convenient idle-adjacent moment.
+- **Compaction deferral, fail-open edges** (ticket #405): a manual `/compact` and an
   overflow-recovery compaction are never cancelled; provider overflow recovery stays the
   backstop. An unknown context window fails open. A non-finite token projection fails open too:
   that is a harness-defect guard, never a cancellation signal. The pure `decideCompaction`
-  function is node-testable, and the THRESHOLD itself is untouched — this owns cancellation timing only.
+  function is node-testable, and the THRESHOLD itself is untouched — this owns cancellation
+  timing only.
 - **Child isolation**: `spawnPi` stamps `MULTIPI_CHILD=1` in the child env; the extension
   registers NOTHING (no tools, no hooks) for such a process — with one exception: a child of a
   guarded role loads the guard-only extension (next bullet). Children are executors; only the
