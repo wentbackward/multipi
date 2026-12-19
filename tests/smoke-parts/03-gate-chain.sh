@@ -2047,7 +2047,7 @@ else
     fail "no archive in the compaction commit"
 
   # Leg 2 — UNDER the trigger (8 entries, trigger 10): untouched — one commit on the
-  # train (the branch's own), the record's gated head is the branch head.
+  # train (the branch's net delta), the record's gated head is the stacked head.
   git checkout -q -B feat/280-under origin/main
   echo "another unrelated change" >>src.txt && git commit -q -am "feat: unrelated work (Refs #280)" && git push -q -u origin feat/280-under
   rm -f "$work/home/project/train-green.txt" "$work/home/project/gate-last.txt" \
@@ -2060,8 +2060,11 @@ else
     fail "the gate did not report the under-trigger state: $out"
   expect "the under-trigger train carries exactly the branch commit" "1" \
     "$(git -C "$gate" rev-list --count origin/main..train-feat/280-under)"
-  expect "the under-trigger record's gated head is the branch head" \
-    "$(git -C "$gate" rev-parse origin/feat/280-under)" \
+  # The gated head is the STACKED head: #425 folds every branch in as one synthesized
+  # net-delta commit, so it is never the remote branch head — the record's field 2 is
+  # the source head, field 3 the stacked head, and the two now always differ.
+  expect "the under-trigger record's gated head is the stacked train head" \
+    "$(git -C "$gate" rev-parse train-feat/280-under)" \
     "$(awk '$1 == "feat/280-under" {print $3}' "$work/home/project/train-green.txt")"
 
   # Leg 3 — a MALFORMED trigger suspends the step with a note; the train proceeds.
@@ -2594,4 +2597,49 @@ expect "the gate refuses a dl/maint-* branch the writer did not write" "2" "$rc"
 echo "$out" | grep -q "dl/maint-forged-1" && echo "$out" | grep -q "maint-branch.sh" &&
   pass "the refusal names the branch and the writer" || fail "the refusal does not name branch and writer: $out"
 
+# --- net-delta stacking: the merge-commit fixture (ticket #425) ---------------------------
+# The shape that burned #417 and #416: the branch merged the base to escape an earlier
+# conflict, main did NOT move after the merge, and the old commit replay still met
+# contradictory hunks (TRAIN rebase conflict). The stack folds each branch in as its
+# NET delta — one merge-squash commit — so the merge commit is no obstacle.
+git checkout -q -B feat/425-fixture origin/main
+printf 'alpha\nbeta\ngamma\n' >merge-target.txt && git add merge-target.txt &&
+  git commit -q -m "chore: merge-fixture target (Refs #425)" && git push -q -u origin feat/425-fixture
+git checkout -q -b feat/425-merge origin/main
+printf 'alpha\nbeta-b\ngamma\n' >merge-target.txt
+git commit -q -am "feat: beta-b (Refs #425)"
+git checkout -q main
+printf 'alpha\nbeta-m\ngamma\n' >merge-target.txt
+git commit -q -am "feat: beta-m on main" && git push -q origin main
+git checkout -q feat/425-merge
+git merge origin/main >/dev/null 2>&1
+printf 'alpha\nbeta-bm\ngamma\n' >merge-target.txt
+git add merge-target.txt && git commit -q -m "merge: resolve both sides (Refs #425)"
+git push -q -u origin feat/425-merge
+git checkout -q main
+out=$(bash "$plugin/scripts/gate-train.sh" feat/425-merge 2>&1)
+rc=$?
+echo "$out"
+expect "a branch carrying a merge commit of the base stacks green" "0" "$rc"
+expect "the stacked tree carries the branch's merged resolution" \
+'alpha
+beta-bm
+gamma' \
+"$(git -C "$gate" show train-feat/425-merge:merge-target.txt)"
+expect "the merge-commit branch stacks as ONE commit on the base" "1" \
+"$(git -C "$gate" rev-list --count origin/main..train-feat/425-merge)"
+
+# A plain stale-base branch (never merged the base) still stacks on the latest base.
+git checkout -q -B feat/425-stale feat/425-fixture
+echo "from the stale base" >stale-note.txt && git add stale-note.txt &&
+  git commit -q -m "feat: stale-base work (Refs #425)" && git push -q -u origin feat/425-stale
+git checkout -q main
+out=$(bash "$plugin/scripts/gate-train.sh" feat/425-stale 2>&1)
+rc=$?
+echo "$out"
+expect "a plain stale-base branch still stacks green" "0" "$rc"
+expect "the stale-base branch's change rides the stacked train" "from the stale base" \
+"$(git -C "$gate" show train-feat/425-stale:stale-note.txt)"
+
+git checkout -q main
 smoke_part_done
