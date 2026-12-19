@@ -978,7 +978,8 @@ if [ -n "$DL_ROOT" ] && [ -f "$DL_CONFIG" ]; then
   # of a share — never NaN or Infinity. The open-ticket count lints each open body with
   # both rule ids; gh unusable (missing, unauthenticated, or the list query
   # failing) degrades that part to an explicit unavailable note — the file shares still
-  # print. `prose: false` prints no line at all (the off-switch). Compute-then-tally:
+  # print. #417: prose off (an absent block or `prose: false`) prints the off state
+  # line instead of silence — the default is visible. Compute-then-tally:
   # node prints one JSON object, doctor renders the line (the factory/policy pattern).
   if [ "$cfg_valid" -eq 1 ]; then
     prose_src=""
@@ -1069,8 +1070,12 @@ if (!cfg || cfg.prose === false) {
         else
           echo "info prose: $prose_line; open tickets: unavailable (gh)"
         fi
+      else
+        # enabled false: the prose lint is off (#417 made the default visible) — ONE
+        # info line names the off state and the opt-in. An invalid config never reaches
+        # here (the section is gated on cfg_valid); an unreadable config reads as off.
+        echo "info prose: off (default; opt in with a prose block)"
       fi
-      # enabled false (`prose: false`, or no config to read): silent by design.
       rm -f "$prose_err" "$prose_issues"
       trap - EXIT
     fi
@@ -1081,12 +1086,13 @@ if (!cfg || cfg.prose === false) {
     # the GATE compacts an over-trigger journal on the next train, no ticket involved.
     # The journal is the RESOLVED docs.decisions path, resolved once at the top. The
     # count rides the ONE grammar (common.sh dl_journal_index — the same reading
-    # docs-archive.sh and the gate's compaction leg use). `prose: false` prints no
-    # line; an unresolved path, an INVALID config (no path resolves — the line never
-    # falls back to a root literal, ticket #294), an unreadable journal print no line and
-    # write no stderr (the -r guard keeps the grammar reader from ever opening it); a
-    # malformed knob is a NOTE, never a problem.
-    if [ "$(cfg prose '')" != false ] && [ -n "$DEC_JOURNAL" ] && [ -f "$DEC_JOURNAL" ] && [ -r "$DEC_JOURNAL" ]; then
+    # docs-archive.sh and the gate's compaction leg use). prose off (#417: an absent
+    # block or `prose: false`) prints no line; an unresolved path, an INVALID config (no
+    # path resolves — the line never falls back to a root literal, ticket #294), an
+    # unreadable journal print no line and write no stderr (the -r guard keeps the
+    # grammar reader from ever opening it); a malformed knob is a NOTE, never a problem.
+    dec_prose=$(cfg prose '')
+    if [ -n "$dec_prose" ] && [ "$dec_prose" != false ] && [ -n "$DEC_JOURNAL" ] && [ -f "$DEC_JOURNAL" ] && [ -r "$DEC_JOURNAL" ]; then
       dec_trigger=$(cfg prose.decision_entries 100)
       case $dec_trigger in
         "" | *[!0-9]* | 0)

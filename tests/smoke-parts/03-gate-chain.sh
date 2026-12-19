@@ -1027,12 +1027,13 @@ git ls-remote --exit-code origin feat/11-probe >/dev/null 2>&1 &&
   pass "the probe pin's feat/11-probe fixture is swept (origin)"
 
 # --- gate-train.sh x the built-in prose check (ticket #206) -----------------------
-# The gate runs `prose` as a BUILT-IN check whenever the config's `prose` block is not
-# false (plain-language spec §4.2): `scripts/prose-lint.sh --diff <base>` on the
-# prose.paths files the train changes — one finding line per output in
-# $logs/train-prose.log, `prose` joining the failing list exactly like a configured
-# check, run DIRECTLY (never through heavy.sh). `prose: false` is the only off-switch
-# and it removes the check ENTIRELY: no line, no log file. Six legs on a fake train:
+# The gate runs `prose` as a BUILT-IN check only when the config carries an explicit
+# `prose` block (plain-language spec §4.2; #417: an absent block or `null` is OFF too):
+# `scripts/prose-lint.sh --diff <base>` on the prose.paths files the train changes —
+# one finding line per output in $logs/train-prose.log, `prose` joining the failing
+# list exactly like a configured check, run DIRECTLY (never through heavy.sh). An
+# absent block, `null` or `prose: false` removes the check ENTIRELY: no line, no log
+# file. Six legs on a fake train:
 # red on an over-limit sentence added to a tracked markdown file, green on a clean change
 # outside prose.paths, absent when the config sets `prose: false`, a crashing
 # selector that still reddens fail-closed while naming its captured stderr, and the
@@ -1041,8 +1042,9 @@ git ls-remote --exit-code origin feat/11-probe >/dev/null 2>&1 &&
 # docs/ path, and the skip under an UNDETERMINABLE journal path (#294); plus the
 # doubly-broken-config leg naming the resolver cause, never the fallback warning
 # (review-292 folded into #294). The first two
-# legs run on the DEFAULT config (no `prose` key — spec §2's default is ON), the state the
-# gate finds in the wild; the off leg commits its own config on its branch (the fixture
+# legs run on the fixture config's explicit `prose: {}` opt-in — #417 flipped the
+# default to OFF, so an absent block no longer carries the check the legs pin; the
+# off leg commits its own config on its branch (the fixture
 # checks the gated branch out in the main worktree — the config readers resolve the
 # main-root working tree, the scenario section's rule).
 if ! command -v node >/dev/null 2>&1; then
@@ -1507,7 +1509,8 @@ else
   ],
   "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
   "vars": {"sandbox": "alpha"},
-  "docs": {"decisions": "models/{{sandbox}}/docs/DECISIONS.md"}
+  "docs": {"decisions": "models/{{sandbox}}/docs/DECISIONS.md"},
+  "prose": {}
 }
 EOF
   # The custom journal on main (the base blob the check reads): two clean entries.

@@ -126,7 +126,9 @@ Findings sharing one rendered line carry a `[hit i/m]` per-hit marker — two id
 
 **Report budgets (#208).** `finishEntry` persists the child report's word count on the dispatch entry when the child completes, without code fences. `prose: false` is the off-switch: no count is persisted. An over-budget late report swaps its tail in `devloop_status`. It shows the note `report over budget: <n>/<budget> words`, the contract lines (`STATUS:`, `VERDICT:`, `VERIFICATION:`), the section headings and the report path. The full report stays in its file. An entry without a persisted count is never over budget.
 
-Both `devloop_status` and `scripts/multipi-board.sh` count the over-budget reports per role over the dispatch history: every entry whose persisted count passes its role's `prose.report_words` budget. The status line reads `Over-budget reports: 2 implementers, 1 code-reviewer`; the board line is the same shape, lower-case. Both lines are suppressed at zero. The board's rc contract is untouched. A role the map does not name has no budget.
+Both `devloop_status` and `scripts/multipi-board.sh` count the over-budget reports per role over the dispatch history: every entry whose persisted count passes its role's `prose.report_words` budget. The status line reads `Over-budget reports: 2 implementers, 1 code-reviewer`; the board line is the same shape, lower-case. Both lines are suppressed at zero. The board's rc contract is untouched. A role the map does not name has no budget. An absent, `null` or non-object `prose` block grants no budget either (#417).
+
+The status reads the parsed config; the board reads the raw one. Both read an off block as no budget, so stale pre-flip counts never flag on an upgraded project.
 
 **Journal compaction (ticket #212; hysteresis #280).** `devloop_status` prints the line `decisions: compact — <n> entries over the prose.decision_entries trigger (<b>): the gate compacts to prose.decision_keep (<k>) on the next train` when the journal's entries pass the trigger (default 100). `scripts/doctor.sh` prints the same information line (`info decisions: compact …`). Neither surface ever blocks: the doctor's rc and ready count are unchanged, the status line never names a ticket, and `prose: false` suppresses both. The GATE compacts: `gate-train.sh` runs `scripts/docs-archive.sh journal --apply` on the stacked train when it is over the trigger — ONE extra commit before the checks (§14). The move lands at the `prose.decision_keep` FLOOR (default 40), and the gate's `decisions` check verifies the reconstruction (§14). The devloop skill never raises a compaction ticket; it raises a Standing decisions summary ticket only after every third compaction archive file.
 
@@ -386,7 +388,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `docs.prd` | path \| path[] | (unset) | the PRD or spec files — the intent; read-only to the loop; expands variables; unset leaves the whole feature dormant ("The docs keys" below) |
 | `docs.ledger` | path | `docs/PROGRESS.md` when `docs.prd` is set | the ledger file — one markdown row per requirement; expands variables; the default applies only when `docs.prd` is set |
 | `docs.decisions` | path | `docs/DECISIONS.md` | the decisions journal — the append-only log of spec-silent choices (§14). Expands variables. The default applies ALWAYS — the journal has no dormancy, unlike the ledger (ticket #274) |
-| `prose` | object \| false | on, with the defaults | the STE-lite prose lint (plain-language spec 2026-12-13 §2): `false` is the only off-switch — it turns every part of the spec off; an absent block is ON with the defaults |
+| `prose` | object \| false \| null | off | the STE-lite prose lint (plain-language spec 2026-12-13 §2). An ABSENT block — or `null` — is OFF — enforcement is opt-in (ticket #417). The raw shell readers answer empty for both, so the TS parse and the shell reads never split. An explicit OBJECT block is ON with the defaults. `false` is the explicit off-switch: it turns every part of the spec off. The style GUIDANCE ships in every brief regardless (§8) |
 | `prose.max_sentence_words` | number | `25` | rule 1: the sentence word ceiling — the AUTHORING target; the lint flags only strictly past cap + 5 words (#414, the token-drift buffer) |
 | `prose.max_paragraph_sentences` | number | `6` | rule 2: the paragraph sentence ceiling — the AUTHORING target; the lint flags only strictly past cap + 1 sentence (#414) |
 | `prose.paths` | glob[] | `["*.md", "docs/**/*.md"]` | the files the gate check reads; expands variables ("Variables" below) |
@@ -738,8 +740,10 @@ Guarded roles (the role guard, §4): every role but `analyst`, `scenario-writer`
 It carries the template's rules plus a report-budget line when `prose.report_words` names the
 role (§6); a role without a budget gets no line.
 
-`prose: false`, or a missing, empty or unreadable template, yields no block; dispatch never
-fails on the template. `scripts/install.sh` ships `templates/style.md` into the target's
+The GUIDANCE rides every brief whatever the prose config — enforcement is opt-in (#417),
+guidance is not. An absent block or `prose: false` drops only the report-budget line.
+A missing, empty or unreadable template yields no block; dispatch never fails on the
+template. `scripts/install.sh` ships `templates/style.md` into the target's
 `templates/` dir. The bundled role files never copy the block — the template is the one place
 to change the rules.
 
@@ -847,8 +851,9 @@ accept it (spec 2026-12-09 §4). The order is fixed and the dispatch tool enforc
 
    With the `prose` block on, every ticket block is prose-linted too (plain-language spec
    §4.1, ticket #205). Each finding is an error naming the ticket, shaped
-   `line <n> <rule>: <quote>` — the line counts inside the ticket block. `prose: false` is
-   the only off-switch; an absent config block runs the default rules (Configuration table).
+   `line <n> <rule>: <quote>` — the line counts inside the ticket block. Prose off
+   (`prose: false`, or an absent config block — #417) skips the lint entirely
+   (Configuration table).
    Identical finding lines carry a `[hit i/m]` marker. A block past the 16384-character
    lint window is linted only to the cut, and the cut is an error.
 3. **Ticket review** — `devloop_dispatch {stage: "ticket-review"}`: one child per planned
@@ -1239,7 +1244,9 @@ own rc 2. The named scripts remain fully standalone.
 
   The line is never a PROBLEM or MISSING. The ready count and the doctor rc are
   untouched whatever the content (long text does not stop the loop).
-  `prose: false` prints no line at all.
+  Prose off (#417: absent, `null` or `false`) prints
+  `info prose: off (default; opt in with a prose block)`. The new default stays
+  visible, never silent.
   It shows the trend so the operator can raise a one-time cleanup ticket for a file that
   stays bad.
 
@@ -1297,9 +1304,9 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/multipi-ack.sh` | 0 booked (or already booked — idempotent; write-only-on-change) · 2 usage or unbookable (no key, unknown key, still running, missing/unreadable dispatch state, corrupt seen ledger — nothing half-written) |
 | `scripts/policy-shims/{git,gh}` | 126 denied, asked without a live approval token, or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable). Anything else is the real binary's own exit — an ask WITH a live token execs it (ticket #225) |
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
-| `scripts/prose-lint.sh` | 0 clean (or `prose: false` — the off-switch checks nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
+| `scripts/prose-lint.sh` | 0 clean (or prose off — an absent block or `false`; the check runs nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
 | `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure. A stamped child (`MULTIPI_CHILD=1`) running from the main checkout lands in rc 2. The refusal names the checkout and the journal by absolute path, and nothing is written (ticket #281). rc 1 is exclusively a content refusal; an IO error never impersonates it. |
-| `scripts/docs-archive.sh` | 0 done (dry run or `--apply`; idempotent — a journal within the trigger moves nothing). 2 usage or config: bad arguments; outside a repository; no .devloop.json; `prose: false`; missing journal; a malformed `prose.decision_entries` or `prose.decision_keep`; a newest-first journal. The keep is read only when the journal is over the trigger. An unresolvable `docs.decisions` names the key and the variable; a resolved path outside the repository is refused. 3 verification failed (the byte-identity check reddened; nothing written) |
+| `scripts/docs-archive.sh` | 0 done (dry run or `--apply`; idempotent — a journal within the trigger moves nothing). 2 usage or config: bad arguments; outside a repository; no .devloop.json; prose off; missing journal; a malformed `prose.decision_entries` or `prose.decision_keep`; a newest-first journal. The keep is read only when the journal is over the trigger. An unresolvable `docs.decisions` names the key and the variable; a resolved path outside the repository is refused. 3 verification failed (the byte-identity check reddened; nothing written) |
 | child watchdog | 124 the child was killed for stream silence (`WATCHDOG: …` recorded) |
 
 **The `scripts/ledger.sh` exit codes in detail.** 0 written (seed/tickets: branch written · tick: row ticked · add: row queued). 1 nothing to write (seed: byte-identical to the base; tickets: every named row already numbered or ticked). Tick: no row for #n — the normal outcome for a ticket with no row — or the rows for #n already ticked. 2 usage or config: bad arguments. `docs.prd` unset on seed/tickets/tick, never on add.
@@ -1484,7 +1491,8 @@ naming the accountable branch. An unparsable range snapshot fails closed. The en
 `extension/src/ledger-train.ts`; the gate invokes it on the chain of ledger snapshots.
 
 Whenever the `prose` block is not `false`, a built-in `prose` check runs on the train top too
-(ticket #206, plain-language spec §4.2). It runs `scripts/prose-lint.sh --diff <base>` on the
+(ticket #206, plain-language spec §4.2). #417: an absent block parses to `false` — the
+default-off config carries no check. It runs `scripts/prose-lint.sh --diff <base>` on the
 `prose.paths` files the train changes. The file list comes from `prose-gate.ts` (`off` | `on`
 + files | `err`, rc 0/2) — the same single-source config rule the scenario probe reads. A
 finding reddens the train like any other check: `prose` joins the failing list and the finding
@@ -1505,8 +1513,9 @@ dir, so verbatim archives are never linted. The train stays red through the `dec
 check anyway (ticket #294).
 
 The in-gate journal compaction step (ticket #280) carries the hysteresis. When the `prose`
-block is not `false` and the resolved journal exists on the train, the gate counts its live
-entries. OVER the `prose.decision_entries` trigger (default 100) it runs
+block is present and not `false` and the resolved journal exists on the train, the gate
+counts its live entries. #417: an absent block is off too. OVER the
+`prose.decision_entries` trigger (default 100) it runs
 `scripts/docs-archive.sh journal --apply`, landing at the `prose.decision_keep` floor, and
 commits ONE extra commit before every check. The train-<last> ref and the record's gated
 head follow the commit, so merge-train replays and merges it with the last branch. The
@@ -1520,8 +1529,8 @@ The built-in `decisions` step then verifies the reconstruction exactly as it ver
 branch-carried compaction. A failed compaction reddens the train: `compact` joins the
 failing list, and the step's lines ride `$logs/train-compact.log`. A malformed trigger
 suspends the step with one note, a warning-riding config still gating (#292/#294).
-`prose: false` removes the step entirely; an undeterminable journal path leaves the train
-to the `decisions` check, which reddens fail-closed.
+Prose off (`prose: false` or an absent block) removes the step entirely; an undeterminable
+journal path leaves the train to the `decisions` check, which reddens fail-closed.
 
 Whenever the `prose` block is not `false`, a built-in `decisions` check runs on the train top too
 (ticket #211, plain-language spec §7.1). The journal is the resolved `docs.decisions` path
@@ -1545,7 +1554,8 @@ A journal absent or empty on the base passes — every line is an append. An unr
 reddens the check, fail-closed; so does a `docs.decisions` path that cannot resolve. The
 error names the key and the variable — an undeterminable journal path is never a green
 light. The check shares the `prose`
-selector's on/off: `prose: false` removes it entirely — no line, no log file. Writers append
+selector's on/off: prose off (`prose: false` or an absent block) removes it entirely — no
+line, no log file. Writers append
 through `scripts/decision.sh add` (§12); the old entries stay frozen.
 
 **The maintenance lane** (ticket #283): a job a script does alone is never a ticket.

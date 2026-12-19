@@ -171,7 +171,8 @@ wait "$BD_LIVE3" 2>/dev/null || true
 
 # (e3) over-budget reports (ticket #208): the per-role count line from a seeded state
 #      file. An explicit prose.report_words map REPLACES the default; a role the map does
-#      not name has no budget; suppressed at zero and under `prose: false`; the rc
+#      not name has no budget; suppressed at zero, under `prose: false` and under an
+#      absent or null block (#417: the off default grants no budget); the rc
 #      contract is untouched.
 BDGH="$bdbase/gh-budget"; mkdir -p "$BDGH"
 printf '{"base_branch":"main","prose":{"report_words":{"implementer":10,"verifier":5}}}' >"$bdbase/budget-config.json"
@@ -186,14 +187,32 @@ board MULTIPI_CONFIG="$bdbase/budget-config.json" MULTIPI_NO_JQ=1
 echo "$BOARD_OUT" | grep -qxF "over-budget reports: 2 implementers" && \
   pass "board: the python fallback backend renders the same count" || \
   fail "board over-budget (python): $(grep -F over-budget <<<"$BOARD_OUT" || echo '<none>')"
-# An absent prose block runs the DEFAULT map (implementer 400): 500 is over, 800-analyst is at budget.
+# #417: an absent prose block is OFF and grants NO budget. Stale counts from before the
+# flip must never flag on an upgraded project. The board reads the RAW config. A missing
+# or non-object prose value reads as {} budgets, mirroring the parsed config. Both
+# backends carry the rule, so both legs pin them.
 printf '{"base_branch":"main"}' >"$bdbase/budget-config.json"
 printf '{"85":{"pid":1,"role":"implementer","worktree":"%s/wt-85","startedAt":1,"status":"done","endedAt":2,"reportWords":500},"86":{"pid":1,"role":"analyst","worktree":"%s/wt-86","startedAt":1,"status":"done","endedAt":2,"reportWords":800}}' \
   "$bddir_state" "$bddir_state" >"$bddir_state/dispatch.json"
 board MULTIPI_CONFIG="$bdbase/budget-config.json"
-echo "$BOARD_OUT" | grep -qxF "over-budget reports: 1 implementer" && \
-  pass "board: an absent prose block counts against the default map (an at-budget report never counts)" || \
-  fail "board default map: $(grep -F over-budget <<<"$BOARD_OUT" || echo '<none>')"
+echo "$BOARD_OUT" | grep -qF "over-budget reports" && \
+  fail "board: an absent prose block grants no budget (#417)" || \
+  pass "board: an absent prose block suppresses the line even with stale over-count entries"
+board MULTIPI_CONFIG="$bdbase/budget-config.json" MULTIPI_NO_JQ=1
+echo "$BOARD_OUT" | grep -qF "over-budget reports" && \
+  fail "board (python): an absent prose block grants no budget (#417)" || \
+  pass "board (python): the absent block reads as {} budgets too — the backends agree"
+# A null prose block reads as OFF everywhere: the TS parse, the raw shell readers (the
+# agreement pin lives in config.test.ts) and the board's budget display alike.
+printf '{"base_branch":"main","prose":null}' >"$bdbase/budget-config.json"
+board MULTIPI_CONFIG="$bdbase/budget-config.json"
+echo "$BOARD_OUT" | grep -qF "over-budget reports" && \
+  fail "board: a null prose block grants no budget (#417)" || \
+  pass "board: a null prose block suppresses the count line"
+board MULTIPI_CONFIG="$bdbase/budget-config.json" MULTIPI_NO_JQ=1
+echo "$BOARD_OUT" | grep -qF "over-budget reports" && \
+  fail "board (python): a null prose block grants no budget (#417)" || \
+  pass "board (python): a null prose block suppresses the count line"
 # Suppressed at zero: an all-in-budget history carries no line.
 printf '{"base_branch":"main","prose":{"report_words":{"implementer":10,"verifier":5}}}' >"$bdbase/budget-config.json"
 printf '{"87":{"pid":1,"role":"implementer","worktree":"%s/wt-87","startedAt":1,"status":"done","endedAt":2,"reportWords":9},"88":{"pid":1,"role":"verifier","worktree":"%s/wt-88","startedAt":1,"status":"done","endedAt":2,"reportWords":4}}' \
