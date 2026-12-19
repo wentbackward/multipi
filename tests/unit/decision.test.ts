@@ -145,12 +145,23 @@ test("without the seam the entry carries today's date", () => {
 });
 
 test("a refused entry leaves the journal byte-unchanged", () => {
-	const dir = makeRepo();
+	const dir = makeRepo(JSON.stringify({ prose: {} }));
 	try {
 		const r = run(dir, ["add", "--ticket", "99", "The buffered engine flags any sentence over thirty words and this entry carries one to prove the prose lint still refuses a bad entry after the banned list left the engine."]);
 		assert.equal(r.status, 1, "a finding refuses with rc 1");
 		assert.match(r.stdout, /long-sentence/, "the finding is printed");
 		assert.equal(journal(dir), BASE_JOURNAL, "the file is byte-unchanged after a refusal");
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an absent prose block skips the content checks — the entry appends even with a banned word (#417)", () => {
+	// Regression prevented: the content validation coming back by default — the directive
+	// makes enforcement opt-in, and the journal writer must honour the absent block.
+	const dir = makeRepo();
+	try {
+		const r = run(dir, ["add", "--ticket", "99", "We utilize the simple option here."], { MULTIPI_DECISION_NOW: "2030-01-01" });
+		assert.equal(r.status, 0, `an absent block never refuses: ${r.stderr}`);
+		assert.equal(journal(dir), BASE_JOURNAL + "- 2030-01-01 — #99 We utilize the simple option here.\n");
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

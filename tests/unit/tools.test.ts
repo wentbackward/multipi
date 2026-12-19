@@ -243,7 +243,7 @@ const PROSE_FINDINGS_BODY = [
 ].join("\n\n");
 
 test("dispatch(implementer) warns on the ticket body's prose findings and shows at most the first five (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -263,7 +263,7 @@ test("dispatch(implementer) warns on the ticket body's prose findings and shows 
 });
 
 test("dispatch(implementer) proceeds despite the findings: the child spawns and the state entry runs (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	// A slow fake child (FAKE_PI_MODE=slow) keeps the entry observable as running —
 	// the fast default child (0.1 s) could finish before the assertion reads the state.
@@ -293,7 +293,7 @@ test("dispatch(implementer) proceeds despite the findings: the child spawns and 
 });
 
 test("dispatch(implementer) adds no warning line to a clean ticket body (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -320,6 +320,22 @@ test("dispatch(implementer) never warns while prose is switched off (prose: fals
 	} finally { fx.cleanup(); }
 });
 
+test("dispatch(implementer) never warns while the config carries no prose block — lint is opt-in (#417)", async () => {
+	// Regression prevented: the default flipping back ON at the dispatch lint — a ticket
+	// body under the new default must dispatch with no WARNING, findings or not.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Findings ignored by the new default", PROSE_FINDINGS_BODY);
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		const t = textOf(res);
+		assert.equal(res.isError ?? false, false, `the absent block never refuses:\n${t}`);
+		assert.ok(t.includes(`DISPATCHED implementer #${n}`), t);
+		assert.ok(!t.includes("WARNING"), `an absent prose block never warns, findings or not:\n${t}`);
+	} finally { fx.cleanup(); }
+});
+
 /** Clean filler: blank-line-separated short sentences, none flagged by the lint.
  * Padding that keeps a huge body's linted window free of findings. */
 function cleanFiller(minChars: number): string {
@@ -334,7 +350,7 @@ function cleanFiller(minChars: number): string {
 }
 
 test("dispatch(implementer) lints only the first 16384 characters of a huge body and says so (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -351,7 +367,7 @@ test("dispatch(implementer) lints only the first 16384 characters of a huge body
 });
 
 test("dispatch(implementer) carries the truncation note beside real findings of a huge body (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -368,7 +384,7 @@ test("dispatch(implementer) carries the truncation note beside real findings of 
 });
 
 test("dispatch(implementer) marks duplicate receipt lines with a per-hit marker (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -1710,17 +1726,19 @@ async function analystPlanLint(extraConfig: Record<string, unknown>): Promise<{ 
 	} finally { fx.cleanup(); }
 }
 
-test("dispatch(analyst) lints the plan with the configured prose block; prose: false silences the findings (#205)", async () => {
-	// The Why line holds two identical over-limit sentences: two long-sentence findings
-	// naming the ticket, sharing line, rule and quote — they group, and each carries
-	// the #209 [hit i/m] marker (review-205 nit). Since #416 the findings ride the PROSE
-	// list: the structural lint of this plan stays green.
-	const { lint, prose } = await analystPlanLint({});
+test("dispatch(analyst) lints the plan with an opted-in prose block; the absent block and prose: false silence the findings (#205, #416, #417)", async () => {
+	// An explicit block opts in: the Why line holds two identical over-limit sentences,
+	// two long-sentence findings naming the ticket, sharing line, rule and quote — they
+	// group, and each carries the #209 [hit i/m] marker (review-205 nit). Since #416
+	// the findings ride the PROSE list: the structural lint of this plan stays green.
+	const { lint, prose } = await analystPlanLint({ prose: {} });
 	assert.deepEqual(lint, [], "a prose-only red leaves the structural lint green (#416)");
 	assert.equal(prose.length, 2);
 	assert.match(prose[0], /^ticket "Widget": line 3 long-sentence: The widget carries .* \[hit 1\/2\]$/);
 	assert.match(prose[1], /^ticket "Widget": line 3 long-sentence: The widget carries .* \[hit 2\/2\]$/);
 	assert.equal(prose[0].replace(/ \[hit \d\/2\]$/, ""), prose[1].replace(/ \[hit \d\/2\]$/, ""), "the grouped lines share line, rule and quote");
+	// the absent block is the default OFF (#417): the same plan lints green
+	assert.deepEqual(await analystPlanLint({}), { lint: [], prose: [] }, "an absent prose block leaves the plan lint off");
 	// `prose: false` removes the rule at the call site: the same plan lints green
 	assert.deepEqual(await analystPlanLint({ prose: false }), { lint: [], prose: [] });
 });
@@ -2263,7 +2281,7 @@ const wordyReport = (lines: number): string => {
 };
 
 test("report budget: finishEntry persists the report word count, fences excluded (#208)", () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {} }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -2288,7 +2306,7 @@ test("report budget: prose false is the off-switch — finishEntry persists no c
 });
 
 test("report budget: an over-budget late report swaps its tail for the note, the skeleton and the report path (#208)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {} }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -2342,7 +2360,7 @@ test("report budget: an entry without a persisted count is never over budget (#2
 });
 
 test("report budget: status counts the over-budget reports per role over the dispatch history, suppressed at zero (#208)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {} }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -3420,7 +3438,9 @@ test("plan loop: a red lint is plan-invalid — no review runs, and the analyst 
 // The regression these runs guard: one over-long sentence in one ticket block destroying a
 // whole finished round. The plan below is structurally sound; its only red is one 43-word
 // Why sentence. The structural lint stays green, the record carries the findings, and the
-// loop dispatches a bounded wording-fix pass instead of killing the round.
+// loop dispatches a bounded wording-fix pass instead of killing the round. Every run below
+// OPTS IN with `prose: {}`: since #417 an absent prose block is OFF, and a wording fix only
+// exists where prose is enforced.
 
 const LONG_WHY = "Why: the service is very robust and it will handle every request that the system receives during a single day of heavy operation without any failures at all, and it will keep serving them for weeks on end without any rest at all.";
 const PLAN_PROSE_RED = `# Plan\n\n## Ticket: Store notes\n\n${LONG_WHY}\n\n- [ ] it works\nDepends on: none\nSize: S\nVisual: no\n\n## Out of scope\n- sync\n\n## Coverage\n- Storage → Store notes\n- Listing → out of scope\n`;
@@ -3434,7 +3454,7 @@ const PLAN_PROSE_RED_MOVED = PLAN_PROSE_RED.replace(
 );
 
 test("plan loop: a prose-only red does NOT go plan-invalid — the record carries the findings and the next step is a wording fix (#416)", async () => {
-	const fx = planFixture();
+	const fx = planFixture({ prose: {} });
 	try {
 		const ctx = ctxWithAgents(fx);
 		const report = await runAnalyst(fx, ctx, PLAN_PROSE_RED);
@@ -3454,7 +3474,7 @@ test("plan loop: a prose-only red does NOT go plan-invalid — the record carrie
 });
 
 test("plan loop: the wording-fix dispatch quotes the findings and the byte-stability rule in its brief; the pass is recorded, not a stop (#416)", async () => {
-	const fx = planFixture();
+	const fx = planFixture({ prose: {} });
 	try {
 		const ctx = ctxWithAgents(fx);
 		await runAnalyst(fx, ctx, PLAN_PROSE_RED);
@@ -3475,7 +3495,7 @@ test("plan loop: the wording-fix dispatch quotes the findings and the byte-stabi
 });
 
 test("plan loop: a wording fix that clears the findings moves the plan to the review path (#416)", async () => {
-	const fx = planFixture();
+	const fx = planFixture({ prose: {} });
 	try {
 		const ctx = ctxWithAgents(fx);
 		await runAnalyst(fx, ctx, PLAN_PROSE_RED);
@@ -3490,7 +3510,7 @@ test("plan loop: a wording fix that clears the findings moves the plan to the re
 });
 
 test("plan loop: two stubborn wording-fix passes stop on the BLOCKED path naming the units (#416)", async () => {
-	const fx = planFixture();
+	const fx = planFixture({ prose: {} });
 	try {
 		const ctx = ctxWithAgents(fx);
 		await runAnalyst(fx, ctx, PLAN_PROSE_RED);                 // round 1: prose red
@@ -3507,7 +3527,7 @@ test("plan loop: two stubborn wording-fix passes stop on the BLOCKED path naming
 });
 
 test("plan loop: the wording-fix backstop fires at plan.max_rounds when the findings MOVE — the streak reset cannot buy an endless pass (#416)", async () => {
-	const fx = planFixture({ plan: { max_rounds: 2 } });
+	const fx = planFixture({ plan: { max_rounds: 2 }, prose: {} });
 	try {
 		const ctx = ctxWithAgents(fx);
 		const first = await runAnalyst(fx, ctx, PLAN_PROSE_RED); // round 1: prose red
@@ -3528,7 +3548,7 @@ test("plan loop: the wording-fix backstop fires at plan.max_rounds when the find
 });
 
 test("plan loop: a required stage's CHANGES outranks the prose red — the re-dispatch is a FULL round carrying the findings, never the wording-fix brief (#416)", async () => {
-	const fx = planFixture();
+	const fx = planFixture({ prose: {} });
 	try {
 		const ctx = ctxWithAgents(fx);
 		await runAnalyst(fx, ctx, PLAN_GOOD); // round 1: green

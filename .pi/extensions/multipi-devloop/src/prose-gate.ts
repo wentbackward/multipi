@@ -12,8 +12,9 @@
  * Usage: prose-gate.ts <base-ref>
  *
  * Protocol (stdout is the ONLY channel — the caller parses it, never stderr):
- *   line 1  `off`  — `prose: false`, the only off-switch: the check does not exist
- *                    at all and the gate must stay entirely silent about it.
+ *   line 1  `off`  — `prose: false`, or an absent block that parses to it (#417):
+ *                    the check does not exist at all and the gate must stay entirely
+ *                    silent about it.
  *   line 1  `on`   — the check runs; the following lines are the selected files,
  *                    repo-relative, one per line (zero or more).
  *   line 1  `err`  — the check cannot be determined, or the call was a usage error;
