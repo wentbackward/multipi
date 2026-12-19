@@ -540,6 +540,10 @@ export interface AnalystBriefInput {
 	ledger?: { path: string; mode: "first" | "next"; slots: number };
 	/** A later round of the plan loop: what the previous plan owes (spec §4.3). */
 	round?: PlanRoundMission;
+	/** The wording-fix mission (ticket #416): the plan passed the structural lint; the
+	 * prose findings are the WHOLE mission — adjust the named units only, keep everything
+	 * else byte-stable. Wins over `round` when both are set. */
+	wordingFix?: { round: number; maxRounds: number; findings: string[] };
 	/** The resolved plain-language style block (plain-language spec §5, #207); omitted only when the template is absent (#417: guidance rides every brief). */
 	style?: string;
 }
@@ -553,6 +557,10 @@ export interface PlanRoundMission {
 	lint: string[];
 	/** Stored review reports with outstanding findings. */
 	reports: string[];
+	/** The prose findings of the previous plan (ticket #416): wording debt that never
+	 * invalidates a round on its own. They ride a FULL round brief so one rewrite can
+	 * clear everything at once; the lint re-judges them after the round. */
+	prose?: string[];
 }
 
 export function assembleAnalystBrief(i: AnalystBriefInput): string {
@@ -603,16 +611,27 @@ literal colour value outside the token file, added to the project's checks. Ever
 `
 		: "";
 	const r = i.round;
-	const roundBlock = r
+	const w = i.wordingFix;
+	const roundBlock = w
 		? `
+## Wording fix (round ${planRoundCounter(w.round, w.maxRounds)}) — the plan passed the structural lint
+Your plan is at \`${i.planPath}\`. Its STRUCTURE is accepted: the ticket set, the sections and
+the content stay. The prose lint flags these units:
+${w.findings.map((f) => `- ${f}`).join("\n")}
+Adjust the WORDING of the named units only. Keep the structure, the ticket set and every
+other line byte-for-byte: add no ticket, drop no ticket, retitle none, touch no section the
+findings do not name. Write the corrected FULL plan to the same path.
+`
+		: r
+			? `
 ## Plan round ${planRoundCounter(r.round, r.maxRounds)} — the previous plan IS the starting point
 Your previous plan is at \`${i.planPath}\`. It was not accepted. Fix exactly what is listed here
 and write the corrected FULL plan to the same path.
-${r.lint.length > 0 ? `\nLint errors (the machine):\n${r.lint.map((e) => `- ${e}`).join("\n")}\n` : ""}${r.reports.length > 0 ? `\nReview findings — read each report and act on every finding:\n${r.reports.map((p) => `- ${p}`).join("\n")}\n` : ""}
+${r.lint.length > 0 ? `\nLint errors (the machine):\n${r.lint.map((e) => `- ${e}`).join("\n")}\n` : ""}${r.reports.length > 0 ? `\nReview findings — read each report and act on every finding:\n${r.reports.map((p) => `- ${p}`).join("\n")}\n` : ""}${r.prose && r.prose.length > 0 ? `\nProse findings (wording — fix them in passing; a prose finding never invalidates the round on its own):\n${r.prose.map((p) => `- ${p}`).join("\n")}\n` : ""}
 Keep the text of every OTHER ticket byte-for-byte: an unchanged ticket keeps its acceptance,
 a changed one is reviewed again. Change a ticket only where a finding or a lint error needs it.
 `
-		: `
+			: `
 `;
 	return `Work at ${i.repoRoot}.
 

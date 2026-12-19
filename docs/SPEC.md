@@ -382,7 +382,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `stages[].max_rounds` | number | `3` | CHANGES rounds before a required stage blocks the ticket (a non-required one parks its findings) |
 | `plan` | object | `{}` | the plan loop (§8 "The plan loop") |
 | `plan.review` | bool | `true` | run the built-in `ticket-review` and `plan-review` stages (role `plan-reviewer`); `false` leaves the plan lint only |
-| `plan.max_rounds` | number | `15` | the BACKSTOP: analyst rounds of one plan before the loop stops and asks the user. A non-positive integer DISABLES the backstop (the round stop never fires); a non-integer warns and falls back to the default. The no-progress stop (§8 "The plan loop") is the main control and never changes. Residual (#410): with the cap disabled, an oscillating plan runs unbounded in cost. Its owed set may change every round, and no automatic detector exists for it. The built-in stages `ticket-review` and `plan-review` carry the same default `max_rounds` |
+| `plan.max_rounds` | number | `15` | the BACKSTOP: analyst rounds of one plan before the loop stops and asks the user (a wording-fix pass, §8 "The plan loop", consumes a round). A non-positive integer DISABLES the backstop (the round stop never fires); a non-integer warns and falls back to the default. The no-progress stop (§8 "The plan loop") is the main control and never changes. Residual (#410): with the cap disabled, an oscillating plan runs unbounded in cost. Its owed set may change every round, and no automatic detector exists for it. The built-in stages `ticket-review` and `plan-review` carry the same default `max_rounds` |
 | `plan.design_direction` | string | unset | repo path of the design direction file; set = the design rules of the plan lint apply, and the briefs name the file once it is on the base branch; expands variables ("Variables" below) |
 | `docs` | object | `{}` | the spec-ledger feature (spec 2026-12-12 §1): the PRD file(s) and the ledger file |
 | `docs.prd` | path \| path[] | (unset) | the PRD or spec files — the intent; read-only to the loop; expands variables; unset leaves the whole feature dormant ("The docs keys" below) |
@@ -698,8 +698,9 @@ reconcile pass. `no-status` means the child ended normally but made no claim. Fo
 `no-status` the tool looks at the work before it decides:
 
 - **analyst**: the plan file changed in this run → the run is `done`; the plan is linted and
-  the round is recorded as for any round (a red lint is `plan-invalid`, and the next brief
-  carries the errors). The plan file did not change → `no-status`; the plan record is kept.
+  the round is recorded as for any round (a red STRUCTURAL lint is `plan-invalid`, and the
+  next brief carries the errors; prose findings ride a wording-fix pass, §8 "The plan loop").
+  The plan file did not change → `no-status`; the plan record is kept.
 - **implementer**: the branch is pushed (the worktree HEAD is the remote branch head, ahead
   of the base) and the notes file was written in this run → `done` (PR + `dl/in-review`).
   Else `no-status`, and no PR is opened.
@@ -846,16 +847,31 @@ accept it (spec 2026-12-09 §4). The order is fixed and the dispatch tool enforc
    `plan.design_direction`: no `## Design direction`; and when a ticket is `Visual: yes`, the
    first ticket must be the design foundation (title starts "Design foundation"; its text
    commits the token file and the check that fails on a literal colour value outside it) and
-   every other visual ticket must depend on it, directly or through its dependencies. A red
-   lint is the result `plan-invalid`: no review runs.
+   every other visual ticket must depend on it, directly or through its dependencies. The
+   lint returns TWO lists (ticket #416): `structural` and `prose`. A red STRUCTURAL list is
+   the result `plan-invalid`: no review runs. A prose finding never invalidates the round
+   on its own.
 
    With the `prose` block on, every ticket block is prose-linted too (plain-language spec
-   §4.1, ticket #205). Each finding is an error naming the ticket, shaped
-   `line <n> <rule>: <quote>` — the line counts inside the ticket block. Prose off
-   (`prose: false`, or an absent config block — #417) skips the lint entirely
-   (Configuration table).
-   Identical finding lines carry a `[hit i/m]` marker. A block past the 16384-character
-   lint window is linted only to the cut, and the cut is an error.
+   §4.1, ticket #205), and the findings ride the PROSE list (ticket #416). Each finding
+   names the ticket, shaped `line <n> <rule>: <quote>` — the line counts inside the ticket
+   block. Prose off (`prose: false`, or an absent config block — #417) skips the lint
+   entirely (Configuration table). Identical finding lines carry a `[hit i/m]` marker. A
+   block past the 16384-character lint window is linted only to the cut, and the cut is a
+   prose finding of its own (the wording-fix pass trims the block).
+
+   **The wording-fix pass** (ticket #416). A prose-only red does not kill the round: the
+   next step is a WORDING-FIX pass — re-dispatch the analyst; its brief (`## Wording fix`)
+   quotes the exact findings and instructs the child to adjust the wording of the named
+   units only, keeping the structure, the ticket set and every other line byte-for-byte. A
+   full analyst round (a structural error or a required stage's CHANGES) carries the prose
+   findings beside the lint errors, so one rewrite can clear everything. The pass consumes
+   a round and is recorded in the plan record as the `proseFix` marker (round, findings,
+   streak) — not a no-progress round: the content-hash keys move with the wording. Bound:
+   TWO consecutive passes that leave the SAME findings stop the loop on the BLOCKED analyst
+   path (stop-and-ask), naming the stubborn units; findings that moved are progress. A
+   required stage's CHANGES outranks the prose red (the round must carry the review
+   findings); a NON-required stage's does not.
 3. **Ticket review** — `devloop_dispatch {stage: "ticket-review"}`: one child per planned
    ticket with no result for its CURRENT text (sha256 of the ticket block). At most
    `implementers.max` run at a time; keys `stage-<name>-t<n>`. Each child gets that ticket and nothing
@@ -867,9 +883,10 @@ accept it (spec 2026-12-09 §4). The order is fixed and the dispatch tool enforc
 Stages 3 and 4 are the built-in stages (role `plan-reviewer`, required, pass mark 0.7). A
 `stages[]` entry with `at: "ticket"` or `at: "plan"` adds a stage at that point; one with a
 built-in's name replaces it; `plan.review: false` removes both built-ins. A stage is refused
-unless it is the next step. A failed required stage or a red lint sends the analyst back:
-the next analyst brief carries the lint errors and the paths of the reports with findings
-(`## Plan round n/max`). A ticket whose text did not change keeps its result; a changed plan
+unless it is the next step. A failed required stage or a red STRUCTURAL lint sends the
+analyst back: the next analyst brief carries the lint errors, the prose findings and the
+paths of the reports with findings (`## Plan round n/max`); a prose-only red sends the
+wording-fix pass instead. A ticket whose text did not change keeps its result; a changed plan
 file always gets a new plan review.
 
 **The ledger slice of the plan** (spec-ledger §4, tickets #191/#192). With `docs.prd` set,
