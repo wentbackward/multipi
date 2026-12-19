@@ -66,7 +66,8 @@ cat >.devloop.json <<'EOF'
   "checks": [
     {"name": "unit", "command": "./check.sh", "summary": "passed|failed"},
     {"name": "lint", "command": "test -x check.sh", "heavy": false}
-  ]
+  ],
+  "prose": {}
 }
 EOF
 git add . && git commit -q -m "chore: gate-ledger fixture" && git push -q origin main

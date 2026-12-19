@@ -260,7 +260,7 @@ test("dispatch(implementer) warns on the ticket body's prose findings and shows 
 });
 
 test("dispatch(implementer) proceeds despite the findings: the child spawns and the state entry runs (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	// A slow fake child (FAKE_PI_MODE=slow) keeps the entry observable as running —
 	// the fast default child (0.1 s) could finish before the assertion reads the state.
@@ -364,7 +364,7 @@ test("dispatch(implementer) lints only the first 16384 characters of a huge body
 });
 
 test("dispatch(implementer) carries the truncation note beside real findings of a huge body (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -381,7 +381,7 @@ test("dispatch(implementer) carries the truncation note beside real findings of 
 });
 
 test("dispatch(implementer) marks duplicate receipt lines with a per-hit marker (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -2274,7 +2274,7 @@ const wordyReport = (lines: number): string => {
 };
 
 test("report budget: finishEntry persists the report word count, fences excluded (#208)", () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {} }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -2299,7 +2299,7 @@ test("report budget: prose false is the off-switch — finishEntry persists no c
 });
 
 test("report budget: an over-budget late report swaps its tail for the note, the skeleton and the report path (#208)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {} }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -2353,7 +2353,7 @@ test("report budget: an entry without a persisted count is never over budget (#2
 });
 
 test("report budget: status counts the over-budget reports per role over the dispatch history, suppressed at zero (#208)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {} }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
