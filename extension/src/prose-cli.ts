@@ -11,7 +11,8 @@
  * line added); a file the working tree deleted is skipped (nothing to lint); a path
  * that exists neither in the working tree nor on <base> is a usage error.
  *
- * rc 0 clean (or `prose: false` — the only off-switch, which checks nothing) ·
+ * rc 0 clean (or prose off — `prose: false`, or an absent block that parses to it,
+ * #417: the check runs nothing) ·
  * 1 findings · 2 usage or config. Pure node.
  */
 import { readFileSync } from "node:fs";

@@ -132,6 +132,9 @@ EOF
   git add . && git commit -q -m "chore: start" && git push -q origin main
 
   # --- config layer -------------------------------------------------------------
+  # The seed opts into the prose lint with an explicit block (#417): an absent block now
+  # parses to OFF, and the legs that pin the built-in prose/decisions checks and the
+  # decision.sh content refusals need the lint ON — the opt-in keeps every leg as it was.
   cat >.devloop.json <<'EOF'
 {
   "base_branch": "main",
@@ -142,7 +145,8 @@ EOF
     {"name": "unit", "command": "./check.sh", "summary": "passed|failed"},
     {"name": "lint", "command": "test -x check.sh", "heavy": false}
   ],
-  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1}
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "prose": {}
 }
 EOF
   echo "project instructions" >AGENTS.md
@@ -208,7 +212,8 @@ EOF
     {"name": "unit", "command": "./check.sh", "summary": "passed|failed"},
     {"name": "lint", "command": "test -x check.sh", "heavy": false}
   ],
-  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1}
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "prose": {}
 }
 EOF
   fi

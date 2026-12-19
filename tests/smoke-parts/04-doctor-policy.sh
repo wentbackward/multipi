@@ -196,7 +196,8 @@ rm -rf "$work/project/docs/alpha" "$work/project/models"
 # sentence splitter); a zero-sentence file prints the pinned `n/a` placeholder — never
 # NaN or Infinity; the open-ticket count lints each open body with both rule ids
 # (fake-gh offline); gh unusable degrades that part to an explicit unavailable note
-# while the file shares still print; `prose: false` prints no line at all. Fixtures:
+# while the file shares still print; #417: prose off prints the off state line
+# `info prose: off (default; opt in with a prose block)` instead of silence. Fixtures:
 # prose-doctor/mixed.md = 3 sentences, 1 over the limit; prose-doctor/empty.md =
 # heading + fence + separator structure ONLY (zero sentences). The two pinned issues
 # ride the shared fake tracker and are dropped again below (the lc-section discipline).
@@ -229,11 +230,13 @@ else
   echo "$out" | grep -qF "info prose: prose-doctor/empty.md n/a; prose-doctor/mixed.md 1/3 (33%); open tickets: unavailable (gh)" &&
     pass "the unavailable tracker is noted while the file shares still print" ||
     fail "the gh-unavailable leg is missing or misworded: $(echo "$out" | grep '^info prose:' || echo '<no line>')"
-  # The off-switch: `prose: false` prints no line at all.
+  # The off state (#417): the default is visible — prose off prints ONE info line
+  # naming the off state and the opt-in, whether the block is false or absent.
   out=$(MULTIPI_CONFIG="$work/prose-off-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
   expect "prose false keeps the doctor ready" "0" "$rc"
-  echo "$out" | grep -q "info prose:" &&
-    fail "prose false printed an info prose line" || pass "prose false prints no info prose line"
+  echo "$out" | grep -qF "info prose: off (default; opt in with a prose block)" &&
+    pass "prose false prints the off state with the default visible" ||
+    fail "the off state line is missing or misworded: $(echo "$out" | grep '^info prose:' || echo '<no line>')"
   # Tidy the fixture (the section's own files and pinned issues only).
   rm -rf prose-doctor "$work/prose-cfg.json" "$work/prose-off-cfg.json"
   rm -f "$FAKE_GH_DIR/issues/$pd_pin" "$FAKE_GH_DIR/issues/$pd_clean"

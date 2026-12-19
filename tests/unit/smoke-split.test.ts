@@ -19,7 +19,10 @@
 //   8. the summary understating a part KILLED before its rc file landed (#333): the
 //      died-before-it-reported shape counted nothing while its legs still printed;
 //   9. the manifest's Totals comment drifting false from the part sums (#333,
-//      review-322 r2): the stated total must equal the sum of the part counts.
+//      review-322 r2): the stated total must equal the sum of the part counts;
+//   10. a config key the seed fixture carries but the mkcfg no-extra restore drops —
+//      every `mkcfg ''` restore then leaves tracked dirt behind, and a clean-tree
+//      precondition reddens the sections downstream of it (the #417 part-06 leak).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawn } from "node:child_process";
@@ -285,4 +288,33 @@ test("the smoke-parts manifest Totals comment equals the sum of its part counts"
 	}
 	assert.ok(entries >= 12, `the manifest lists at least twelve parts (found ${entries})`);
 	assert.equal(sum, Number(totals?.[1]), `the part entries (${sum}) must sum to the stated Totals`);
+});
+
+test("the mkcfg no-extra restore is byte-identical to the committed seed fixture", async () => {
+	// The #417 leak: the seed gained "prose": {} but the mkcfg no-extra heredoc did not,
+	// so every `mkcfg ''` restore dropped the key and left `M .devloop.json` dirt — the
+	// part-06 reclaim precondition (a clean tree) reddened on a prior section's leak.
+	// The restore's own contract is byte identity with the committed fixture config.
+	const { fx, env } = makePartsFixture();
+	const seedCopy = path.join(fx, "seed.cfg");
+	const script = [
+		"set -u",
+		`. "${LIB}"`,
+		'smoke_part_init "00-mkcfg-restore"',
+		"smoke_seed_project",
+		`cp .devloop.json "${seedCopy}"`,
+		"mkcfg ''",
+		`cmp -s .devloop.json "${seedCopy}" && { echo RESTORE_IDENTICAL; exit 0; }`,
+		"echo RESTORE_DRIFT",
+		`diff -u "${seedCopy}" .devloop.json || true`,
+		"exit 1",
+		"",
+	].join("\n");
+	try {
+		const { rc, out } = await run("bash", ["-c", script], { cwd: fx, env });
+		assert.equal(rc, 0, `the restore must come back byte-identical (output: ${out})`);
+		assert.match(out, /RESTORE_IDENTICAL/, "mkcfg '' reproduces the seed fixture bytes");
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
 });

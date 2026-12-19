@@ -9,13 +9,14 @@ import { sha256 } from "./plan.ts";
 
 /**
  * Resolve the style block every brief carries: the text of `<root>/templates/style.md`
- * plus a report-budget line when `prose.report_words` names the role. Undefined — and
- * the dispatch proceeds without a block — when `prose` is false (the only off-switch)
- * or the template is missing, unreadable or empty: the block is guidance, never a
- * dispatch precondition. An empty template is no block: there is nothing to state.
+ * plus a report-budget line when `prose.report_words` names the role. The GUIDANCE rides
+ * every brief whatever the prose config — enforcement is opt-in (#417), guidance is not;
+ * with `prose` false the block carries the text but no budget line. Undefined — and the
+ * dispatch proceeds without a block — when the template is missing, unreadable or empty:
+ * the block is guidance, never a dispatch precondition. An empty template is no block:
+ * there is nothing to state.
  */
 export function resolveStyleBlock(root: string, prose: ProseConfig | false, role: string): string | undefined {
-	if (prose === false) return undefined;
 	let text: string;
 	try {
 		text = readFileSync(path.join(root, "templates", "style.md"), "utf8");
@@ -24,7 +25,7 @@ export function resolveStyleBlock(root: string, prose: ProseConfig | false, role
 	}
 	const body = text.replace(/\r\n/g, "\n").replace(/\s+$/, "");
 	if (body.trim() === "") return undefined;
-	const words = prose.reportWords[role];
+	const words = prose === false ? undefined : prose.reportWords[role];
 	const budget = typeof words === "number"
 		? `\n\nYour report has a budget of ${words} words. Code blocks do not count.`
 		: "";
@@ -185,7 +186,7 @@ export interface ImplementerBriefInput {
 	 * wherever it names the journal. Omitted when the path cannot resolve (the brief then
 	 * names the default — the writer answers a misconfigured path with its own named rc 2). */
 	decisions?: string;
-	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted only when the template is absent (#417: guidance rides every brief). */
 	style?: string;
 }
 
@@ -336,7 +337,7 @@ export interface ReviewerBriefInput {
 	fastCheck: string;
 	/** Set when the diff touches money, orders, auth, secrets, deletion, migrations — enables the deeper checklist. */
 	safetyNote?: string;
-	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted only when the template is absent (#417: guidance rides every brief). */
 	style?: string;
 }
 
@@ -390,7 +391,7 @@ VERDICT: CHANGES REQUIRED
 export interface VerifierBriefInput {
 	task: string;
 	worktree: string;
-	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted only when the template is absent (#417: guidance rides every brief). */
 	style?: string;
 }
 
@@ -423,7 +424,7 @@ export interface ScenarioWriterBriefInput {
 	storeDir: string;
 	/** Repo root the child runs at; cited spec paths resolve against it. */
 	repoRoot: string;
-	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted only when the template is absent (#417: guidance rides every brief). */
 	style?: string;
 }
 
@@ -539,7 +540,7 @@ export interface AnalystBriefInput {
 	ledger?: { path: string; mode: "first" | "next"; slots: number };
 	/** A later round of the plan loop: what the previous plan owes (spec §4.3). */
 	round?: PlanRoundMission;
-	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted only when the template is absent (#417: guidance rides every brief). */
 	style?: string;
 }
 
@@ -710,7 +711,7 @@ export interface RoleBriefInput {
 	textMode?: boolean;
 	/** Repo path of the design direction file, when it exists on the base (spec §4.4). */
 	designDirection?: string;
-	/** The resolved plain-language style block (plain-language spec §5, #207); omitted when the block is off or the template is absent. */
+	/** The resolved plain-language style block (plain-language spec §5, #207); omitted only when the template is absent (#417: guidance rides every brief). */
 	style?: string;
 }
 

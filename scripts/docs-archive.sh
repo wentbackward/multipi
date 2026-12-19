@@ -108,7 +108,9 @@ esac
 jdir=$(dirname "$file")
 [ "$jdir" = "." ] && jdir=""
 arch_prefix="${jdir:+$jdir/}archive"
-[ "$(cfg prose '')" != false ] || refuse "the prose block is false — compaction is off with the whole spec"
+case "$(cfg prose '')" in
+"" | false) refuse "prose lint is off (absent block or false) — compaction is off with the whole spec" ;;
+esac
 [ -f "$top/$file" ] || refuse "$file does not exist"
 trigger=$(cfg prose.decision_entries 100)
 case $trigger in
