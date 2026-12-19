@@ -212,7 +212,8 @@ EOF
     {"name": "unit", "command": "./check.sh", "summary": "passed|failed"},
     {"name": "lint", "command": "test -x check.sh", "heavy": false}
   ],
-  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1}
+  "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
+  "prose": {}
 }
 EOF
   fi
