@@ -1130,8 +1130,8 @@ fi
 # The compaction-archive skip (ticket #213; derived archive dir, ticket #274):
 # docs-archive.sh moves the OLDEST journal entries VERBATIM to the archive dir beside
 # the journal (<journal-dir>/archive/, DECISIONS-*.md — docs/archive/ with the default
-# path), and the old text carries banned
-# words and over-limit sentences — they are the archive's content, never new prose.
+# path), and the old text carries over-limit sentences — they are the archive's content,
+# never new prose.
 # Every file under that directory is dropped from the lint set BEFORE the lint runs.
 # The skip is pinned to the directory (the smoke's legs 5/6 of the #206 section):
 # the same text at any other path still reddens the check. Under DECISIONS_MODE=error

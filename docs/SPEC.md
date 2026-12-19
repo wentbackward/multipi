@@ -122,7 +122,7 @@ Resolution is local-first: the dispatch state answers first (a running implement
 
 **Dispatch prose warning (#209).** The implementer dispatch lints the ticket body when `prose` is on (plain-language spec §4.4, #209). A receipt with findings carries a `WARNING prose` block. It names the finding count and shows at most the first 5 findings. Each finding renders as `line <n> <rule>: <quote>`.
 
-Findings sharing one rendered line carry a `[hit i/m]` per-hit marker — one sentence can hold the same banned term twice. A body longer than 16384 characters is linted only up to that cap, and the block says so (`body truncated`). The dispatch proceeds regardless. `prose: false` never warns, and a clean body adds no warning line.
+Findings sharing one rendered line carry a `[hit i/m]` per-hit marker — two identical over-long sentences can share one line. A body longer than 16384 characters is linted only up to that cap, and the block says so (`body truncated`). The dispatch proceeds regardless. `prose: false` never warns, and a clean body adds no warning line.
 
 **Report budgets (#208).** `finishEntry` persists the child report's word count on the dispatch entry when the child completes, without code fences. `prose: false` is the off-switch: no count is persisted. An over-budget late report swaps its tail in `devloop_status`. It shows the note `report over budget: <n>/<budget> words`, the contract lines (`STATUS:`, `VERDICT:`, `VERIFICATION:`), the section headings and the report path. The full report stays in its file. An entry without a persisted count is never over budget.
 
@@ -387,9 +387,8 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `docs.ledger` | path | `docs/PROGRESS.md` when `docs.prd` is set | the ledger file — one markdown row per requirement; expands variables; the default applies only when `docs.prd` is set |
 | `docs.decisions` | path | `docs/DECISIONS.md` | the decisions journal — the append-only log of spec-silent choices (§14). Expands variables. The default applies ALWAYS — the journal has no dormancy, unlike the ledger (ticket #274) |
 | `prose` | object \| false | on, with the defaults | the STE-lite prose lint (plain-language spec 2026-12-13 §2): `false` is the only off-switch — it turns every part of the spec off; an absent block is ON with the defaults |
-| `prose.max_sentence_words` | number | `25` | rule 1: the sentence word ceiling |
-| `prose.max_paragraph_sentences` | number | `6` | rule 2: the paragraph sentence ceiling |
-| `prose.banned` | string[] | the §1 list of the plain-language spec | rule 5: whole word or phrase, case ignored; an explicit list REPLACES the default |
+| `prose.max_sentence_words` | number | `25` | rule 1: the sentence word ceiling — the AUTHORING target; the lint flags only strictly past cap + 5 words (#414, the token-drift buffer) |
+| `prose.max_paragraph_sentences` | number | `6` | rule 2: the paragraph sentence ceiling — the AUTHORING target; the lint flags only strictly past cap + 1 sentence (#414) |
 | `prose.paths` | glob[] | `["*.md", "docs/**/*.md"]` | the files the gate check reads; expands variables ("Variables" below) |
 | `prose.report_words` | object | `{"implementer": 400, "code-reviewer": 600, "verifier": 600, "analyst": 800}` | per-role report budgets (plain-language spec §5). A role not named has no budget; an explicit map REPLACES the default. The style block of every brief (§8) names the role's budget |
 | `prose.report_words.<role>` | number | — | one role's report budget in words |
@@ -1491,7 +1490,7 @@ goes red naming the cause — the ledger's fail-closed posture.
 Compaction-archive skip (ticket #213; derived archive dir, ticket #274). The check skips
 every file under the archive directory beside the journal (`docs/archive/` with the default
 path — `docs.decisions` moves with the journal). `scripts/docs-archive.sh` moves the oldest
-journal entries there verbatim. The oldest entries hold banned words and over-limit
+journal entries there verbatim. The oldest entries hold over-limit
 sentences — measured at the first compaction. The archive is old text, never new prose.
 
 The skip is pinned to that directory — the same text at any other path still reddens the

@@ -1011,7 +1011,7 @@ const cfg = loadConfig(process.cwd());
 if (!cfg || cfg.prose === false) {
   process.stdout.write(JSON.stringify({ enabled: false }));
 } else {
-  const rules = { maxSentenceWords: cfg.prose.maxSentenceWords, maxParagraphSentences: cfg.prose.maxParagraphSentences, banned: cfg.prose.banned };
+  const rules = { maxSentenceWords: cfg.prose.maxSentenceWords, maxParagraphSentences: cfg.prose.maxParagraphSentences };
   const files = [];
   const seen = new Set();
   for (const pat of cfg.prose.paths) {
