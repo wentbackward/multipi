@@ -16,13 +16,16 @@
  *
  * Pure node: no pi imports, no IO. The extension (index.ts) wires it to the
  * hook; the trigger site and the projected tokens come from the hook payload
- * (`reason`, `preparation.tokensBefore`) and `ctx.getContextUsage()`.
+ * (`reason`, `preparation.tokensBefore`) and `ctx.getContextUsage()`. The two
+ * timing knobs (#408) come from the `compaction` block of .devloop.json.
  */
 
 /**
- * Tokens held back from the projected context as the hard ceiling:
- * ceiling = contextWindow − COMPACTION_HARD_RESERVE. Pinned named constant
- * (#405): above the ceiling compaction proceeds regardless of the wave.
+ * The DEFAULT hard reserve (#405): tokens held back from the projected context
+ * when the operator configures no ceiling — ceiling = contextWindow − reserve.
+ * Ticket #408 made the reserve a config choice (`compaction.hard_reserve`):
+ * this constant is now the fallback an absent or invalid value lands on. Above
+ * the ceiling compaction proceeds regardless of the wave.
  */
 export const COMPACTION_HARD_RESERVE = 32768;
 
@@ -37,6 +40,13 @@ export interface CompactionDecisionInput {
 	contextWindow: number | null;
 	/** Dispatch children in flight in this orchestrator session (childreg). */
 	childrenInFlight: number;
+	/** Operator knob (#408, `compaction.defer_mid_wave`): false ⇒ never cancel —
+	 * compaction is pure threshold behaviour. True keeps the #405 deferral. */
+	deferMidWave: boolean;
+	/** Operator knob (#408, `compaction.hard_reserve`): ceiling = contextWindow −
+	 * hardReserve. At or beyond the window the ceiling is not positive and
+	 * compaction proceeds (fail open). */
+	hardReserve: number;
 }
 
 export interface CompactionDecision {
@@ -48,17 +58,20 @@ export interface CompactionDecision {
 
 /**
  * Decide whether a compaction waits for a convenient boundary. The only
- * cancellation path: a threshold-triggered compaction, a wave in flight, and
- * the projected context strictly below the hard ceiling. Everything else
- * proceeds.
+ * cancellation path: deferral switched on (#408), a threshold-triggered
+ * compaction, a wave in flight, and the projected context strictly below the
+ * hard ceiling. Everything else proceeds.
  */
 export function decideCompaction(input: CompactionDecisionInput): CompactionDecision {
-	const { reason, tokensBefore, contextWindow, childrenInFlight } = input;
+	const { reason, tokensBefore, contextWindow, childrenInFlight, deferMidWave, hardReserve } = input;
 	if (reason === "manual") {
 		return { cancel: false, why: "manual /compact passes through" };
 	}
 	if (reason === "overflow") {
 		return { cancel: false, why: "overflow recovery is the backstop and passes through" };
+	}
+	if (!deferMidWave) {
+		return { cancel: false, why: "compaction deferral is switched off (defer_mid_wave false): compaction proceeds" };
 	}
 	if (childrenInFlight <= 0) {
 		return { cancel: false, why: "no wave in flight: convenient boundary, compaction proceeds" };
@@ -72,7 +85,12 @@ export function decideCompaction(input: CompactionDecisionInput): CompactionDeci
 		// Fail open, the same direction as an unknown context window.
 		return { cancel: false, why: "projected context is not a finite number: compaction proceeds (fail open)" };
 	}
-	const ceiling = contextWindow - COMPACTION_HARD_RESERVE;
+	const ceiling = contextWindow - hardReserve;
+	if (ceiling <= 0) {
+		// A reserve at or beyond the window leaves no positive ceiling (#408).
+		// Proceed — the same fail-open direction as an unknown context window.
+		return { cancel: false, why: `hard reserve ${hardReserve} leaves no positive ceiling (window ${contextWindow}): compaction proceeds (fail open)` };
+	}
 	if (tokensBefore >= ceiling) {
 		return { cancel: false, why: `projected context ${tokensBefore} is at or above the hard ceiling ${ceiling}` };
 	}

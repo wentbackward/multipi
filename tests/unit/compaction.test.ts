@@ -12,6 +12,11 @@ import { decideCompaction, COMPACTION_HARD_RESERVE } from "../../extension/src/c
  *  - the wake boundary (no children in flight) PROCEEDS — the convenient moment;
  *  - manual `/compact` and overflow recovery ALWAYS pass through;
  *  - an unknown context window fails open (proceeds) — cancellation is opt-in.
+ *
+ * Ticket #408 made the timing a config choice; the decide function carries both
+ * knobs (`deferMidWave`, `hardReserve`) and the tests below guard their edges:
+ * defer off ⇒ never cancel; a custom reserve moves the boundary; a reserve at or
+ * beyond the window leaves no positive ceiling ⇒ fail open (proceeds).
  */
 
 const WINDOW = 200_000;
@@ -25,6 +30,8 @@ function input(over: Partial<Input> = {}): Input {
 		tokensBefore: CEILING - 1_000,
 		contextWindow: WINDOW,
 		childrenInFlight: 2,
+		deferMidWave: true,
+		hardReserve: COMPACTION_HARD_RESERVE,
 		...over,
 	};
 }
@@ -70,4 +77,33 @@ test("decideCompaction: a non-finite tokensBefore proceeds instead of cancelling
 			`tokensBefore=${String(bad)} must fail open, not cancel`,
 		);
 	}
+});
+
+// --- the #408 knobs -----------------------------------------------------------
+
+test("decideCompaction: deferMidWave false never cancels, even mid-wave below the ceiling", () => {
+	// The operator switched deferral off: compaction is pure threshold behaviour.
+	const d = decideCompaction(input({ deferMidWave: false }));
+	assert.equal(d.cancel, false);
+	assert.ok(d.why.length > 0, "the decision carries a one-line reason for the console");
+});
+
+test("decideCompaction: a custom hardReserve moves the boundary both ways", () => {
+	// Window 200k. A LARGER reserve (50k) lowers the ceiling to 150k: 167231
+	// tokens — below the DEFAULT ceiling, so the default cancels — now proceeds;
+	// 149999 still cancels.
+	assert.equal(decideCompaction(input({ tokensBefore: 167_231, hardReserve: 50_000 })).cancel, false);
+	assert.equal(decideCompaction(input({ tokensBefore: 149_999, hardReserve: 50_000 })).cancel, true);
+	// A SMALLER reserve (1k) raises the ceiling to 199k: 198k cancels where the
+	// default (ceiling 167232) would have proceeded; at the ceiling it proceeds.
+	assert.equal(decideCompaction(input({ tokensBefore: 198_000, hardReserve: 1_000 })).cancel, true);
+	assert.equal(decideCompaction(input({ tokensBefore: 199_000, hardReserve: 1_000 })).cancel, false);
+});
+
+test("decideCompaction: a hardReserve at or beyond the context window proceeds (fail open)", () => {
+	// Mid-wave, far below the default ceiling: a reserve >= the window leaves no
+	// positive ceiling, so compaction proceeds — the same fail-open direction as
+	// an unknown window (#408).
+	assert.equal(decideCompaction(input({ hardReserve: WINDOW })).cancel, false);
+	assert.equal(decideCompaction(input({ hardReserve: WINDOW + 50_000 })).cancel, false);
 });
