@@ -191,6 +191,34 @@ test("empty and whitespace-only input yields no finding", () => {
 	assert.deepEqual(lintProse("\n\n   \n", {}), []);
 });
 
+// --- whitespace-only tails are not sentences (#421) -------------------------------------
+
+test("a whitespace-only tail after the last terminator is not a sentence — 7 sentences with a trailing space stay clean (#421)", () => {
+	// Regression: the phantom tail counted as an eighth sentence (8 > 7 fired
+	// long-paragraph on clean prose). A tab tail is whitespace the same way.
+	assert.deepEqual(lintProse(`${para(7)} `, {}), [], "a trailing space after the last period");
+	assert.deepEqual(lintProse(`${para(7)}\t`, {}), [], "a trailing tab");
+	// A genuine 8-sentence paragraph still fires: the fix removes phantoms, never findings.
+	const f = lintProse(`${para(8)} `, {});
+	assert.equal(f.length, 1, "the real eighth sentence still fires");
+	assert.equal(f[0].rule, "long-paragraph");
+});
+
+test("a text whose last character is a letter keeps its counted tail (#421)", () => {
+	// Today's behavior pinned: an unterminated tail holding letters IS a sentence.
+	assert.equal(lintProseWithTotals(`${para(2)} and a tail with no terminator`, {}).totalSentences, 3);
+	// The same paragraph with a whitespace tail loses only the phantom.
+	assert.equal(lintProseWithTotals(`${para(2)} `, {}).totalSentences, 2);
+});
+
+test("a URL-only line removed to one space leaves no phantom sentence (#421)", () => {
+	// The URL removal leaves one space; after the last real terminator only
+	// whitespace remains, so the paragraph counts its two real sentences.
+	const r = lintProseWithTotals("One. Two.\nhttps://example.com\n", {});
+	assert.equal(r.totalSentences, 2, "the URL line contributes nothing");
+	assert.deepEqual(r.findings, []);
+});
+
 // --- the totals surface (ticket #210 — the doctor's trend share denominator) ---------
 
 test("lintProseWithTotals counts every sentence of the text — paragraphs, list items, table cells and the unterminated tail — and never the fences or headings (#210)", () => {
