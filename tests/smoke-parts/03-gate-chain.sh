@@ -1027,12 +1027,13 @@ git ls-remote --exit-code origin feat/11-probe >/dev/null 2>&1 &&
   pass "the probe pin's feat/11-probe fixture is swept (origin)"
 
 # --- gate-train.sh x the built-in prose check (ticket #206) -----------------------
-# The gate runs `prose` as a BUILT-IN check whenever the config's `prose` block is not
-# false (plain-language spec §4.2): `scripts/prose-lint.sh --diff <base>` on the
-# prose.paths files the train changes — one finding line per output in
-# $logs/train-prose.log, `prose` joining the failing list exactly like a configured
-# check, run DIRECTLY (never through heavy.sh). `prose: false` is the only off-switch
-# and it removes the check ENTIRELY: no line, no log file. Six legs on a fake train:
+# The gate runs `prose` as a BUILT-IN check only when the config carries an explicit
+# `prose` block (plain-language spec §4.2; #417: an absent block is OFF too):
+# `scripts/prose-lint.sh --diff <base>` on the prose.paths files the train changes —
+# one finding line per output in $logs/train-prose.log, `prose` joining the failing
+# list exactly like a configured check, run DIRECTLY (never through heavy.sh). An
+# absent block or `prose: false` removes the check ENTIRELY: no line, no log file.
+# Six legs on a fake train:
 # red on a banned word added to a tracked markdown file, green on a clean change
 # outside prose.paths, absent when the config sets `prose: false`, a crashing
 # selector that still reddens fail-closed while naming its captured stderr, and the

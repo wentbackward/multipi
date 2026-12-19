@@ -556,7 +556,7 @@ test("loadConfig: an explicit empty prose block opts in with the §2/§7.4 defau
 	} finally { fx.cleanup(); }
 });
 
-test("loadConfig: prose false is the only off-switch", () => {
+test("loadConfig: an explicit prose false keeps the lint off", () => {
 	const fx = makeFixture('{"prose": false}');
 	try {
 		assert.equal(loadConfig(fx.repo)?.prose, false);
