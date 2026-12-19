@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { lintProse, lintProseWithTotals, countReportWords, reportSkeleton, DEFAULT_BANNED, DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS } from "../../extension/src/prose.ts";
+import { lintProse, lintProseWithTotals, countReportWords, reportSkeleton, DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS } from "../../extension/src/prose.ts";
 
 /**
- * The STE-lite prose lint engine (spec 2026-12-13-plain-language §1/§3, ticket #204).
- * These tests pin every rule of §1 and every removal of §1 on fixtures: the rule ids
- * (long-sentence, long-paragraph, banned-word), the defaults (25 / 6 / the §1 list),
- * the whole-word case-ignored banned matcher, and the counting contract — code fences,
- * inline code, URLs, headings and table separator rows are removed first, inline code
- * counts as one word, a list item and a table cell are each their own paragraph, and a
- * sentence ends at `.`, `!`, `?`, a blank line or a list item. Plus the Non-goals pin:
- * a fixture of dense technical nouns yields no finding (no dictionary, no model).
+ * The STE-lite prose lint engine (spec 2026-12-13-plain-language §1/§3, ticket #204;
+ * buffered and ban-free since ticket #414). These tests pin the rule ids (long-sentence,
+ * long-paragraph), the authored caps (25 / 6), the lint buffer ABOVE them (the flag is
+ * strictly past cap + buffer: 30 words, 7 sentences), the absence of the banned-word
+ * rule, and the counting contract — code fences, inline code, URLs, headings and table
+ * separator rows are removed first, inline code counts as one word, a list item and a
+ * table cell are each their own paragraph, and a sentence ends at `.`, `!`, `?`, a blank
+ * line or a list item. Plus the Non-goals pin: a fixture of dense technical nouns yields
+ * no finding (no dictionary, no model).
  */
 
 /** n filler words ending in a period: "word0 word1 … word{n-1}." */
@@ -20,147 +21,136 @@ const words = (n: number): string => Array.from({ length: n }, (_, i) => `word${
 /** n short sentences, one per line (a single paragraph — no blank line between). */
 const para = (n: number): string => Array.from({ length: n }, (_, i) => `Sent ${i} here now.`).join("\n");
 
-// --- rule 1: sentence length --------------------------------------------------
+// --- rule 1: sentence length, with the buffer (#414) -------------------------------
 
-test("a sentence of exactly max_sentence_words words is clean, one word over is long-sentence", () => {
+test("a sentence within cap + buffer is clean; strictly past it is long-sentence (#414)", () => {
 	assert.equal(DEFAULT_MAX_SENTENCE_WORDS, 25, "the §1 default is pinned");
-	assert.deepEqual(lintProse(sent(25), {}), []);
-	const f = lintProse(sent(26), {});
-	assert.equal(f.length, 1);
+	// The authored cap is 25 words; the lint flags only past 25 + 5 = 30 words.
+	assert.deepEqual(lintProse(sent(25), {}), [], "the cap itself is clean");
+	assert.deepEqual(lintProse(sent(28), {}), [], "inside the buffer is clean");
+	assert.deepEqual(lintProse(sent(30), {}), [], "AT cap + buffer is clean — the flag is strictly past");
+	const f = lintProse(sent(31), {});
+	assert.equal(f.length, 1, "one word past the buffer fires");
 	assert.equal(f[0].rule, "long-sentence");
 	assert.equal(f[0].line, 1);
 	assert.equal(f[0].endLine, 1);
-	// An explicit limit obeys the same boundary.
-	assert.deepEqual(lintProse("One two three.", { maxSentenceWords: 3 }), []);
-	assert.equal(lintProse("One two three.", { maxSentenceWords: 2 }).length, 1);
+	// A sentence well past the buffer still fails.
+	assert.equal(lintProse(sent(35), {}).length, 1, "35 words is over any reading of the rule");
 });
 
-// --- rule 2: paragraph size ----------------------------------------------------
+test("the buffer rides an explicit rule override too (#414)", () => {
+	assert.deepEqual(lintProse("One two three.", { maxSentenceWords: 1 }), [], "3 ≤ 1 + 5: the buffer covers overrides");
+	assert.equal(lintProse(`${words(8)}.`, { maxSentenceWords: 1 }).length, 1, "8 > 1 + 5 fires");
+});
 
-test("a paragraph of exactly max_paragraph_sentences sentences is clean, one sentence over is long-paragraph", () => {
+// --- rule 2: paragraph size, with the buffer (#414) ----------------------------------
+
+test("a paragraph within cap + buffer is clean; strictly past it is long-paragraph (#414)", () => {
 	assert.equal(DEFAULT_MAX_PARAGRAPH_SENTENCES, 6, "the §1 default is pinned");
-	assert.deepEqual(lintProse(para(6), {}), []);
-	const f = lintProse(para(7), {});
+	// The authored cap is 6 sentences; the lint flags only past 6 + 1 = 7 sentences.
+	assert.deepEqual(lintProse(para(6), {}), [], "the cap itself is clean");
+	assert.deepEqual(lintProse(para(7), {}), [], "AT cap + buffer is clean");
+	const f = lintProse(para(8), {});
 	assert.equal(f.length, 1);
 	assert.equal(f[0].rule, "long-paragraph");
 	assert.equal(f[0].line, 1);
-	assert.equal(f[0].endLine, 7, "the finding spans the whole paragraph");
-	assert.equal(lintProse("A. B.", { maxParagraphSentences: 1 }).length, 1);
+	assert.equal(f[0].endLine, 8, "the finding spans the whole paragraph");
+	// An explicit override obeys the same buffered boundary.
+	assert.deepEqual(lintProse(para(2), { maxParagraphSentences: 1 }), [], "2 ≤ 1 + 1 is clean");
+	assert.equal(lintProse(para(3), { maxParagraphSentences: 1 }).length, 1, "3 > 1 + 1 fires");
 });
 
-// --- rule 5: the banned matcher -------------------------------------------------
+// --- the banned-word rule left the contract (#414) ------------------------------------
 
-test("the default banned list is the §1 list, whole word and case ignored", () => {
-	assert.deepEqual([...DEFAULT_BANNED], [
-		"basically", "essentially", "actually", "very", "really",
-		"in order to", "it is important to note", "it should be noted", "note that",
-		"utilize", "leverage", "robust", "seamless", "comprehensive", "holistic",
-		"going forward",
-	], "spec §1 carries sixteen terms (the ticket body says fifteen; the spec list governs)");
-	const f = lintProse("This is actually fine.", {});
-	assert.equal(f.length, 1);
-	assert.equal(f[0].rule, "banned-word");
-	assert.equal(f[0].line, 1);
-	// Case is ignored; each match is its own finding.
-	assert.equal(lintProse("VERY ROBUST things.", {}).length, 2);
-	assert.equal(lintProse("Basically fine.", {}).length, 1);
+test("banned-era terms yield no finding — the rule left the contract (#414)", () => {
+	assert.deepEqual(lintProse("This is actually fine. We utilize a very robust tool in order to ship, seamlessly and comprehensively.", {}), []);
+	assert.deepEqual(lintProse("We note that robustness matters. Basically, going forward, leverage it — truly seamless.", {}), []);
 });
 
-test("the banned matcher is WHOLE WORD: inside a word it never matches", () => {
-	// "Every" holds "very", "robustness" holds "robust" — neither may fire.
-	assert.deepEqual(lintProse("Every vendor was robustness at scale.", {}), []);
-});
-
-test("a banned PHRASE matches case-ignorantly across flexible whitespace and lines", () => {
-	assert.equal(lintProse("We ship in order to serve.", {}).length, 1);
-	assert.equal(lintProse("We ship In   Order To serve.", {}).length, 1);
-	const f = lintProse("We note\nthat this is fine.", {});
-	assert.equal(f.length, 1, "the phrase may span a line break inside the paragraph");
-	assert.equal(f[0].rule, "banned-word");
-	assert.equal(f[0].line, 1);
-	assert.equal(f[0].endLine, 2);
-});
-
-test("banned terms inside removed text never fire (fence, inline code, URL)", () => {
-	assert.deepEqual(lintProse("Run `actually` now.", {}), [], "inline code is not judged");
-	assert.deepEqual(lintProse("```\nactually\n```", {}), [], "a fence is not judged");
-	assert.deepEqual(lintProse("See https://example.com/actually/here for the guide.", {}), [], "a URL is not judged");
-});
-
-// --- the §1 removals -------------------------------------------------------------
+// --- the counting contract ------------------------------------------------------------
 
 test("code fences are removed before counting", () => {
-	// Without the removal the 40-word fenced sentence and the banned term would fire.
-	assert.deepEqual(lintProse(`Short intro line.\n\`\`\`\n${sent(40)} basically truly\n\`\`\`\nShort outro.`, {}), []);
+	// Without the removal the 40-word fenced sentence would fire (40 > 30).
+	assert.deepEqual(lintProse(`Short intro line.\n\`\`\`\n${sent(40)}\n\`\`\`\nShort outro.`), []);
 });
 
 test("inline code counts as ONE word (and cannot hide a sentence end)", () => {
-	const line = `${words(23)} \`git push --force-with-lease\` final.`;
-	assert.deepEqual(lintProse(line, {}), [], "23 words + 1 code word + 1 word = 25, the default limit");
-	assert.equal(lintProse(line, { maxSentenceWords: 24 }).length, 1, "one word over fires");
-	// A period INSIDE the code span does not end the sentence.
+	// 28 words + one code span + one word = 30, the buffered limit: clean only because
+	// the span counts as ONE word (its content would add two more).
+	const line = `${words(28)} \`git push --force-with-lease\` final.`;
+	assert.deepEqual(lintProse(line, {}), []);
+	assert.equal(lintProse(line, { maxSentenceWords: 24 }).length, 1, "one word past the buffered override fires");
+	// A period INSIDE the code span does not end the sentence: the whole line stays
+	// ONE sentence (a false split would leave three units over the limit of 1).
 	assert.deepEqual(lintProse("Run `a.b.c` now.", { maxParagraphSentences: 1 }), []);
 });
 
 test("URLs are removed before counting", () => {
-	// 25 words + a URL: clean only because the URL is removed (else 26 words).
-	assert.deepEqual(lintProse(`${words(25)} https://example.com/q.`, {}), []);
+	// 30 words + a URL: clean only because the URL is removed (else 31 words fire).
+	assert.deepEqual(lintProse(`${words(30)} https://example.com/q.`, {}), []);
 	assert.deepEqual(lintProse("Read https://example.com/a/long/path/now and continue.", {}), []);
 });
 
 test("headings are removed before counting and break the paragraph", () => {
-	// A 30-word terminator-less heading would merge with the line below if counted.
-	assert.deepEqual(lintProse(`# ${words(30)}\nBody sentence here.`, {}), []);
-	// The heading line is a boundary: 4 + 4 sentences stay two clean paragraphs.
-	assert.deepEqual(lintProse("One. Two. Three. Four.\n# Heading here\nFive. Six. Seven. Eight.", { maxParagraphSentences: 6 }), []);
+	// A 35-word terminator-less heading would merge with the line below if counted
+	// (35 + 3 = 38 > 30).
+	assert.deepEqual(lintProse(`# ${words(35)}\nBody sentence here.`, {}), []);
+	// The heading line is a boundary: 4 + 4 sentences stay two clean paragraphs
+	// (merged they would be 8 > 7).
+	assert.deepEqual(lintProse("One. Two. Three. Four.\n# Heading here\nFive. Six. Seven. Eight.", {}), []);
 });
 
 test("table separator rows are removed and break the paragraph", () => {
-	// The separator line carries no words, but if it rode the paragraph the seventh
-	// sentence would join it: 7 sentences would fire. Removed ⇒ 6 + 1, clean.
-	assert.deepEqual(lintProse("One. Two. Three. Four. Five. Six.\n| --- | --- |\nSeven.", {}), []);
+	// The separator line carries no words, but if it rode the paragraph the eighth
+	// sentence would join it: 8 > 7 would fire. Removed ⇒ 7 + 1, clean.
+	assert.deepEqual(lintProse("One. Two. Three. Four. Five. Six. Seven.\n| --- | --- |\nEight.", {}), []);
 });
 
 // --- paragraph units: list items and table cells ----------------------------------
 
 test("a list item is its own paragraph", () => {
-	const items = Array.from({ length: 7 }, (_, i) => `- Item ${i} one.`).join("\n");
-	assert.deepEqual(lintProse(items, {}), [], "seven one-sentence items: merged they would be 7 sentences");
-	const f = lintProse("- Fine item.\n- Actually bad item.", {});
+	const items = Array.from({ length: 8 }, (_, i) => `- Item ${i} one.`).join("\n");
+	assert.deepEqual(lintProse(items, {}), [], "eight one-sentence items: merged they would be 8 > 7 sentences");
+	const f = lintProse(`- Fine item.\n- ${words(32)}.`, {});
 	assert.equal(f.length, 1);
-	assert.equal(f[0].rule, "banned-word");
+	assert.equal(f[0].rule, "long-sentence");
 	assert.equal(f[0].line, 2, "the finding names the item's own line");
-	assert.equal(lintProse(`- ${sent(30)}`, {}).length, 1, "a long sentence inside an item fires on the item");
+	assert.equal(lintProse(`- ${sent(35)}`, {}).length, 1, "a long sentence inside an item fires on the item");
 });
 
 test("a table cell is its own paragraph", () => {
-	const row = "| Alpha. | Beta. | Gamma. | Delta. | Epsilon. | Zeta. | Eta. |";
-	assert.deepEqual(lintProse(row, {}), [], "seven one-sentence cells: the row as one paragraph would fire");
-	const f = lintProse("| Fine one. | Actually bad. |", {});
+	const row = "| Alpha. | Beta. | Gamma. | Delta. | Epsilon. | Zeta. | Eta. | Theta. |";
+	assert.deepEqual(lintProse(row, {}), [], "eight one-sentence cells: the row as one paragraph would fire (8 > 7)");
+	const f = lintProse(`| Fine one. | ${words(32)} |`, {});
 	assert.equal(f.length, 1);
-	assert.equal(f[0].rule, "banned-word");
+	assert.equal(f[0].rule, "long-sentence");
 	assert.equal(f[0].line, 1);
 });
 
 // --- sentence ends ----------------------------------------------------------------
 
 test("a sentence ends at . ! ? a blank line or a list item", () => {
-	// The three punctuation terminators: 4 sentences, over an explicit limit of 3.
-	assert.equal(lintProse("Go. Stop! Wait? Done.", { maxParagraphSentences: 3 }).length, 1);
+	// The three punctuation terminators: 4 sentences, over an explicit limit of 1
+	// (the buffer makes the effective limit 2).
+	assert.equal(lintProse("Go. Stop! Wait? Done.", { maxParagraphSentences: 1 }).length, 1);
 	// A blank line splits the paragraphs.
-	assert.deepEqual(lintProse("One. Two. Three. Four.\n\nFive. Six. Seven. Eight.", { maxParagraphSentences: 6 }), []);
-	// A list item ends the sentence before it (and starts its own paragraph).
-	assert.deepEqual(lintProse("One. Two.\n- Three. Four.", { maxParagraphSentences: 3 }), []);
-	// A period before a DIGIT does not end (1.5 is one word, not a sentence end).
-	assert.equal(lintProse("Mix 1.5 liters slowly now please.", { maxSentenceWords: 5 }).length, 1);
-	// A closing quote after the period still ends the sentence.
-	assert.equal(lintProse('Say go." she ran.', { maxParagraphSentences: 1 }).length, 1);
+	assert.deepEqual(lintProse("One. Two. Three. Four.\n\nFive. Six. Seven. Eight.", {}), []);
+	// A list item ends the sentence before it (and starts its own paragraph):
+	// merged they would be 8 > 7 sentences.
+	assert.deepEqual(lintProse("One. Two.\n- Three. Four. Five. Six. Seven. Eight.", {}), []);
+	// A period before a DIGIT does not end (1.5 is one word, not a sentence end):
+	// the whole 11-word sentence is ONE unit over the explicit limit of 5 (buffer:
+	// 10); a false split at "1.5" would leave halves of 2 and 9 words — both clean.
+	assert.equal(lintProse("Mix 1.5 liters now please stir the pot gently today ok.", { maxSentenceWords: 5 }).length, 1);
+	// A closing quote after the period still ends the sentence: 3 sentences over a
+	// limit of 1 (buffer: 2); a missed terminator would leave one sentence.
+	assert.equal(lintProse('Say go." She ran. He watched.', { maxParagraphSentences: 1 }).length, 1);
 });
 
 // --- finding shape ------------------------------------------------------------------
 
 test("a finding quote is at most 60 characters, whitespace-normalized, no newline", () => {
-	const multiline = `${words(10)}\n${words(10)}\n${words(10)}.`;
+	const multiline = `${words(11)}\n${words(11)}\n${words(12)}.`;
 	const f = lintProse(multiline, {});
 	assert.equal(f.length, 1);
 	assert.ok(f[0].quote.length <= 60, `quote must fit 60 chars, got ${f[0].quote.length}`);
@@ -171,17 +161,10 @@ test("a finding quote is at most 60 characters, whitespace-normalized, no newlin
 	assert.equal(f[0].endLine, 3, "the sentence spans three lines");
 });
 
-test("findings carry the line of the offending unit", () => {
-	const f = lintProse("First line fine.\nSecond line fine too.\nThe third line has actually a banned term here.", {});
-	assert.equal(f.length, 1);
-	assert.equal(f[0].rule, "banned-word");
-	assert.equal(f[0].line, 3);
-});
-
 test("a long sentence after a line break carries ITS line, not the previous one", () => {
 	// Regression: a sentence starting on line 2 begins (in the unit text) on the newline
 	// that ends line 1 — the finding must attribute it to line 2, never line 1.
-	const f = lintProse(`First line is clean prose here.\n${words(30)}.`, {});
+	const f = lintProse(`First line is clean prose here.\n${words(32)}.`, {});
 	assert.equal(f.length, 1);
 	assert.equal(f[0].rule, "long-sentence");
 	assert.equal(f[0].line, 2);
@@ -233,7 +216,7 @@ test("lintProseWithTotals counts every sentence of the text — paragraphs, list
 	assert.deepEqual(r.findings, [], "the fixture holds no violation — the count is the surface under test");
 	// The share ingredients: one long sentence among three is 1/3 — the count and the
 	// findings come from ONE pass, so the denominator can never drift from the numerator's.
-	const mix = `Short one here. Another short one here.\n\n${words(30)}.`;
+	const mix = `Short one here. Another short one here.\n\n${words(32)}.`;
 	const m = lintProseWithTotals(mix, {});
 	assert.equal(m.totalSentences, 3);
 	assert.equal(m.findings.filter((f) => f.rule === "long-sentence").length, 1);
@@ -248,7 +231,7 @@ test("a structure-only text (heading, fence, table separator) yields zero senten
 });
 
 test("lintProse is the findings view of the same pass as lintProseWithTotals (one engine, no divergence) (#210)", () => {
-	for (const text of ["", "Short one here. Another short one here.", `${words(30)}.`, "Actually banned.", "- One.\n- Two.\n- Three."]) {
+	for (const text of ["", "Short one here. Another short one here.", `${words(32)}.`, "Nothing flagged here.", "- One.\n- Two.\n- Three."]) {
 		const r = lintProseWithTotals(text, {});
 		assert.deepStrictEqual(lintProse(text, {}), r.findings, `the two views must agree on ${JSON.stringify(text.slice(0, 24))}`);
 	}

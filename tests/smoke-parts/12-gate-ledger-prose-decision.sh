@@ -609,20 +609,17 @@ git -C "$GP" checkout -q main
 if ! command -v node >/dev/null 2>&1; then
   echo "SKIP prose-lint section (node not found; the engine cannot run)"
 else
-  BADLINE='Old bad sentence with actually a banned term inside and enough filler words to push the count well past twenty five total words yes ok indeed.'
+  BADLINE='Old bad sentence with enough filler words to push the count well past the buffered sentence limit that the linter enforces yes ok indeed it keeps going and going far beyond the buffer indeed.'
   printf 'First line is clean prose here.\n%s\n' "$BADLINE" >prose-fixture.md
   git add prose-fixture.md && git commit -q -m "test: the prose lint fixture (Refs #204)"
   cp .devloop.json "$work/.smoke-prose-backup"
-  printf '{}' >.devloop.json # the defaults: prose ON, 25/6, the §1 banned list
-  # Whole-file lint: the bad sentence is line 2 — long-sentence AND banned-word.
+  printf '{}' >.devloop.json # the defaults: prose ON, 25/6 caps with the #414 buffer
+  # Whole-file lint: the bad sentence is line 2 — long-sentence (over the buffered limit).
   out=$(bash "$plugin/scripts/prose-lint.sh" prose-fixture.md 2>&1); rc=$?
   expect "prose-lint exits 1 on findings" "1" "$rc"
   echo "$out" | grep -q "^prose-fixture.md:2: long-sentence: " &&
     pass "the long-sentence finding names file, line and rule" ||
     fail "the long-sentence finding is missing from the output: $out"
-  echo "$out" | grep -q "^prose-fixture.md:2: banned-word: " &&
-    pass "the banned-word finding names file, line and rule" ||
-    fail "the banned-word finding is missing from the output: $out"
   # Clean text: rc 0, silent.
   printf 'Short clean prose here. Another short clean sentence.\n' >prose-clean.md
   out=$(bash "$plugin/scripts/prose-lint.sh" prose-clean.md 2>&1); rc=$?
@@ -696,11 +693,11 @@ else
     fail "the append touched the old bytes"
   cp "$DEC_JOURNAL" "$work/.smoke-dec-snap"
 
-  # Refusal: a banned word — rc 1, the finding printed, the journal byte-unchanged.
-  out=$(MULTIPI_DECISION_NOW=2030-01-02 env -u MULTIPI_CHILD bash "$DSHAPE" add --ticket 99 "We utilize a banned term." 2>&1); rc=$?
+  # Refusal: an over-limit sentence — rc 1, the finding printed, the journal byte-unchanged.
+  out=$(MULTIPI_DECISION_NOW=2030-01-02 env -u MULTIPI_CHILD bash "$DSHAPE" add --ticket 99 "The buffered engine flags any sentence over thirty words and this entry carries one to prove the prose lint still refuses a bad entry after the banned list left the engine." 2>&1); rc=$?
   echo "$out"
-  expect "decision.sh refuses a banned-word entry with rc 1" "1" "$rc"
-  echo "$out" | grep -qF "banned-word" &&
+  expect "decision.sh refuses an over-limit entry with rc 1" "1" "$rc"
+  echo "$out" | grep -qF "long-sentence" &&
     pass "the refusal prints the prose finding" ||
     fail "no finding printed: $out"
   cmp -s "$DEC_JOURNAL" "$work/.smoke-dec-snap" &&

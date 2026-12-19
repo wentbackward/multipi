@@ -7,7 +7,6 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { loadConfig, parseRolesBlock, resolveState, scenariosOn, resolvePaths, repoSlugFromRemote } from "../../extension/src/config.ts";
 import { COMPACTION_HARD_RESERVE } from "../../extension/src/compaction.ts";
-import { DEFAULT_BANNED } from "../../extension/src/prose.ts";
 import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
 
 test("loadConfig reads the repo config with defaults filled", () => {
@@ -520,7 +519,6 @@ test("loadConfig: an absent prose block is ON with the §2/§7.4 defaults", () =
 		assert.deepEqual(loadConfig(fx.repo)?.prose, {
 			maxSentenceWords: 25,
 			maxParagraphSentences: 6,
-			banned: [...DEFAULT_BANNED],
 			paths: ["*.md", "docs/**/*.md"],
 			reportWords: { implementer: 400, "code-reviewer": 600, verifier: 600, analyst: 800 },
 			decisionWords: 150,
@@ -541,7 +539,6 @@ test("loadConfig: a full prose block parses every key (partial keys keep their d
 	const fx = makeFixture(JSON.stringify({
 		prose: {
 			max_sentence_words: 12,
-			banned: ["foo", "bar baz"],
 			paths: ["specs/**/*.md"],
 			report_words: { implementer: 100, analyst: 200 },
 			decision_words: 80,
@@ -553,7 +550,6 @@ test("loadConfig: a full prose block parses every key (partial keys keep their d
 		assert.deepEqual(loadConfig(fx.repo)?.prose, {
 			maxSentenceWords: 12,
 			maxParagraphSentences: 6,
-			banned: ["foo", "bar baz"],
 			paths: ["specs/**/*.md"],
 			reportWords: { implementer: 100, analyst: 200 },
 			decisionWords: 80,
@@ -570,7 +566,6 @@ test("loadConfig: an invalid prose value falls back to its default WITH a consol
 			assert.deepEqual(loadConfig(fx.repo)?.prose, {
 				maxSentenceWords: 25,
 				maxParagraphSentences: 6,
-				banned: [...DEFAULT_BANNED],
 				paths: ["*.md", "docs/**/*.md"],
 				reportWords: { implementer: 400, "code-reviewer": 600, verifier: 600, analyst: 800 },
 				decisionWords: 150,
@@ -584,28 +579,14 @@ test("loadConfig: an invalid prose value falls back to its default WITH a consol
 	} finally { fx.cleanup(); }
 });
 
-test("loadConfig: prose.banned REPLACES the default list; an explicit empty list bans nothing", () => {
-	const one = makeFixture('{"prose": {"banned": ["foo"]}}');
+test("loadConfig: a leftover prose.banned key is ignored — the rule left the contract (#414)", () => {
+	const fx = makeFixture('{"prose": {"banned": ["foo"], "max_sentence_words": 30}}');
 	try {
-		const p = loadConfig(one.repo)?.prose;
+		const p = loadConfig(fx.repo)?.prose;
 		assert.ok(p !== false && p !== undefined);
-		assert.deepEqual(p.banned, ["foo"]);
-	} finally { one.cleanup(); }
-	const none = makeFixture('{"prose": {"banned": []}}');
-	try {
-		const p = loadConfig(none.repo)?.prose;
-		assert.ok(p !== false && p !== undefined);
-		assert.deepEqual(p.banned, [], "an explicit empty list is intentional");
-	} finally { none.cleanup(); }
-	const bad = makeFixture('{"prose": {"banned": "foo"}}');
-	try {
-		const warns = withCapturedWarn(() => {
-			const p = loadConfig(bad.repo)?.prose;
-			assert.ok(p !== false && p !== undefined);
-			assert.deepEqual(p.banned, [...DEFAULT_BANNED], "a non-array falls back to the default list");
-		});
-		assert.ok(warns.some((w) => w.includes("prose.banned")));
-	} finally { bad.cleanup(); }
+		assert.ok(!("banned" in p), "the key no longer shapes the config");
+		assert.equal(p.maxSentenceWords, 30, "the other keys still parse");
+	} finally { fx.cleanup(); }
 });
 
 test("loadConfig: prose.paths expands {{variable}} placeholders; an unresolved one warns and stays literal", () => {
@@ -642,7 +623,6 @@ test("loadConfig: a malformed report_words entry is dropped with a warning; a ma
 			assert.deepEqual(loadConfig(block.repo)?.prose, {
 				maxSentenceWords: 25,
 				maxParagraphSentences: 6,
-				banned: [...DEFAULT_BANNED],
 				paths: ["*.md", "docs/**/*.md"],
 				reportWords: { implementer: 400, "code-reviewer": 600, verifier: 600, analyst: 800 },
 				decisionWords: 150,

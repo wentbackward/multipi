@@ -1033,7 +1033,7 @@ git ls-remote --exit-code origin feat/11-probe >/dev/null 2>&1 &&
 # $logs/train-prose.log, `prose` joining the failing list exactly like a configured
 # check, run DIRECTLY (never through heavy.sh). `prose: false` is the only off-switch
 # and it removes the check ENTIRELY: no line, no log file. Six legs on a fake train:
-# red on a banned word added to a tracked markdown file, green on a clean change
+# red on an over-limit sentence added to a tracked markdown file, green on a clean change
 # outside prose.paths, absent when the config sets `prose: false`, a crashing
 # selector that still reddens fail-closed while naming its captured stderr, and the
 # two ticket #213 legs pinning the docs/archive/ skip: green on a train whose only
@@ -1049,24 +1049,24 @@ if ! command -v node >/dev/null 2>&1; then
   echo "SKIP the built-in prose check section (node not found; the engine cannot run)"
 else
   # The tracked markdown file the legs lint. Its base text holds ONE STALE bad sentence
-  # (over the word limit, a banned term inside) that NO branch below touches: against
+  # (over the buffered word limit) that NO branch below touches: against
   # the base it is untouched text, so the gate must stay silent about it even though a
   # branch edits the same file — the --diff new-text-only contract at the gate level.
   cat >docs/GUIDE.md <<'EOF'
 # Guide
 
-The guide is clean. Old bad sentence with actually a banned term inside and enough filler words to push the count well past twenty five total words yes ok indeed.
+The guide is clean. Old bad sentence with enough filler words to push the count well past the buffered sentence limit that the linter enforces yes ok indeed it keeps going and going far beyond the buffer indeed.
 EOF
   git add docs/GUIDE.md && git commit -q -m "docs: the prose gate fixture (Refs #206)" && git push -q origin main
 
-  # Leg 1 — RED: a banned word added to a tracked markdown file inside prose.paths.
-  git checkout -q -B feat/206-banned origin/main
-  printf 'The new train must utilize a banned term in its own prose.\n' >>docs/GUIDE.md
-  git commit -q -am "docs: a banned word rides in (Refs #206)" && git push -q -u origin feat/206-banned
-  out=$(bash "$plugin/scripts/gate-train.sh" feat/206-banned 2>&1)
+  # Leg 1 — RED: an over-limit sentence added to a tracked markdown file inside prose.paths.
+  git checkout -q -B feat/206-buffered origin/main
+  printf 'The new train must carry a sentence that runs well past the buffered sentence limit so the prose check reddens this train and proves the check still bites after the banned list left the engine for good.\n' >>docs/GUIDE.md
+  git commit -q -am "docs: an over-limit sentence rides in (Refs #206)" && git push -q -u origin feat/206-buffered
+  out=$(bash "$plugin/scripts/gate-train.sh" feat/206-buffered 2>&1)
   rc=$?
   echo "$out"
-  expect "the prose check reddens a train that adds a banned word" "1" "$rc"
+  expect "the prose check reddens a train that adds an over-limit sentence" "1" "$rc"
   echo "$out" | grep -q "TRAIN RED" && pass "red train announced (prose finding)" || fail "no TRAIN RED line"
   echo "$out" | grep -q "prose rc=1" && pass "the prose check reports its rc like a configured check" ||
     fail "no prose rc line on the gate output: $out"
@@ -1076,11 +1076,11 @@ EOF
   # Exactly ONE finding line: the appended sentence. The stale bad sentence in the base
   # text is untouched against the base and stays silent (--diff, the #204 contract).
   expect "the check log carries exactly one finding (the stale base sentence stays silent)" "1" \
-    "$(grep -c ': banned-word: ' "$prose_log" 2>/dev/null)"
-  grep -qE '^docs/GUIDE.md:[0-9]+: banned-word: ' "$prose_log" &&
+    "$(grep -c ': long-sentence: ' "$prose_log" 2>/dev/null)"
+  grep -qE '^docs/GUIDE.md:[0-9]+: long-sentence: ' "$prose_log" &&
     pass "the finding line names file, line and rule" ||
-    fail "no <file>:<line>: banned-word: finding in the log: $(cat "$prose_log" 2>/dev/null)"
-  echo "$out" | grep -qE '^docs/GUIDE.md:[0-9]+: banned-word: ' &&
+    fail "no <file>:<line>: long-sentence: finding in the log: $(cat "$prose_log" 2>/dev/null)"
+  echo "$out" | grep -qE '^docs/GUIDE.md:[0-9]+: long-sentence: ' &&
     pass "the finding line also reaches the gate output" ||
     fail "the finding line is missing from the gate output"
   grep -qF "detail=prose" "$work/home/project/gate-last.txt" &&
@@ -1161,7 +1161,7 @@ EOF
 
   # Leg 5 — GREEN: the compaction archive (ticket #213). docs-archive.sh moves the
   # OLDEST journal entries verbatim to docs/archive/DECISIONS-*.md, and the old text
-  # carries banned words and over-limit sentences — the prose check skips every file
+  # carries over-limit sentences — the prose check skips every file
   # under docs/archive/, so a train whose only prose.paths file IS the archive stays
   # green. Leg 6 pins the skip to docs/archive/ specifically: the same text anywhere
   # else is linted prose.
@@ -1170,8 +1170,8 @@ EOF
   cat >docs/archive/DECISIONS-2020-01-01--2020-06-30.md <<'EOF'
 # Archived decisions (verbatim old text)
 
-- 2020-01-01 — An archived entry that utilizes the robust banned vocabulary of its era, and it runs on and on past the twenty-five word ceiling because nobody enforced the limit back then.
-- 2020-06-30 — Another verbatim entry from the archive era, which leverages comprehensive banned wording across its long unbroken sentence that refuses to stop before the ceiling forces a split.
+- 2020-01-01 — An archived entry that utilizes the robust vocabulary of its era, and it runs on and on past the word ceiling because nobody enforced the limit back then and the entry never stops to split itself.
+- 2020-06-30 — Another verbatim entry from the archive era, which leverages the comprehensive wording of its age across one long unbroken sentence that refuses to stop before the ceiling forces a split at last.
 EOF
   git add docs/archive && git commit -q -m "docs: the compaction archive rides in (Refs #213)" &&
     git push -q -u origin feat/213-archive-skip
@@ -1197,8 +1197,8 @@ EOF
   cat >docs/OLD-DECISIONS-TEXT.md <<'EOF'
 # Old decision text (not an archive)
 
-- 2020-01-01 — An archived entry that utilizes the robust banned vocabulary of its era, and it runs on and on past the twenty-five word ceiling because nobody enforced the limit back then.
-- 2020-06-30 — Another verbatim entry from the archive era, which leverages comprehensive banned wording across its long unbroken sentence that refuses to stop before the ceiling forces a split.
+- 2020-01-01 — An archived entry that utilizes the robust vocabulary of its era, and it runs on and on past the word ceiling because nobody enforced the limit back then and the entry never stops to split itself.
+- 2020-06-30 — Another verbatim entry from the archive era, which leverages the comprehensive wording of its age across one long unbroken sentence that refuses to stop before the ceiling forces a split at last.
 EOF
   git add docs/OLD-DECISIONS-TEXT.md &&
     git commit -q -m "docs: the same old text outside the archive (Refs #213)" &&
@@ -1211,9 +1211,9 @@ EOF
   echo "$out" | grep -q "prose rc=1" &&
     pass "the non-archive path reports its rc like a configured check" ||
     fail "no prose rc=1 line on the non-archive train: $out"
-  grep -qE '^docs/OLD-DECISIONS-TEXT.md:[0-9]+: banned-word: ' "$prose_log" &&
+  grep -qE '^docs/OLD-DECISIONS-TEXT.md:[0-9]+: long-sentence: ' "$prose_log" &&
     pass "the finding names the non-archive file" ||
-    fail "no banned-word finding for the non-archive path: $(cat "$prose_log" 2>/dev/null)"
+    fail "no long-sentence finding for the non-archive path: $(cat "$prose_log" 2>/dev/null)"
   echo "$out" | grep -q "TRAIN RED" &&
     pass "the non-archive train goes red" ||
     fail "the non-archive train stayed green: $out"
@@ -1237,8 +1237,8 @@ EOF
 EOF
   mkdir -p docs/archive
   cat >docs/archive/DECISIONS-2021-01-01--2021-06-30.md <<'EOF'
-- 2021-01-01 — An archived entry that utilizes the robust banned vocabulary of its era, and it runs on and on past the twenty-five word ceiling because nobody enforced the limit back then.
-- 2021-06-30 — Another verbatim entry from the archive era, which leverages comprehensive banned wording across its long unbroken sentence that refuses to stop before the ceiling forces a split.
+- 2021-01-01 — An archived entry that utilizes the robust vocabulary of its era, and it runs on and on past the word ceiling because nobody enforced the limit back then and the entry never stops to split itself.
+- 2021-06-30 — Another verbatim entry from the archive era, which leverages the comprehensive wording of its age across one long unbroken sentence that refuses to stop before the ceiling forces a split at last.
 EOF
   git add -A .devloop.json docs/archive &&
     git commit -q -m "chore: the undeterminable journal plus its archive (Refs #294)" &&
