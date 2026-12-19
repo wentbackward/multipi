@@ -822,7 +822,7 @@ if (cfg) {
   } catch { /* unreadable: the config check above already said so */ }
   if (rawStages > cfg.stages.length) console.log("problem\t" + (rawStages - cfg.stages.length) + " stages entry(ies) are invalid and were dropped (name not [a-z0-9-]+ or repeated, no role, or at not ticket/plan/review)");
   // The plan loop (spec 2026-12-09 §4): its two built-in stages ride the same checks below.
-  console.log("ok\tplan loop: review " + (cfg.plan.review ? "on" : "off (lint only)") + ", max_rounds " + cfg.plan.maxRounds + ", design direction " + (cfg.plan.designDirection || "not set"));
+  console.log("ok\tplan loop: review " + (cfg.plan.review ? "on" : "off (lint only)") + ", max_rounds " + (cfg.plan.maxRounds > 0 ? cfg.plan.maxRounds : "off (no cap)") + ", design direction " + (cfg.plan.designDirection || "not set"));
   for (const st of allStages(cfg)) {
     const role = roles.find((r) => r.name === st.role);
     const label = "stage " + st.name + " (" + st.at + ", role " + st.role + (st.required ? ", required" : ", not required") + ")";

@@ -3345,7 +3345,8 @@ async function runAnalyst(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<ty
 	const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
 	mkdirSync(path.dirname(planPath), { recursive: true });
 	fakeReport(fx, reportText);
-	process.env.FAKE_PI_SLEEP = "0.4";
+	const sleepSet = process.env.FAKE_PI_SLEEP !== undefined;
+	process.env.FAKE_PI_SLEEP ??= "0.4";
 	try {
 		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
 		assert.equal(res.isError ?? false, false, textOf(res));
@@ -3356,7 +3357,7 @@ async function runAnalyst(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<ty
 		return readFileSync(path.join(ctx.stateDir, "reports", "analyst-prd-md.md"), "utf8");
 	} finally {
 		delete process.env.FAKE_PI_REPORT;
-		delete process.env.FAKE_PI_SLEEP;
+		if (!sleepSet) delete process.env.FAKE_PI_SLEEP;
 	}
 }
 
@@ -4181,6 +4182,54 @@ test("plan loop (#181): rewritten tickets that get CHANGES again go on; tickets 
 		const report = await runAnalyst(capped, ctx, planWith(planTicket("Store notes").replace("Size: S\n", ""), "- Storage → Store notes\n- Listing → Store notes"));
 		assert.match(report, /plan\.max_rounds \(2\) is reached — STOP/);
 	} finally { capped.cleanup(); }
+});
+
+// ---- the disableable backstop (ticket #410) ----------------------------------
+
+test("plan loop (#410): max_rounds 0 disables the backstop — round 20 passes with the owed set changing each round, and the lines read `round N (no cap)`", async () => {
+	const fx = planFixture({ plan: { max_rounds: 0 } });
+	try {
+		const ctx = ctxWithAgents(fx);
+		// Three lint-red plans, each owing a DIFFERENT error set. The owed set changes every
+		// round, so the no-progress streak never builds. Round 20 is past the default backstop
+		// of 15: the cap stop must never fire, and no line may read a bare `/0`.
+		const owing = [
+			planWith(planTicket("Store notes").replace("Size: S\n", ""), "- Storage → Store notes"),
+			planWith(planTicket("Store notes").replace("- [ ] it works\n", ""), "- Storage → Store notes"),
+			planWith(planTicket("Store notes").replace("Visual: no\n", ""), "- Storage → Store notes"),
+		];
+		process.env.FAKE_PI_SLEEP = "0.05";
+		try {
+			for (let round = 1; round <= 20; round++) {
+				const report = await runAnalyst(fx, ctx, owing[(round - 1) % 3]);
+				assert.match(report, new RegExp(`Round ${round} \\(no cap\\) · 1 ticket\\(s\\) · lint RED`), `round ${round} reads (no cap)`);
+				assert.match(report, new RegExp(`round ${round + 1} \\(no cap\\)`), `the next-round hint reads (no cap)`);
+				assert.ok(!/STOP/.test(report), `round ${round}: the disabled backstop must not stop the loop`);
+			}
+		} finally {
+			delete process.env.FAKE_PI_SLEEP;
+		}
+		assert.equal(readPlanRecord(ctx.stateDir)?.round, 20, "the loop ran to round 20");
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /round 20 \(no cap\)/, "the status line carries the no-cap marker");
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop (#410): the no-progress stop still fires with the cap disabled — three identical owed sets in a row", async () => {
+	const fx = planFixture({ plan: { max_rounds: 0 } });
+	try {
+		const ctx = ctxWithAgents(fx);
+		const bad = planWith(planTicket("Store notes"), "- Storage → Store notes");
+		let report = await runAnalyst(fx, ctx, bad);
+		assert.match(report, /round 2 \(no cap\)/);
+		assert.ok(!/STOP/.test(report), "one round is not a stop");
+		report = await runAnalyst(fx, ctx, `${bad}\nA note that changes nothing.\n`);
+		assert.match(report, /Round 2 \(no cap\)/);
+		assert.ok(!/STOP/.test(report), "two rounds are not a stop");
+		report = await runAnalyst(fx, ctx, `${bad}\nA second note that changes nothing.\n`);
+		assert.match(report, /Round 3 \(no cap\)/);
+		assert.match(report, /round 3 made NO PROGRESS — the same lint errors 3 rounds in a row: spec heading "Listing": the coverage section does not list it — STOP: raise no ticket/);
+		assert.ok(!/max_rounds/.test(report), "the disabled backstop names no round cap");
+	} finally { fx.cleanup(); }
 });
 
 // --- overrule (ticket #185) -------------------------------------------------------

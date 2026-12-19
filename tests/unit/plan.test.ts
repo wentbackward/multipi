@@ -145,13 +145,30 @@ test("config plan block: defaults, review off, a project stage replaces the buil
 	assert.equal(d.designDirection, undefined);
 	assert.equal(parsePlanBlock({ review: false, max_rounds: 2, design_direction: "docs/design.md" }).designDirection, "docs/design.md");
 	assert.equal(d.maxRounds, 15, "the default is the wide backstop (#181)");
-	assert.equal(parsePlanBlock({ max_rounds: 0 }).maxRounds, 15, "a malformed budget reads as the default");
 	assert.equal(parsePlanBlock({ max_rounds: 2 }).maxRounds, 2, "an explicit value wins");
 	assert.deepEqual(BUILTIN_PLAN_STAGES.map((s) => s.maxRounds), [15, 15], "the built-in plan stages share the backstop");
 	const names = (plan: ReturnType<typeof parsePlanBlock>, stages: unknown[] = []) => allStages({ plan, stages } as never).map((s) => s.name);
 	assert.deepEqual(names(d), BUILTIN_PLAN_STAGES.map((s) => s.name));
 	assert.deepEqual(names(parsePlanBlock({ review: false })), []);
 	assert.equal(names(d, [{ name: "ticket-review", role: "mine", at: "ticket", required: true }]).filter((n) => n === "ticket-review").length, 1);
+});
+
+test("config plan block (#410): a non-positive max_rounds disables the backstop; a non-integer falls back to 15 with one warning", () => {
+	assert.equal(parsePlanBlock({ max_rounds: 0 }).maxRounds, 0, "zero disables the backstop");
+	assert.equal(parsePlanBlock({ max_rounds: -3 }).maxRounds, 0, "negative reads the same as zero — one rule: non-positive disables");
+	assert.equal(parsePlanBlock({ max_rounds: 2 }).maxRounds, 2, "a positive integer still wins");
+	for (const bad of [2.5, "7", null, true, Number.NaN, Number.POSITIVE_INFINITY]) {
+		const warns: string[] = [];
+		const p = parsePlanBlock({ max_rounds: bad }, (w) => warns.push(w));
+		assert.equal(p.maxRounds, 15, "a non-integer value falls back to the default");
+		assert.equal(warns.length, 1, "the non-integer value is heard: one warning");
+		assert.match(warns[0], /plan\.max_rounds/);
+		assert.match(warns[0], /falling back to 15/);
+	}
+	const quiet: string[] = [];
+	parsePlanBlock(undefined, (w) => quiet.push(w));
+	parsePlanBlock({}, (w) => quiet.push(w));
+	assert.deepEqual(quiet, [], "an absent key keeps the default silently");
 });
 
 // ---- ticket #181: format slips and the no-progress stop -----------------------

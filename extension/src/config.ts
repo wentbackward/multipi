@@ -687,7 +687,9 @@ export function parseStagesBlock(raw: unknown, warn: (w: string) => void = () =>
 export interface PlanConfig {
 	/** Run the built-in ticket review and plan review. Default true. */
 	review: boolean;
-	/** Analyst rounds of one plan before the loop stops and asks. Default 3. */
+	/** Analyst rounds of one plan before the loop stops and asks. Default 15. A non-positive
+	 * integer DISABLES the backstop (parsed to 0, ticket #410): the round stop never fires and
+	 * the no-progress stop is the control. A non-integer falls back to the default with a warning. */
 	maxRounds: number;
 	/** Repo path of the design direction file; unset = no design rules. */
 	designDirection?: string;
@@ -697,10 +699,24 @@ export interface PlanConfig {
  * wide on purpose. It caps runaway cost; the no-progress stop (plan.ts) is the main control. */
 export const PLAN_MAX_ROUNDS = 15;
 
-export function parsePlanBlock(raw: unknown): PlanConfig {
+export function parsePlanBlock(raw: unknown, warn: (m: string) => void = () => {}): PlanConfig {
 	const o = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
-	const maxRounds = num(o.max_rounds, PLAN_MAX_ROUNDS);
-	return { review: bool(o.review, true), maxRounds: maxRounds >= 1 ? Math.floor(maxRounds) : PLAN_MAX_ROUNDS, designDirection: str(o.design_direction) || undefined };
+	let maxRounds = PLAN_MAX_ROUNDS;
+	if (o.max_rounds !== undefined) {
+		const v = o.max_rounds;
+		if (typeof v === "number" && Number.isInteger(v)) maxRounds = v > 0 ? v : 0;
+		else {
+			warn(`plan.max_rounds: ${JSON.stringify(v)} is not an integer — falling back to ${PLAN_MAX_ROUNDS}`);
+			maxRounds = PLAN_MAX_ROUNDS;
+		}
+	}
+	return { review: bool(o.review, true), maxRounds, designDirection: str(o.design_direction) || undefined };
+}
+
+/** The round counter shared by the plan-next text, the status line and the analyst brief
+ * (ticket #410): `N/max`, or `N (no cap)` when the backstop is disabled — never a bare `N/0`. */
+export function planRoundCounter(round: number, maxRounds: number): string {
+	return maxRounds > 0 ? `${round}/${maxRounds}` : `${round} (no cap)`;
 }
 
 /** The bundled role that reviews planned tickets and the plan (spec §4.3). */
@@ -878,7 +894,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		deploy: str(raw.deploy) || undefined,
 		roles: parseRolesBlock(raw.roles),
 		stages: parseStagesBlock(raw.stages, (w) => console.warn(`devloop config: ${w}`)),
-		plan: parsePlanBlock(raw.plan),
+		plan: parsePlanBlock(raw.plan, (w) => console.warn(`devloop config: ${w}`)),
 		docs: parseDocsBlock(raw.docs),
 		prose: parseProseBlock(raw.prose, (w) => console.warn(`devloop config: ${w}`), varValues),
 		vars,
