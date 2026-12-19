@@ -23,7 +23,9 @@ const LINT = path.join(ROOT, "scripts", "prose-lint.sh");
 const SCRUBBED_PATH = scrubPolicyShims(process.env.PATH ?? "");
 
 test("the gate-form lint returns rc 0 on prose with a trailing-whitespace tail (#421)", () => {
-	const dir = mkdtempSync(path.join(os.tmpdir(), "prose-cli-421-"));
+	// The multipi-unit- prefix is the tracked scratch root (#232, tests/fixtures.ts):
+	// the exit traps own it, and the stale sweep backstops a SIGKILL leak.
+	const dir = mkdtempSync(path.join(os.tmpdir(), "multipi-unit-"));
 	try {
 		// mainRoot() resolves the config through git: a bare repo is enough. The
 		// empty config keeps the defaults: prose ON, the 25/6 caps with the #414 buffer.
