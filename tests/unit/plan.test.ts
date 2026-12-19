@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, planOwes, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, PLAN_RECORD_FILE, type PlanRecord, type PlanStages } from "../../extension/src/plan.ts";
+import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, planOwes, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, PROSE_FIX_LIMIT, proseFixStuck, PLAN_RECORD_FILE, type LintOptions, type Plan, type PlanRecord, type PlanStages } from "../../extension/src/plan.ts";
 import { allStages, defaultProseConfig, loadConfig, parsePlanBlock, proseRules, resolveDocsPaths, BUILTIN_PLAN_STAGES } from "../../extension/src/config.ts";
 import { parseLedger } from "../../extension/src/ledger.ts";
 import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
@@ -28,6 +28,13 @@ const GOOD = [
 ].join("\n");
 const HEADS = ["Storage", "Listing", "Future work"];
 
+/** The flat view of the lint (the pre-#416 shape): structural errors and prose findings in
+ * one list. The SPLIT itself is pinned by the #416 tests below. */
+const lintFlat = (plan: Plan, o: LintOptions = {}) => {
+	const r = lintPlan(plan, o);
+	return [...r.structural, ...r.prose];
+};
+
 test("parsePlan reads tickets, criteria, dependencies, size, visual, coverage and the design direction", () => {
 	const p = parsePlan(`${GOOD}\n## Design direction\nCalm and dense.\n`);
 	assert.deepEqual(p.tickets.map((t) => t.title), ["Store notes", "List notes"]);
@@ -51,13 +58,13 @@ test("parsePlan never opens a section inside a code fence; specHeadings reads ##
 });
 
 test("lintPlan: a well-formed plan is green (spec mode and focus mode)", () => {
-	assert.deepEqual(lintPlan(parsePlan(GOOD), { specHeadings: HEADS }), []);
-	assert.deepEqual(lintPlan(parsePlan(`${ticket("Only")}\n## Out of scope\n- none\n`)), []);
+	assert.deepEqual(lintFlat(parsePlan(GOOD), { specHeadings: HEADS }), []);
+	assert.deepEqual(lintFlat(parsePlan(`${ticket("Only")}\n## Out of scope\n- none\n`)), []);
 });
 
 test("lintPlan: each error class is reported and names the ticket or the heading", () => {
-	const lint = (text: string, heads: string[] | undefined = HEADS) => lintPlan(parsePlan(text), { specHeadings: heads }).join("\n");
-	assert.match(lintPlan(parsePlan("nothing")).join("\n"), /no `## Ticket:` section/);
+	const lint = (text: string, heads: string[] | undefined = HEADS) => lintFlat(parsePlan(text), { specHeadings: heads }).join("\n");
+	assert.match(lintFlat(parsePlan("nothing")).join("\n"), /no `## Ticket:` section/);
 	// 1: criterion, Size, Visual
 	const bare = lint("## Ticket: Bare\nWhy.\n\n## Out of scope\n", undefined);
 	assert.match(bare, /ticket "Bare": no acceptance criterion/);
@@ -78,7 +85,7 @@ test("lintPlan: each error class is reported and names the ticket or the heading
 });
 
 test("lintPlan design rules: direction section, foundation first, tokens + literal check, visual tickets depend on it", () => {
-	const lint = (text: string) => lintPlan(parsePlan(text), { design: true }).join("\n");
+	const lint = (text: string) => lintFlat(parsePlan(text), { design: true }).join("\n");
 	const tail = "## Out of scope\n- none\n## Design direction\nCalm.\n";
 	const foundation = ticket("Design foundation: tokens", "- [ ] the token file is committed\n- [ ] a check fails on a literal colour value outside the token file", "none", "yes");
 	assert.equal(lint(`${foundation}${ticket("Page", "", "Design foundation: tokens", "yes")}${ticket("Api")}${tail}`), "");
@@ -175,17 +182,17 @@ test("config plan block (#410): a non-positive max_rounds disables the backstop;
 
 test("#181 coverage: a leading # marker (and backticks) is not part of the heading; a near-match line is shown in the error", () => {
 	const plan = (cov: string) => parsePlan(["# Plan", "", ticket("Store notes"), "## Out of scope", "- x", "", "## Coverage", cov, ""].join("\n"));
-	assert.deepEqual(lintPlan(plan("- ## Acceptance Criteria → Store notes"), { specHeadings: ["Acceptance Criteria"] }), []);
-	assert.deepEqual(lintPlan(plan("- `### Acceptance Criteria` → Store notes"), { specHeadings: ["Acceptance Criteria"] }), []);
-	assert.deepEqual(lintPlan(plan("- 3. Acceptance Criteria: → Store notes"), { specHeadings: ["Acceptance Criteria"] }), [
+	assert.deepEqual(lintFlat(plan("- ## Acceptance Criteria → Store notes"), { specHeadings: ["Acceptance Criteria"] }), []);
+	assert.deepEqual(lintFlat(plan("- `### Acceptance Criteria` → Store notes"), { specHeadings: ["Acceptance Criteria"] }), []);
+	assert.deepEqual(lintFlat(plan("- 3. Acceptance Criteria: → Store notes"), { specHeadings: ["Acceptance Criteria"] }), [
 		'spec heading "Acceptance Criteria": the coverage section does not list it (found "3. Acceptance Criteria:" — write the heading text only, exactly as in the spec)',
 	]);
-	assert.deepEqual(lintPlan(plan("- Something else entirely → Store notes"), { specHeadings: ["Acceptance Criteria"] }), ['spec heading "Acceptance Criteria": the coverage section does not list it']);
+	assert.deepEqual(lintFlat(plan("- Something else entirely → Store notes"), { specHeadings: ["Acceptance Criteria"] }), ['spec heading "Acceptance Criteria": the coverage section does not list it']);
 });
 
 test("#181 lint: a ticket title with , or ; fails with the rule's message", () => {
 	for (const title of ["Wire the start, pause and help shell", "Store; list"]) {
-		const errors = lintPlan(parsePlan(["# Plan", "", ticket(title), "## Out of scope", "- x", ""].join("\n")));
+		const errors = lintFlat(parsePlan(["# Plan", "", ticket(title), "## Out of scope", "- x", ""].join("\n")));
 		assert.deepEqual(errors, [`ticket "${title}": a ticket title must not hold \`,\` or \`;\` (they separate titles in Depends on and Coverage)`]);
 	}
 });
@@ -221,34 +228,34 @@ test("#190 lint: a `Depends on #<n>` entry passes with the open set, fails namin
 	const plan = parsePlan(planText("#190"));
 	assert.deepEqual(plan.tickets[1].dependsOn, ["#190"]);
 	// 1: the number is in the open set → the dependency is satisfied, the plan is green
-	assert.deepEqual(lintPlan(plan, { openIssues: new Set([190, 7]) }), [], "the number is open on the tracker");
+	assert.deepEqual(lintFlat(plan, { openIssues: new Set([190, 7]) }), [], "the number is open on the tracker");
 	// 2: neither an earlier ticket of the plan nor open → the error names the number
-	const errs = lintPlan(plan, { openIssues: new Set([7]) });
+	const errs = lintFlat(plan, { openIssues: new Set([7]) });
 	assert.equal(errs.length, 1);
 	assert.match(errs[0], /ticket "Slice": `Depends on` names #190/);
 	// 3: the tracker was unreadable at lint time → `#n` passes structurally
-	assert.deepEqual(lintPlan(plan, { openIssues: null }), [], "an unreadable tracker accepts #n structurally");
+	assert.deepEqual(lintFlat(plan, { openIssues: null }), [], "an unreadable tracker accepts #n structurally");
 	// edges: no open set supplied, or an empty one, fails closed; a # that is not a number stays a title miss
-	assert.match(lintPlan(plan).join("\n"), /names #190/, "no open set supplied fails closed");
-	assert.match(lintPlan(plan, { openIssues: new Set() }).join("\n"), /names #190/, "an empty open set fails closed");
-	assert.match(lintPlan(parsePlan(planText("#x1"))).join("\n"), /names "#x1", which is no earlier ticket/, "a # that is not a number stays a title miss");
+	assert.match(lintFlat(plan).join("\n"), /names #190/, "no open set supplied fails closed");
+	assert.match(lintFlat(plan, { openIssues: new Set() }).join("\n"), /names #190/, "an empty open set fails closed");
+	assert.match(lintFlat(parsePlan(planText("#x1"))).join("\n"), /names "#x1", which is no earlier ticket/, "a # that is not a number stays a title miss");
 	// an earlier title and an open number mix in one line, in any order
-	assert.deepEqual(lintPlan(parsePlan(planText("Store notes, #190")), { openIssues: new Set([190]) }), []);
-	assert.deepEqual(lintPlan(parsePlan(planText("#190; Store notes")), { openIssues: new Set([190]) }), []);
+	assert.deepEqual(lintFlat(parsePlan(planText("Store notes, #190")), { openIssues: new Set([190]) }), []);
+	assert.deepEqual(lintFlat(parsePlan(planText("#190; Store notes")), { openIssues: new Set([190]) }), []);
 });
 
 test("#190 lint: a `Depends on #<n>` entry naming an EARLIER ticket literally titled `#<n>` passes even when the tracker lists no such issue", () => {
 	const planText = (deps: string) => ["# Plan", "", ticket("#190"), ticket("Slice", "", deps), "## Out of scope", "- x", ""].join("\n");
 	// the degenerate title is still a title: an earlier plan ticket satisfies the dependency
-	assert.deepEqual(lintPlan(parsePlan(planText("#190")), { openIssues: new Set([7]) }), [], "an earlier ticket titled #190 satisfies Depends on #190 — no spurious red lint");
+	assert.deepEqual(lintFlat(parsePlan(planText("#190")), { openIssues: new Set([7]) }), [], "an earlier ticket titled #190 satisfies Depends on #190 — no spurious red lint");
 	// the tracker state cannot turn a KNOWN earlier ticket into an error: unreadable, or omitted
-	assert.deepEqual(lintPlan(parsePlan(planText("#190")), { openIssues: null }), [], "an unreadable tracker keeps the title match green");
-	assert.deepEqual(lintPlan(parsePlan(planText("#190"))), [], "a title match needs no tracker read at all");
+	assert.deepEqual(lintFlat(parsePlan(planText("#190")), { openIssues: null }), [], "an unreadable tracker keeps the title match green");
+	assert.deepEqual(lintFlat(parsePlan(planText("#190"))), [], "a title match needs no tracker read at all");
 	// it mixes with other earlier titles in one line
 	const mixed = ["# Plan", "", ticket("#190"), ticket("Store notes"), ticket("Slice", "", "#190; Store notes"), "## Out of scope", "- x", ""].join("\n");
-	assert.deepEqual(lintPlan(parsePlan(mixed), { openIssues: new Set([7]) }), []);
+	assert.deepEqual(lintFlat(parsePlan(mixed), { openIssues: new Set([7]) }), []);
 	// the fix does not widen the pass: a number matching NEITHER stays an error naming the number
-	const errs = lintPlan(parsePlan(planText("#191")), { openIssues: new Set([7]) });
+	const errs = lintFlat(parsePlan(planText("#191")), { openIssues: new Set([7]) });
 	assert.equal(errs.length, 1);
 	assert.match(errs[0], /names #191, which is neither an earlier ticket of this plan nor an open ticket/);
 });
@@ -289,29 +296,29 @@ test("#205 plan lint: each prose finding of a ticket block is an error naming th
 	if (rules === false) throw new Error("unreachable: the default prose block is on");
 	// the default rules fire ONE finding: the 43-word Why sentence, strictly past the
 	// buffered limit (cap 25 + buffer 5 = 30 words)
-	const errs = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: rules });
+	const errs = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: rules }).prose;
 	assert.equal(errs.length, 1);
 	assert.match(errs[0], /^ticket "Widget": line 3 long-sentence: Why: the service is very robust/);
 	assert.ok(errs.every((e) => e.startsWith('ticket "Widget"')), "the clean ticket adds no error");
 	// custom rules shift the finding: a ceiling whose buffer covers the sentence lifts it
-	const shifted = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 40 } });
+	const shifted = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 40 } }).prose;
 	assert.deepEqual(shifted, [], "43 ≤ 40 + 5: the buffered override leaves the plan green");
 	// a ceiling whose buffer stays under the sentence still fires
-	assert.equal(lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 30 } }).length, 1, "43 > 30 + 5 fires");
+	assert.equal(lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 30 } }).prose.length, 1, "43 > 30 + 5 fires");
 	// a ceiling far above every sentence leaves the plan green
-	assert.deepEqual(lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 100 } }), []);
+	assert.deepEqual(lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: { ...rules, maxSentenceWords: 100 } }).prose, []);
 });
 
 test("#205 plan lint: the prose option absent or false yields no prose error; a clean plan stays green with the rules on", () => {
 	const plan = parsePlan(BAD_PROSE_PLAN);
-	assert.deepEqual(lintPlan(plan), [], "the option absent: the plan lints exactly as before #205");
-	assert.deepEqual(lintPlan(plan, { prose: false }), [], "prose: false is the off-switch: no prose error");
+	assert.deepEqual(lintFlat(plan), [], "the option absent: the plan lints exactly as before #205");
+	assert.deepEqual(lintFlat(plan, { prose: false }), [], "prose: false is the off-switch: no prose error");
 	// the off-switch does not mask the other classes either — they still fire without prose
-	assert.match(lintPlan(parsePlan("## Ticket: Bare\nWhy.\n\n## Out of scope\n"), { prose: false }).join("\n"), /no acceptance criterion/);
+	assert.match(lintFlat(parsePlan("## Ticket: Bare\nWhy.\n\n## Out of scope\n"), { prose: false }).join("\n"), /no acceptance criterion/);
 	// and the rules do not fire spuriously on an ordinary plan
 	const rules = proseRules(defaultProseConfig());
 	if (rules === false) throw new Error("unreachable: the default prose block is on");
-	assert.deepEqual(lintPlan(parsePlan(GOOD), { specHeadings: HEADS, prose: rules }), [], "the GOOD fixture's prose is clean under the configured rules");
+	assert.deepEqual(lintFlat(parsePlan(GOOD), { specHeadings: HEADS, prose: rules }), [], "the GOOD fixture's prose is clean under the configured rules");
 });
 
 // review-205 SHOULD FIX 1: the plan lint inherits #209's quadratic engine shape on a
@@ -343,10 +350,64 @@ test("#205 plan lint: a ticket block past the 16 KiB window is linted to the cut
 	].join("\n"));
 	// fixture sanity: the late over-limit sentence really does sit past the window
 	assert.ok(plan.tickets[0].text.indexOf(late) > PROSE_LINT_CHAR_CAP, "fixture: the late over-limit sentence sits past the window");
-	const errs = lintPlan(plan, { prose: rules });
+	const errs = lintPlan(plan, { prose: rules }).prose;
 	assert.ok(errs.some((e) => e.includes(`only the first ${PROSE_LINT_CHAR_CAP} characters were linted`)), `the cut is an error: ${errs.join(" | ")}`);
 	assert.ok(errs.some((e) => e.includes("the widget carries")), "the pre-cut finding still fires");
 	assert.ok(!errs.some((e) => e.includes("late paragraph")), "the post-cut over-limit sentence is never linted");
+});
+
+// ---- ticket #416: the lint splits structural errors from prose findings --------------
+//
+// A prose finding must not kill a round. lintPlan separates the two lists; the loop drives
+// plan-invalid with STRUCTURAL errors only; a prose-only red dispatches a bounded
+// wording-fix pass; PROSE_FIX_LIMIT consecutive passes leaving the SAME findings stop the
+// loop on the BLOCKED path.
+
+test("#416 lintPlan splits the two lists: a long-sentence finding is PROSE, a missing section is STRUCTURAL", () => {
+	const rules = proseRules(defaultProseConfig());
+	if (rules === false) throw new Error("unreachable: the default prose block is on");
+	// BAD_PROSE_PLAN is structurally sound: one 43-word Why sentence is the only red.
+	const only = lintPlan(parsePlan(BAD_PROSE_PLAN), { prose: rules });
+	assert.deepEqual(only.structural, [], "a prose-only red leaves the structural list empty — the round is NOT invalid");
+	assert.equal(only.prose.length, 1);
+	assert.match(only.prose[0], /^ticket "Widget": line 3 long-sentence:/);
+	// add a structural error (no Out of scope): the two lists carry their own class
+	const broken = BAD_PROSE_PLAN.replace("## Out of scope\n- sync\n", "");
+	const both = lintPlan(parsePlan(broken), { prose: rules });
+	assert.deepEqual(both.structural, ["the plan has no `## Out of scope` section"]);
+	assert.equal(both.prose.length, 1, "the prose finding stays in the prose list");
+	// a config error stays structural-and-unfixable, as today
+	const cfgErr = lintPlan(parsePlan(GOOD), { specHeadings: HEADS, unresolved: ["TOKEN"] });
+	assert.deepEqual(cfgErr.prose, []);
+	assert.match(cfgErr.structural.join("\n"), /cannot resolve `\{\{TOKEN\}\}`/);
+});
+
+test("#416 nextPlanStep: prose-only red is a wording-fix step; structural red and stage CHANGES still own the analyst", () => {
+	const plan = parsePlan(GOOD);
+	const [a] = plan.tickets;
+	const mark = { [ticketKey(a.title)]: { sha: sha256(a.text), result: "CHANGES" as const, report: "/r/a" } };
+	// prose-only red: no review step runs until the wording is fixed
+	assert.deepEqual(nextPlanStep(rec({ prose: ['ticket "Store notes": line 3 long-sentence: x'] }), plan, STAGES), { kind: "prose-fix" });
+	// a structural error outranks the prose red
+	assert.equal(nextPlanStep(rec({ lint: ["the plan has no `## Out of scope` section"], prose: ["x"] }), plan, STAGES).kind, "analyst");
+	// a required stage's CHANGES outranks the prose red: the fix round must carry the findings
+	assert.equal(nextPlanStep(rec({ tickets: { "ticket-review": mark }, prose: ["x"] }), plan, STAGES).kind, "analyst");
+	// a NON-required stage's CHANGES does not: the prose red still routes to the fix pass
+	const soft: PlanStages = { ticket: [{ name: "ticket-review", required: false }], plan: [] };
+	assert.deepEqual(nextPlanStep(rec({ tickets: { "ticket-review": mark }, prose: ["x"] }), plan, soft), { kind: "prose-fix" });
+	// green prose: the loop walks on to the stages as before
+	assert.deepEqual(nextPlanStep(rec({ prose: [] }), plan, STAGES), { kind: "ticket-stage", stage: "ticket-review", pending: ["Store notes", "List notes"] });
+});
+
+test("#416 proseFixStuck: two consecutive passes leaving the SAME findings stop the loop; moved findings or green prose do not", () => {
+	assert.equal(PROSE_FIX_LIMIT, 2, "the bound is two stubborn passes");
+	const red = ['ticket "Widget": line 3 long-sentence: x'];
+	assert.equal(proseFixStuck(rec({ prose: [] })), null, "green prose never stops");
+	assert.equal(proseFixStuck(rec({ prose: red })), null, "no fix pass has run");
+	assert.equal(proseFixStuck(rec({ prose: red, proseFix: { round: 2, findings: red, streak: 1 } })), null, "one stubborn pass is a failed try, not a stop");
+	assert.deepEqual(proseFixStuck(rec({ prose: red, proseFix: { round: 3, findings: red, streak: 2 } })), { findings: red, streak: 2 }, "the second pass naming the stubborn units");
+	// findings that MOVED are progress, however many passes it took
+	assert.equal(proseFixStuck(rec({ prose: ["y"], proseFix: { round: 3, findings: ["y"], streak: 1 } })), null);
 });
 
 // ---- ticket #191: the plan loop sliced against the ledger (spec 2026-12-12 §4) ---------
@@ -436,43 +497,43 @@ test("#191 parsePlan: the ## Ledger section reads as entries with their rows (an
 });
 
 test("#191 lint mode 1 (first slice): the ledger section covers every PRD heading, an out-of-scope entry counts, and no ## Coverage section is required", () => {
-	assert.deepEqual(lintPlan(parsePlan(FIRST_SLICE_PLAN), FIRST), []);
+	assert.deepEqual(lintFlat(parsePlan(FIRST_SLICE_PLAN), FIRST), []);
 });
 
 test("#191 lint mode 1: a PRD heading expressed ONLY as an out-of-scope line passes, a heading listed nowhere still errors", () => {
 	// Multiplayer is covered by its out-of-scope line alone — the happy fixture proves it.
 	// Drop the Inventory ENTRY (and the row that named it): the heading must error.
 	const noInventory = FIRST_SLICE_PLAN.replace("## Inventory\n- [ ] Items stack to 64\n\n", "").replace("Ledger: Items stack to 64\n", "");
-	assert.deepEqual(lintPlan(parsePlan(noInventory), FIRST), ['spec heading "Inventory": the ledger section does not list it']);
+	assert.deepEqual(lintFlat(parsePlan(noInventory), FIRST), ['spec heading "Inventory": the ledger section does not list it']);
 	// Drop the out-of-scope line: Multiplayer is listed nowhere and must error too.
 	const noMultiplayer = FIRST_SLICE_PLAN.replace("## Multiplayer → out of scope: PRD §9 Future\n\n", "");
-	assert.deepEqual(lintPlan(parsePlan(noMultiplayer), FIRST), ['spec heading "Multiplayer": the ledger section does not list it']);
+	assert.deepEqual(lintFlat(parsePlan(noMultiplayer), FIRST), ['spec heading "Multiplayer": the ledger section does not list it']);
 });
 
 test("#191 lint mode 1: a ticket with neither a Ledger: line nor Ledger: none errors", () => {
 	const bare = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10\n", "");
-	assert.deepEqual(lintPlan(parsePlan(bare), FIRST), ['ticket "Build caves": no `Ledger:` line and no `Ledger: none` — every planned ticket names the ledger rows it covers (`Ledger: <requirement text>`, one line per row) or carries `Ledger: none`']);
+	assert.deepEqual(lintFlat(parsePlan(bare), FIRST), ['ticket "Build caves": no `Ledger:` line and no `Ledger: none` — every planned ticket names the ledger rows it covers (`Ledger: <requirement text>`, one line per row) or carries `Ledger: none`']);
 });
 
 test("#191 lint mode 1: a Ledger: line naming a row absent from the plan's ## Ledger section errors", () => {
 	const bad = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", "Ledger: No such row anywhere");
-	assert.deepEqual(lintPlan(parsePlan(bad), FIRST), ['ticket "Build caves": `Ledger:` names "No such row anywhere", which is no row of the plan\'s `## Ledger` section']);
+	assert.deepEqual(lintFlat(parsePlan(bad), FIRST), ['ticket "Build caves": `Ledger:` names "No such row anywhere", which is no row of the plan\'s `## Ledger` section']);
 });
 
 test("#191 lint mode 1: a Ledger: line naming a ticketed or merged row errors", () => {
 	const ticketed = FIRST_SLICE_PLAN.replace("- [ ] Terrain is generated from a seed", "- [ ] Terrain is generated from a seed — #12").replace("Ledger: Caves appear below layer 10", "Ledger: Terrain is generated from a seed");
-	assert.deepEqual(lintPlan(parsePlan(ticketed), FIRST), ['ticket "Build caves": `Ledger:` names "Terrain is generated from a seed", which is a ticketed or merged row — a planned ticket names a GAP row only (the plan\'s `## Ledger` section)']);
+	assert.deepEqual(lintFlat(parsePlan(ticketed), FIRST), ['ticket "Build caves": `Ledger:` names "Terrain is generated from a seed", which is a ticketed or merged row — a planned ticket names a GAP row only (the plan\'s `## Ledger` section)']);
 	const merged = FIRST_SLICE_PLAN.replace("- [ ] Caves appear below layer 10", "- [x] The sky is blue — #99").replace("Ledger: Caves appear below layer 10", "Ledger: The sky is blue");
-	assert.deepEqual(lintPlan(parsePlan(merged), FIRST), ['ticket "Build caves": `Ledger:` names "The sky is blue", which is a ticketed or merged row — a planned ticket names a GAP row only (the plan\'s `## Ledger` section)']);
+	assert.deepEqual(lintFlat(parsePlan(merged), FIRST), ['ticket "Build caves": `Ledger:` names "The sky is blue", which is a ticketed or merged row — a planned ticket names a GAP row only (the plan\'s `## Ledger` section)']);
 });
 
 test("#191 lint mode 1: a ticket carrying only Ledger: none passes", () => {
 	const none = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", "Ledger: none");
-	assert.deepEqual(lintPlan(parsePlan(none), FIRST), []);
+	assert.deepEqual(lintFlat(parsePlan(none), FIRST), []);
 });
 
 test("#191 lint mode 1: the Ledger: grammar — no checkbox, no — #<n> suffix, no empty value, and none never shares a ticket", () => {
-	const grammar = (value: string) => lintPlan(parsePlan(FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", value)), FIRST);
+	const grammar = (value: string) => lintFlat(parsePlan(FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", value)), FIRST);
 	assert.match(grammar("Ledger: - [ ] Caves appear below layer 10").join("\n"), /ticket "Build caves": `Ledger:` value .* carries a checkbox/);
 	assert.match(grammar("Ledger: Caves appear below layer 10 — #12").join("\n"), /ticket "Build caves": `Ledger:` value .* carries a ticket suffix/);
 	assert.match(grammar("Ledger:").join("\n"), /ticket "Build caves": an empty `Ledger:` line/);
@@ -482,20 +543,20 @@ test("#191 lint mode 1: the Ledger: grammar — no checkbox, no — #<n> suffix,
 });
 
 test("#191 lint mode 2 (later slice): Ledger: lines name base-ledger gap rows, Ledger: none passes, ## Coverage is not required, and a ## Ledger section is an error", () => {
-	assert.deepEqual(lintPlan(parsePlan(laterSlicePlan()), LATER), []);
-	const withSection = lintPlan(parsePlan(laterSlicePlan("Ledger: Caves appear below layer 10", "## Ledger\n")), LATER);
+	assert.deepEqual(lintFlat(parsePlan(laterSlicePlan()), LATER), []);
+	const withSection = lintFlat(parsePlan(laterSlicePlan("Ledger: Caves appear below layer 10", "## Ledger\n")), LATER);
 	assert.equal(withSection.length, 1);
 	assert.match(withSection[0], /the plan carries a `## Ledger` section/);
-	assert.match(lintPlan(parsePlan(laterSlicePlan("Ledger: Terrain is generated from a seed")), LATER).join("\n"), /names "Terrain is generated from a seed", which is a ticketed or merged row/);
-	assert.match(lintPlan(parsePlan(laterSlicePlan("Ledger: Ores are placed by depth")), LATER).join("\n"), /names "Ores are placed by depth", which is a ticketed or merged row/);
-	assert.deepEqual(lintPlan(parsePlan(laterSlicePlan("Ledger: No such row")), LATER), ['ticket "Build caves": `Ledger:` names "No such row", which is no row of the base ledger']);
-	assert.match(lintPlan(parsePlan(laterSlicePlan("")), LATER).join("\n"), /ticket "Build caves": no `Ledger:` line and no `Ledger: none`/);
+	assert.match(lintFlat(parsePlan(laterSlicePlan("Ledger: Terrain is generated from a seed")), LATER).join("\n"), /names "Terrain is generated from a seed", which is a ticketed or merged row/);
+	assert.match(lintFlat(parsePlan(laterSlicePlan("Ledger: Ores are placed by depth")), LATER).join("\n"), /names "Ores are placed by depth", which is a ticketed or merged row/);
+	assert.deepEqual(lintFlat(parsePlan(laterSlicePlan("Ledger: No such row")), LATER), ['ticket "Build caves": `Ledger:` names "No such row", which is no row of the base ledger']);
+	assert.match(lintFlat(parsePlan(laterSlicePlan("")), LATER).join("\n"), /ticket "Build caves": no `Ledger:` line and no `Ledger: none`/);
 });
 
 test("#191 lint mode 2: an unparseable base ledger emits the ledger.sh rc-3 wording as the ONE named error — never a silent skip that lets every Ledger: line pass", () => {
 	const bad = parseLedger("## Ok\n- [ ] a row\nprose has no place here\n");
 	assert.equal(bad.ok, false);
-	assert.deepEqual(lintPlan(parsePlan(laterSlicePlan()), { specHeadings: PRD_HEADS, ledger: { mode: "later", base: bad } }), [
+	assert.deepEqual(lintFlat(parsePlan(laterSlicePlan()), { specHeadings: PRD_HEADS, ledger: { mode: "later", base: bad } }), [
 		"multipi: ledger: line 3: not a section, marker, row or bullet",
 	]);
 });
@@ -503,7 +564,7 @@ test("#191 lint mode 2: an unparseable base ledger emits the ledger.sh rc-3 word
 test("#191 lint mode 2: a base ledger file that exists but holds ZERO rows names the empty state in the row error — the mode stays 'later', nothing passes silently", () => {
 	const empty = parseLedger("");
 	assert.ok(empty.ok, "fixture: an empty file parses with zero rows");
-	const errs = lintPlan(parsePlan(laterSlicePlan()), { specHeadings: PRD_HEADS, ledger: { mode: "later", base: empty } });
+	const errs = lintFlat(parsePlan(laterSlicePlan()), { specHeadings: PRD_HEADS, ledger: { mode: "later", base: empty } });
 	// The `Ledger: none` ticket still passes; the one named row fails — and the error
 	// says WHY: the file is there but empty, not a mysterious "no row".
 	assert.equal(errs.length, 1);
@@ -515,7 +576,7 @@ test("#191 lint mode 1: a BACKTICKED out-of-scope entry covers its PRD heading �
 	const backticked = FIRST_SLICE_PLAN.replace("## Multiplayer → out of scope: PRD §9 Future", "## `Multiplayer` → out of scope: PRD §9 Future");
 	const p = parsePlan(backticked);
 	assert.equal(p.ledger!.entries.find((e) => e.outOfScope)?.heading, "Multiplayer");
-	assert.deepEqual(lintPlan(p, FIRST), []);
+	assert.deepEqual(lintFlat(p, FIRST), []);
 	// Parity leg: the identical backticked shape in `## Coverage` parses to the same
 	// heading — the two surfaces never disagree on an entry shape the brief tolerates.
 	const cov = parsePlan("## Coverage\n- `Multiplayer` → out of scope: PRD §9 Future\n");
@@ -527,9 +588,9 @@ test("#191 lint: a focus plan is exempt from BOTH ledger modes — the exemption
 	const focusPlan = parsePlan(`${ticket("Only")}\n## Out of scope\n- none\n`);
 	// docs.prd set + a ledger on the base, focus dispatch: the call site passes NO ledger
 	// option and NO docsError — the lint sees a plain focus plan and it is green.
-	assert.deepEqual(lintPlan(focusPlan, {}), []);
+	assert.deepEqual(lintFlat(focusPlan, {}), []);
 	// the contrast: the options a NON-focus first slice carries would refuse the same plan.
-	const errs = lintPlan(focusPlan, { specHeadings: PRD_HEADS, ledger: { mode: "first" } }).join("\n");
+	const errs = lintFlat(focusPlan, { specHeadings: PRD_HEADS, ledger: { mode: "first" } }).join("\n");
 	assert.match(errs, /no `## Ledger` section/);
 	assert.match(errs, /no `Ledger:` line and no `Ledger: none`/);
 });
@@ -545,7 +606,7 @@ test("#191 lint: an unresolvable docs path REPLACES the mode checks — one erro
 		assert.match(docs.error, /docs\.prd: cannot resolve `\{\{nostamp\}\}`/);
 		// The first-slice plan (no ## Coverage at all) lints to the resolver error ALONE:
 		// the coverage and ledger checks never coexist with it.
-		assert.deepEqual(lintPlan(parsePlan(FIRST_SLICE_PLAN), { specHeadings: PRD_HEADS, docsError: docs.error }), [docs.error]);
+		assert.deepEqual(lintFlat(parsePlan(FIRST_SLICE_PLAN), { specHeadings: PRD_HEADS, docsError: docs.error }), [docs.error]);
 	} finally { fx.cleanup(); }
 });
 
@@ -615,7 +676,7 @@ test("#192 the shared grammar excerpt: the lint names exactly the rows the seed 
 	);
 	// The two refused strings error and name no row; the trimmed-whitespace value is
 	// accepted — the smoke leg numbers "Terrain is generated from a seed" for it.
-	assert.deepEqual(lintPlan(p, { specHeadings: GRAMMAR_HEADS, ledger: { mode: "first" } }), [
+	assert.deepEqual(lintFlat(p, { specHeadings: GRAMMAR_HEADS, ledger: { mode: "first" } }), [
 		'ticket "Stock shelves": `Ledger:` names "No such row anywhere", which is no row of the plan\'s `## Ledger` section',
 		'ticket "Polish gems": `Ledger:` value "- [ ] Caves appear below layer 10" carries a checkbox — the value is the requirement text verbatim (the exact string after the `- [ ] ` prefix)',
 	]);
@@ -647,7 +708,7 @@ test("#240 coverage: a backticked PRD heading passes the coverage lint whichever
 	// The stripped spelling and the verbatim copy of the PRD heading classify alike — both
 	// arrows too. At HEAD the heading side keeps its backticks and neither line matches.
 	for (const line of ["- Auth → Build auth", "- `Auth` → Build auth", "- Auth -> Build auth"]) {
-		assert.deepEqual(lintPlan(parsePlan(plan(line)), { specHeadings: heads }), [], `coverage line ${line}`);
+		assert.deepEqual(lintFlat(parsePlan(plan(line)), { specHeadings: heads }), [], `coverage line ${line}`);
 	}
 });
 
@@ -669,12 +730,12 @@ test("#240 ledger mode first: a backticked PRD heading is covered whichever spel
 	// Verbatim copy, stripped copy, and the ### level all cover the heading. At HEAD the
 	// heading side keeps its backticks and no entry spelling matches.
 	for (const entry of ["## `Auth`", "## Auth", "### `Auth`"]) {
-		assert.deepEqual(lintPlan(parsePlan(plan(entry)), { specHeadings: heads, ledger: { mode: "first" } }), [], `entry ${entry}`);
+		assert.deepEqual(lintFlat(parsePlan(plan(entry)), { specHeadings: heads, ledger: { mode: "first" } }), [], `entry ${entry}`);
 	}
 	// The out-of-scope escape (#191's post-split rule) covers the heading under either arrow.
 	for (const arrow of ["→", "->"]) {
 		const oos = ["# Plan", "", ticket("Quiet helper", "Ledger: none"), "## Out of scope", "- none", "", "## Ledger", "", `## \`Auth\` ${arrow} out of scope: deferred`, ""].join("\n");
-		assert.deepEqual(lintPlan(parsePlan(oos), { specHeadings: heads, ledger: { mode: "first" } }), [], `oos ${arrow}`);
+		assert.deepEqual(lintFlat(parsePlan(oos), { specHeadings: heads, ledger: { mode: "first" } }), [], `oos ${arrow}`);
 	}
 });
 
@@ -691,5 +752,5 @@ test("#240 parser agreement: specHeadings and the coverage parser return the sam
 test("#240 ledger mode later: a backticked base section is no heading surface — the rows decide and the mode stays green", () => {
 	const base = parseLedger(["# Progress — PRD.md", "<!-- multipi:ledger prd=PRD.md -->", "", "## `Auth`", "- [ ] Sessions expire", ""].join("\n"));
 	const plan = ["# Plan", "", ticket("Build auth", "Ledger: Sessions expire"), "## Out of scope", "- none"].join("\n");
-	assert.deepEqual(lintPlan(parsePlan(plan), { specHeadings: specHeadings(BT_PRD), ledger: { mode: "later", base } }), []);
+	assert.deepEqual(lintFlat(parsePlan(plan), { specHeadings: specHeadings(BT_PRD), ledger: { mode: "later", base } }), []);
 });

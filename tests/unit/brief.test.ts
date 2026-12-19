@@ -219,6 +219,28 @@ test("analyst brief: focus mode embeds the operator feedback verbatim", () => {
 	assert.ok(!brief.includes("## Ticket: <imperative title") === false, "still has the plan format");
 });
 
+// ---- ticket #416: the wording-fix mission and the prose findings in a round brief -------
+
+const WORDING_FINDINGS = ['ticket "Widget": line 3 long-sentence: Why: the service is very robust and it will handle every request'];
+
+test("analyst brief: the wording-fix mission quotes the findings and keeps everything else byte-stable", () => {
+	const brief = assembleAnalystBrief({ spec: "docs/prd.md", repoRoot: "/repo", planPath: "/p/plan.md", wordingFix: { round: 2, maxRounds: 15, findings: WORDING_FINDINGS } });
+	assert.ok(brief.includes("## Wording fix (round 2/15)"), "the round marker rides the mission");
+	for (const f of WORDING_FINDINGS) assert.ok(brief.includes(f), "the finding is quoted verbatim");
+	assert.ok(brief.includes("/p/plan.md"), "the plan path");
+	assert.ok(/byte-for-byte/.test(brief), "the byte-stability instruction");
+	assert.ok(!brief.includes("## Plan round"), "a wording fix is not a full round");
+});
+
+test("analyst brief: a full round carries the prose findings beside the lint errors; no prose, no block", () => {
+	const withProse = assembleAnalystBrief({ spec: "docs/prd.md", repoRoot: "/repo", planPath: "/p/plan.md", round: { round: 2, maxRounds: 15, lint: ["the plan lint is red"], reports: [], prose: WORDING_FINDINGS } });
+	assert.ok(withProse.includes("## Plan round 2/15"), "the round marker");
+	assert.ok(withProse.includes(WORDING_FINDINGS[0]), "the prose finding rides the brief");
+	assert.ok(/never invalidates/i.test(withProse), "the brief states a prose finding cannot kill the round");
+	const without = assembleAnalystBrief({ spec: "docs/prd.md", repoRoot: "/repo", planPath: "/p/plan.md", round: { round: 2, maxRounds: 15, lint: [], reports: [] } });
+	assert.ok(!without.includes("long-sentence"), "no prose block without findings");
+});
+
 // ---- ticket #191: the ledger slice in the analyst brief (spec 2026-12-12 §4) ------------
 //
 // The call site hands the brief the resolved ledger path and the DETECTED slice mode; the
