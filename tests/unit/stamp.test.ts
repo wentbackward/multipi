@@ -228,6 +228,24 @@ test("a stamp with no oid line is silent", () => {
 	}
 });
 
+test("a stamp with oid=unknown is silent even when an upstream source resolves (#431)", () => {
+	const fx = makeFx();
+	try {
+		// install.sh degrades to `oid=unknown` when the source tree carries no git
+		// metadata (a tree exported without .git). The literal `unknown` is a MISSING-oid
+		// marker, not an oid: SPEC §11's "no stamp (or no oid in it): no note" applies.
+		git(["init", "-q", "-b", "main"], fx.repo, fx.env);
+		writeStamp(fx.repo, "unknown");
+		gitInitRepo(path.join(fx.dir, "upstream"), fx.env, "up.txt");
+		const r = runDoctor(fx, { MULTIPI_SOURCE: path.join(fx.dir, "upstream") });
+		const out = r.stdout + r.stderr;
+		assert.ok(!out.includes("provenance"), `a stamp with oid=unknown must print no note, resolving upstream or not: ${out.slice(-800)}`);
+		assert.match(summary(r), /^doctor: (ready|\d+ problem\(s\))$/, `the pinned summary line must survive: ${summary(r)}`);
+	} finally {
+		rmSync(fx.dir, { recursive: true, force: true });
+	}
+});
+
 // --- the upstream gap ------------------------------------------------------------------------
 
 /** Shared assertions for a resolved-upstream note: both oids, the gap, a NOTE. */
