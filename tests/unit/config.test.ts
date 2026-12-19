@@ -10,6 +10,8 @@ import { COMPACTION_HARD_RESERVE } from "../../extension/src/compaction.ts";
 import { DEFAULT_BANNED } from "../../extension/src/prose.ts";
 import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
 
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
 test("loadConfig reads the repo config with defaults filled", () => {
 	const fx = makeFixture(BASE_CONFIG);
 	try {
@@ -518,6 +520,23 @@ test("loadConfig: an absent prose block parses to OFF — lint is opt-in (#417)"
 	const fx = makeFixture("{}");
 	try {
 		assert.equal(loadConfig(fx.repo)?.prose, false, "the directive: an absent block leaves the prose lint off");
+	} finally { fx.cleanup(); }
+});
+
+test("loadConfig: a null prose block parses to OFF — the TS parse and the raw shell readers agree (#417)", () => {
+	const fx = makeFixture('{"prose": null}');
+	try {
+		assert.equal(loadConfig(fx.repo)?.prose, false, "the TS parse: null reads as the off-switch, never as the defaults");
+		// The raw shell readers (the gate's compact step, the doctor compact line,
+		// docs-archive) ask `cfg prose ''`: an empty answer is OFF. Both reading
+		// classes must answer the same on every config value — the null split is
+		// the regression this pins (review-417).
+		const raw = execFileSync(
+			"bash",
+			["-c", '. "$1" && DL_CONFIG="$2" cfg prose ""', "bash", path.join(ROOT, "scripts", "lib", "common.sh"), fx.config],
+			{ encoding: "utf8" },
+		);
+		assert.equal(raw.trim(), "", "the raw shell read: cfg prose '' answers empty — the same OFF");
 	} finally { fx.cleanup(); }
 });
 

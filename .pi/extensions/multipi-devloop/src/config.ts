@@ -373,16 +373,17 @@ export function proseRules(prose: ProseConfig | false): ProseRules | false {
 	};
 }
 
-/** Parse the `prose` block. An ABSENT block is OFF (#417: enforcement is opt-in);
- * `false` is the explicit off-switch; an explicit object enables lint. A non-object,
- * non-false value falls back to the defaults WITH a warning (the operator wrote
- * something and it must be heard as rejected). Per key: a present-but-invalid value
+/** Parse the `prose` block. An ABSENT block — or an explicit `null` — is OFF (#417:
+ * enforcement is opt-in; the raw shell readers answer empty for both, so the TS parse
+ * and the shell reads never split). `false` is the explicit off-switch; an explicit
+ * object enables lint. A non-object, non-false value falls back to the defaults WITH a
+ * warning (the operator wrote something and it must be heard as rejected). Per key: a present-but-invalid value
  * falls back to its default with a warning (the review-block discipline); an absent key
  * keeps its default silently. `prose.paths` entries expand `{{name}}` with the CURRENT
  * project values; an unresolved placeholder warns and the entry stays literal (an inert
  * glob that matches nothing). */
 export function parseProseBlock(raw: unknown, warn: (m: string) => void, varValues: VarValues): ProseConfig | false {
-	if (raw === undefined) return false; // #417: an absent block leaves the lint off
+	if (raw === undefined || raw === null) return false; // #417: an absent block OR null leaves the lint off — the raw shell readers (`cfg prose ''`) answer empty for both
 	if (raw === false) return false;
 	const cfg = defaultProseConfig();
 	const o = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : null) as Record<string, unknown> | null;

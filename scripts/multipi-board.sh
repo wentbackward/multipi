@@ -316,12 +316,13 @@ for e in d:
 
 # obrows CONFIG DISPATCH: one line per over-budget entry (ticket #208): the entry's
 # ROLE when its persisted report word count exceeds its role's budget. The budget
-# resolution mirrors config.ts's parseProseBlock: prose false = no budget; an absent
-# prose block = the default map; a prose object without a usable report_words = the
-# default map; an explicit report_words map REPLACES the default. The default mirrors
-# DEFAULT_PROSE_REPORT_WORDS in extension/src/config.ts — keep the two in step. A
-# corrupt config or dispatch file reads as NO over-budget entries (the board's
-# fail-soft posture: a dashboard line never hard-fails).
+# resolution mirrors config.ts's parseProseBlock (#417): an absent, null or otherwise
+# non-object prose block = NO budget — the off default grants none, so stale pre-flip
+# counts never flag on an upgraded project; a prose OBJECT without a usable
+# report_words = the default map; an explicit report_words map REPLACES the default.
+# The default mirrors DEFAULT_PROSE_REPORT_WORDS in extension/src/config.ts — keep the
+# two in step. A corrupt config or dispatch file reads as NO over-budget entries (the
+# board's fail-soft posture: a dashboard line never hard-fails).
 obrows() {
   local conf=$1 df=$2
   local def='{"implementer":400,"code-reviewer":600,"verifier":600,"analyst":800}'
@@ -335,10 +336,9 @@ obrows() {
     jq -r --argjson def "$def" --argjson cfg "$cfgjson" '
       def budgets:
         ($cfg.prose) as $p
-        | if $p == false then {}
-          elif ($p | type) == "object" then
+        | if ($p | type) == "object" then
             ($p.report_words) as $rw | if ($rw | type) == "object" then $rw else $def end
-          else $def end;
+          else {} end;
       budgets as $b
       | (if type == "object" then . else {} end)
       | to_entries[]
@@ -367,13 +367,11 @@ except Exception:
 if not isinstance(cfg, dict):
     cfg = {}
 p = cfg.get("prose")
-if p is False:
-    budgets = {}
-elif isinstance(p, dict):
+if isinstance(p, dict):
     rw = p.get("report_words")
     budgets = rw if isinstance(rw, dict) else DEF
 else:
-    budgets = DEF
+    budgets = {}
 for e in d.values():
     if not isinstance(e, dict):
         continue
