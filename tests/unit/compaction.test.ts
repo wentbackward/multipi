@@ -58,3 +58,16 @@ test("decideCompaction: an overflow-recovery compaction is never cancelled (the 
 test("decideCompaction: an unknown context window fails open (compaction proceeds)", () => {
 	assert.equal(decideCompaction(input({ contextWindow: null })).cancel, false);
 });
+
+test("decideCompaction: a non-finite tokensBefore proceeds instead of cancelling", () => {
+	// Harness defect: a NaN (or infinite) projection makes every comparison false,
+	// so a bare `>= ceiling` would cancel mid-wave forever. Fail open, like an
+	// unknown context window (#405 review).
+	for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+		assert.equal(
+			decideCompaction(input({ tokensBefore: bad })).cancel,
+			false,
+			`tokensBefore=${String(bad)} must fail open, not cancel`,
+		);
+	}
+});
