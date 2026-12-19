@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import devloopExtension, { testSeams, resolveWatchScript } from "../../extension/index.ts";
 import { GUARD_REFUSAL } from "../../extension/src/guard.ts";
+import * as childreg from "../../extension/src/childreg.ts";
 import { loadSessions, loadState, sidecarPath, writeState } from "../../extension/src/liveness.ts";
 import { BASE_CONFIG, makeFixture } from "../fixtures.ts";
 
@@ -89,9 +90,72 @@ test("extension registers 7 tools, the full orchestrator hook set and the /devlo
 		// P2: the orchestrator gains the policy tool_call hook and a policy session_start seat
 		// on top of the pre-existing four (the UI session_start remains); P3's shim-PATH arm
 		// is a third session_start seat (the hook set otherwise stays put); #107's
-		// provider tool-name grammar probe adds the fourth session_start seat.
-		assert.deepEqual(hookNames(hooks).sort(), ["agent_before_settle", "message_update", "session_shutdown", "session_start", "session_start", "session_start", "session_start", "session_start", "session_tree", "tool_call", "tool_execution_end", "tool_execution_start", "tool_result"]);
+		// provider tool-name grammar probe adds the fourth session_start seat; #405 adds
+		// the compaction-deferral seat on session_before_compact.
+		assert.deepEqual(hookNames(hooks).sort(), ["agent_before_settle", "message_update", "session_before_compact", "session_shutdown", "session_start", "session_start", "session_start", "session_start", "session_start", "session_tree", "tool_call", "tool_execution_end", "tool_execution_start", "tool_result"]);
 		assert.deepEqual(commands, ["devloop-agents"]);
+	} finally {
+		if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
+		else process.env.MULTIPI_CHILD = savedChild;
+		if (savedRole === undefined) delete process.env.MULTIPI_CHILD_ROLE;
+		else process.env.MULTIPI_CHILD_ROLE = savedRole;
+		if (savedHome === undefined) delete process.env.MULTIPI_HOME;
+		else process.env.MULTIPI_HOME = savedHome;
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+// --- compaction deferral registration pin (#405) --------------------------------
+// The hook must exist AND behave: a mid-wave threshold compaction below the hard
+// ceiling is cancelled; at the wake boundary (no running children) it allows.
+// The regression this prevents: the extension silently losing the seat, or the
+// wiring reading the wrong payload fields, so mid-wave compaction never defers.
+
+test("session_before_compact is wired: cancels mid-wave below the hard ceiling, allows at the boundary", async () => {
+	const savedChild = process.env.MULTIPI_CHILD;
+	const savedRole = process.env.MULTIPI_CHILD_ROLE;
+	const savedHome = process.env.MULTIPI_HOME;
+	delete process.env.MULTIPI_CHILD;
+	delete process.env.MULTIPI_CHILD_ROLE;
+	const home = mkdtempSync(path.join(tmpdir(), "multipi-idx-compact-"));
+	process.env.MULTIPI_HOME = home;
+	try {
+		const { pi, hooks } = fakePi();
+		devloopExtension(pi);
+		const hook = hooks.find((h) => h.name === "session_before_compact");
+		assert.ok(hook, "the extension must register the session_before_compact hook");
+		// A 200k-window session; the hard ceiling is 200000 − 32768 = 167232.
+		const event = {
+			type: "session_before_compact",
+			reason: "threshold",
+			willRetry: false,
+			branchEntries: [],
+			signal: new AbortController().signal,
+			preparation: { tokensBefore: 167_231 },
+		};
+		const ctx = { getContextUsage: () => ({ tokens: 167_231, contextWindow: 200_000, percent: 83.6 }) };
+		const call = (h: HookRec) => (h as { fn: (e: unknown, c: unknown) => unknown }).fn(event, ctx);
+		childreg.resetChildren();
+		childreg.addChild({
+			key: "t1-implementer",
+			role: "implementer",
+			status: "running",
+			startedAt: Date.now(),
+			worktree: "/tmp/multipi-405-wt",
+			turns: 0,
+			usage: { input: 0, output: 0, cost: 0, totalTokens: 0 },
+			activity: "starting",
+			events: [],
+		});
+		try {
+			// Wave active, one token below the ceiling: cancel.
+			assert.deepEqual(await call(hook), { cancel: true });
+			// Wake boundary: the child finishes, nothing runs — the hook allows.
+			childreg.updateChild("t1-implementer", { status: "done", endedAt: Date.now() });
+			assert.equal(await call(hook), undefined);
+		} finally {
+			childreg.resetChildren();
+		}
 	} finally {
 		if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
 		else process.env.MULTIPI_CHILD = savedChild;

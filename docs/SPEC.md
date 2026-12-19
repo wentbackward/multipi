@@ -204,6 +204,18 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
 - **Format-on-edit** (`tool_result`): after a successful write/edit, if `format` is configured
   and the file matches `format_extensions` (plain suffix matching — list every distinct
   extension), run the format command with `{file}` substituted.
+- **Compaction deferral** (ticket #405, `session_before_compact`): auto-compaction can fire
+  mid-wave while the orchestrator loads reports. The extension cancels a threshold-triggered
+  compaction when dispatch children run AND the projected context
+  (`preparation.tokensBefore`) sits strictly below the hard ceiling. The ceiling is the
+  context window minus `COMPACTION_HARD_RESERVE`, a named 32768-token constant in
+  `extension/src/compaction.ts`. At or above the ceiling compaction proceeds regardless. At
+  the wake boundary (no children running) the hook allows — the convenient idle-adjacent
+  moment. A manual `/compact` and an overflow-recovery compaction are never cancelled;
+  provider overflow recovery stays the backstop. An unknown context window fails open
+  (allow). The compaction THRESHOLD itself is untouched — this owns cancellation timing only.
+  The decision function is pure (`decideCompaction`) and node-testable; the registration pin
+  rides tests/unit/index.test.ts.
 - **Child isolation**: `spawnPi` stamps `MULTIPI_CHILD=1` in the child env; the extension
   registers NOTHING (no tools, no hooks) for such a process — with one exception: a child of a
   guarded role loads the guard-only extension (next bullet). Children are executors; only the
