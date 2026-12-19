@@ -20,12 +20,12 @@
 # deleted that the train carries again (resurrection), and one row duplicated on the train — measured
 # over each branch's OWN stacked range; its output lands in
 # $logs/train-ledger.log (the same per-check log pattern) and on the gate output, a red step joins the
-# failing list, and docs.prd unset skips it with one line in BOTH places. Whenever the config's `prose`
-# block is not `false` a BUILT-IN check named `prose` runs on the stacked train too (ticket #206, spec
+# failing list, and docs.prd unset skips it with one line in BOTH places. Only an explicit `prose` block
+# (never an absent one — #417) runs a BUILT-IN check named `prose` on the stacked train (ticket #206, spec
 # 2026-12-13-plain-language §4.2): scripts/prose-lint.sh --diff <base> on the files of `prose.paths` the
 # train changes (the selector is prose-gate.ts — off | on + files | err); a finding reddens the train
 # (`prose` in the failing list, the finding lines in $logs/train-prose.log), the check runs DIRECTLY
-# (never through heavy.sh), and `prose: false` removes it entirely — no line, no log file.
+# (never through heavy.sh), and an absent block or `prose: false` removes it entirely — no line, no log file.
 # Files under `docs/archive/` are skipped from the lint set (ticket #213): the compaction
 # archive holds verbatim old journal text, and the skip is that directory and nothing
 # else. Whenever the
@@ -673,13 +673,13 @@ failures=""
 # merge-train replays and merges it with the last branch — the compaction reaches
 # main without a ticket, ever.
 #
-# The arms mirror the decisions step's: `prose: false` removes the step entirely (no
-# line, no log file); an undeterminable journal path leaves the train to the decisions
-# check, which reddens fail-closed; a missing journal has nothing to compact. A
-# MALFORMED trigger is a NOTE, never a failure: the over/under call is undeterminable,
-# so the step suspends with one line and the train proceeds (a warning-riding config
-# still gates — the #292/#294 posture). A FAILED compaction is the opposite: fail
-# closed, `compact` joins the failing list.
+# The arms mirror the decisions step's: prose off (#417: an absent block or `prose: false`)
+# removes the step entirely (no line, no log file); an undeterminable journal path leaves
+# the train to the decisions check, which reddens fail-closed; a missing journal has
+# nothing to compact. A MALFORMED trigger is a NOTE, never a failure: the over/under call
+# is undeterminable, so the step suspends with one line and the train proceeds (a
+# warning-riding config still gates — the #292/#294 posture). A FAILED compaction is the
+# opposite: fail closed, `compact` joins the failing list.
 #
 # run_compact_step — the step body; its lines go to stdout (the caller tees them to
 # the log AND the gate output). rc 0 = done, within the trigger, or suspended; rc 1 = red.
@@ -729,7 +729,10 @@ run_compact_step() {
   return 0
 }
 
-if [ "$(cfg prose '')" != false ] && [ "$DECISIONS_MODE" = active ]; then
+# prose off (#417: an absent block or `prose: false`) removes the step; the raw config
+# read answers "" for an absent block, "false" for the explicit switch, the block's JSON
+# otherwise — only a non-empty, non-false answer runs the step.
+if [ -n "$(cfg prose '')" ] && [ "$(cfg prose '')" != false ] && [ "$DECISIONS_MODE" = active ]; then
   compact_pre=$(git rev-parse HEAD)
   compact_out=$(run_compact_step 2>&1)
   compact_rc=$?
@@ -1064,12 +1067,13 @@ if [ "$ledger_rc" -ne 0 ]; then
 fi
 
 # --- the built-in prose step (ticket #206) ---------------------------------------------
-# A BUILT-IN check named `prose` running on the stacked train whenever the config's
-# `prose` block is not `false` (plain-language spec §4.2). The SELECTION is prose-gate.ts
+# A BUILT-IN check named `prose` running on the stacked train only when the config
+# carries an explicit `prose` block (plain-language spec §4.2; #417: an absent block
+# is OFF too). The SELECTION is prose-gate.ts
 # (the same single-source modules the ledger surface and the scenario probe read — the
 # config at the cwd's MAIN root, the changed set against the base, the ONE glob dialect):
-# `off` removes the check entirely (no line, no log file — `prose: false` is the only
-# off-switch); `on` carries the prose.paths files the train changes; `err` is the
+# `off` removes the check entirely (no line, no log file — an absent block or `prose: false`
+# are the off-switches); `on` carries the prose.paths files the train changes; `err` is the
 # undeterminable case and reddens naming the cause — the ledger's fail-closed posture.
 # The LINT is prose-lint.sh --diff <base> over those files — the loop's own copy, run
 # DIRECTLY (never through heavy.sh: the check is not heavy), one finding line per output

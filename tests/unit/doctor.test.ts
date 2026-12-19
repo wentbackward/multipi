@@ -187,7 +187,7 @@ test("the compact line stays silent on an invalid config over a rich root journa
 test("the compact line follows the resolved journal, not the root literal", () => {
 	const fx = makeFx(false);
 	try {
-		writeFileSync(path.join(fx, "repo", ".devloop.json"), JSON.stringify({ docs: { decisions: "docs/journal/NOTES.md" } }));
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), JSON.stringify({ prose: {}, docs: { decisions: "docs/journal/NOTES.md" } }));
 		mkdirSync(path.join(fx, "repo", "docs", "journal"), { recursive: true });
 		writeFileSync(path.join(fx, "repo", "docs", "journal", "NOTES.md"), OVER_BUDGET);
 		const r = runDoctor(fx, []);
@@ -205,7 +205,7 @@ test("the compact line trips strictly past the default trigger: at 100 silent, a
 	// At the trigger: silent (strictly past, never at). One past: the line.
 	const fx = makeFx(false);
 	try {
-		writeFileSync(path.join(fx, "repo", ".devloop.json"), "{}");
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), '{"prose": {}}');
 		mkdirSync(path.join(fx, "repo", "docs"), { recursive: true });
 		writeFileSync(path.join(fx, "repo", "docs", "DECISIONS.md"), journal(100));
 		const at = runDoctor(fx, []);
@@ -213,6 +213,26 @@ test("the compact line trips strictly past the default trigger: at 100 silent, a
 		writeFileSync(path.join(fx, "repo", "docs", "DECISIONS.md"), journal(101));
 		const over = runDoctor(fx, []);
 		assert.ok((over.stdout + over.stderr).includes("info decisions: compact"), `the journal one past the trigger printed no compact line: ${(over.stdout + over.stderr).slice(0, 400)}`);
+	} finally {
+		rmSync(fx, { recursive: true, force: true });
+	}
+});
+
+// --- the new default: prose OFF is visible, and it suppresses the compact line (#417) ---
+
+test("the doctor reports the prose off state with the default visible and suppresses the compact line without a block (#417)", () => {
+	// Regression prevented: the directive's visibility gap — a project with no prose block
+	// silently loses the lint, and nothing on any surface says so. The doctor must print
+	// the off state, and the compact line must stay quiet: compaction rides the prose block.
+	const fx = makeFx(false);
+	try {
+		writeFileSync(path.join(fx, "repo", ".devloop.json"), "{}");
+		mkdirSync(path.join(fx, "repo", "docs"), { recursive: true });
+		writeFileSync(path.join(fx, "repo", "docs", "DECISIONS.md"), OVER_BUDGET);
+		const r = runDoctor(fx, []);
+		const out = r.stdout + r.stderr;
+		assert.ok(out.includes("info prose: off (default; opt in with a prose block)"), `the off state is invisible: ${out.slice(0, 600)}`);
+		assert.ok(!out.includes("info decisions"), `the compact line rode an absent prose block: ${out.slice(0, 600)}`);
 	} finally {
 		rmSync(fx, { recursive: true, force: true });
 	}

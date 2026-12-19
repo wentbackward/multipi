@@ -284,8 +284,10 @@ export interface DevloopConfig {
 	plan: PlanConfig;
 	/** The docs keys (`docs.*`, spec ledger §1); always present, fields optional. */
 	docs: DocsConfig;
-	/** The prose lint block (plain-language spec §2, ticket #204): `false` is the only
-	 * off-switch; an absent block parses to the defaults (ON). */
+	/** The prose lint block (plain-language spec §2, ticket #204; default flipped OFF by
+	 * ticket #417): an absent block parses to `false` — enforcement is opt-in. An explicit
+	 * block enables lint with the defaults; `false` is unchanged. The style GUIDANCE ships
+	 * in every brief regardless (brief.ts resolveStyleBlock). */
 	prose: ProseConfig | false;
 	/** Project variables for the path keys that expand `{{name}}` (spec 2026-12-09-config-variables). */
 	vars: Record<string, VarDef>;
@@ -311,8 +313,8 @@ export const LEDGER_DEFAULT = "docs/PROGRESS.md";
 export const DECISIONS_DEFAULT = "docs/DECISIONS.md";
 
 /** The prose lint knobs (plain-language spec §2/§7.4, ticket #204): the `prose` block of
- * .devloop.json. `false` (the only off-switch) turns every part of the spec off; an
- * absent block is ON with these defaults (spec §2: default "on, with the defaults"). */
+ * .devloop.json. An ABSENT block is OFF (#417: enforcement is opt-in); `false` turns
+ * every part of the spec off; an explicit block is ON with these defaults. */
 export interface ProseConfig {
 	/** Rule 1: the sentence word ceiling. */
 	maxSentenceWords: number;
@@ -341,7 +343,8 @@ export const DEFAULT_DECISION_WORDS = 150;
 export const DEFAULT_DECISION_ENTRIES = 100;
 export const DEFAULT_DECISION_KEEP = 40;
 
-/** A fresh copy of the default prose config (the block is ON by default). */
+/** A fresh copy of the default prose config: an explicit block is ON with these
+ * (#417); an absent block is OFF — this copy never rides an absent block. */
 export function defaultProseConfig(): ProseConfig {
 	return {
 		maxSentenceWords: DEFAULT_MAX_SENTENCE_WORDS,
@@ -366,18 +369,22 @@ export function proseRules(prose: ProseConfig | false): ProseRules | false {
 	};
 }
 
-/** Parse the `prose` block. `false` is the only off-switch; a non-object, non-false value
- * falls back to the defaults WITH a warning (the operator wrote something and it must be
- * heard as rejected). Per key: a present-but-invalid value falls back to its default with
- * a warning (the review-block discipline); an absent key keeps its default silently.
- * `prose.paths` entries expand `{{name}}` with the CURRENT project values; an unresolved
- * placeholder warns and the entry stays literal (an inert glob that matches nothing). */
+/** Parse the `prose` block. An ABSENT block — or an explicit `null` — is OFF (#417:
+ * enforcement is opt-in; the raw shell readers answer empty for both, so the TS parse
+ * and the shell reads never split). `false` is the explicit off-switch; an explicit
+ * object enables lint. A non-object, non-false value falls back to the defaults WITH a
+ * warning (the operator wrote something and it must be heard as rejected). Per key: a present-but-invalid value
+ * falls back to its default with a warning (the review-block discipline); an absent key
+ * keeps its default silently. `prose.paths` entries expand `{{name}}` with the CURRENT
+ * project values; an unresolved placeholder warns and the entry stays literal (an inert
+ * glob that matches nothing). */
 export function parseProseBlock(raw: unknown, warn: (m: string) => void, varValues: VarValues): ProseConfig | false {
+	if (raw === undefined || raw === null) return false; // #417: an absent block OR null leaves the lint off — the raw shell readers (`cfg prose ''`) answer empty for both
 	if (raw === false) return false;
 	const cfg = defaultProseConfig();
 	const o = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : null) as Record<string, unknown> | null;
 	if (o === null) {
-		if (raw !== undefined) warn(`prose: ${JSON.stringify(raw)} is not an object or false — falling back to the defaults`);
+		warn(`prose: ${JSON.stringify(raw)} is not an object or false — falling back to the defaults`);
 		return cfg;
 	}
 	const knob = (key: string, v: unknown, d: number): number => {
