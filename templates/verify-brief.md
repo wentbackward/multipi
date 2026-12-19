@@ -39,6 +39,8 @@ the session repo, the gate worktree and the loop's state are read-only for you.
 
 ## Verdict and cleanup
 
+- Write the full report to the report path your dispatch receipt names. Never invent a
+  key or path. The receipt path is the contract.
 - Report every command you ran with its rc (the steps above are the minimum; auxiliary
   commands count too).
 - Conclude with EXACTLY one line, before your final STATUS line:
