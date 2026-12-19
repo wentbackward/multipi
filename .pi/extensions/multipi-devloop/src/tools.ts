@@ -1206,12 +1206,18 @@ function planNext(ctx: ToolContext, rec: PlanRecord, plan: Plan): { step: PlanSt
 		// Ticket #416: the structure is accepted, the wording is not — a bounded wording-fix
 		// pass, never `plan-invalid`. Two consecutive passes leaving the SAME findings stop
 		// the loop on the BLOCKED analyst path, naming the stubborn units.
+		const prose = rec.prose ?? [];
 		const stuck = proseFixStuck(rec);
 		if (stuck) {
 			const shown = stuck.findings.slice(0, 8).join("; ") + (stuck.findings.length > 8 ? `; and ${stuck.findings.length - 8} more` : "");
 			return { step, stop: true, text: `the plan's prose lint is red and ${stuck.streak} consecutive wording-fix passes left the SAME findings — STOP: raise no ticket, tell the user these units stayed stubborn — ${shown} — and wait for a decision (the BLOCKED analyst path).` };
 		}
-		const prose = rec.prose ?? [];
+		// The backstop binds the pass exactly as it binds every round (spec §8): a pass whose
+		// findings MOVED keeps the streak at 1, so the stuck stop above can never fire — the
+		// round budget is the only remaining bound. Without it the loop re-dispatches forever.
+		if (max > 0 && rec.round >= max) {
+			return { step, stop: true, text: `the plan's prose lint is red (${prose.length} finding(s)), and plan.max_rounds (${max}) is reached — STOP: raise no ticket, tell the user what the plan still owes, and wait for a decision (the BLOCKED analyst path).` };
+		}
 		const again = rec.spec ? `devloop_dispatch {role: "analyst", spec: "${rec.spec}"}` : `devloop_dispatch {role: "analyst", focus: <the same feedback>}`;
 		return { step, stop: false, text: `the plan's prose lint is red (${prose.length} finding(s)) but its structure is GREEN — a wording-fix pass, not a new round: re-dispatch the analyst (${again}); its brief quotes the findings and keeps everything else byte-stable.` };
 	}
