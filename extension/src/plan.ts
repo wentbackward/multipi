@@ -530,6 +530,22 @@ export interface ReviewMark {
 	report?: string;
 }
 
+/**
+ * The wording-fix chain of a plan record (ticket #416): the last COMPLETED wording-fix
+ * pass. `round` is the analyst round the pass ran in; `findings` are the prose findings it
+ * left; `streak` counts the consecutive passes that left the SAME findings. A FULL analyst
+ * round writes NO chain — the field drops off the record and the next fix pass restarts the
+ * count. At PROSE_FIX_LIMIT the loop stops on the BLOCKED analyst path (proseFixStuck).
+ */
+export interface ProseFixChain {
+	/** The analyst round the recorded fix pass ran in. */
+	round: number;
+	/** The prose findings the pass left. */
+	findings: string[];
+	/** Consecutive passes that left the SAME findings (1 = the findings moved). */
+	streak: number;
+}
+
 export interface PlanRecord {
 	/** The analyst dispatch key (`analyst-<slug>`). */
 	key: string;
@@ -556,7 +572,7 @@ export interface PlanRecord {
 	 * number of consecutive passes that left the SAME findings. At PROSE_FIX_LIMIT the
 	 * loop stops on the BLOCKED analyst path (proseFixStuck). A full analyst round clears
 	 * it: the chain restarts with the next fix pass. */
-	proseFix?: { round: number; findings: string[]; streak: number };
+	proseFix?: ProseFixChain;
 	/** Per ticket stage, per normalised ticket title: the review of that ticket text. */
 	tickets: Record<string, Record<string, ReviewMark>>;
 	/** Per plan stage: the review of the whole plan. */
@@ -718,7 +734,7 @@ export const PROSE_FIX_LIMIT = 2;
  * The findings it names are the CURRENT prose findings — the stubborn units the BLOCKED
  * stop must name.
  */
-export function proseFixStuck(rec: PlanRecord): { findings: string[]; streak: number } | null {
+export function proseFixStuck(rec: PlanRecord): Pick<ProseFixChain, "findings" | "streak"> | null {
 	const prose = rec.prose ?? [];
 	if (prose.length === 0) return null;
 	const f = rec.proseFix;

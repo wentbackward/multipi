@@ -9,7 +9,7 @@ import { allStages, loadConfig, planRoundCounter, proseRules, resolveDecisionsPa
 import { decisionsCompact, journalEntries } from "./decision.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
-import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, proseFixStuck, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
+import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, proseFixStuck, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ProseFixChain, type ReviewMark } from "./plan.ts";
 import { countGapRows, parseLedger, renderLedgerLines, type LedgerParse } from "./ledger.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
 import { readState, updateState, updateJsonFile, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
@@ -1371,7 +1371,7 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 			// the record, and the next fix pass restarts the count. The marker is the
 			// fixPass round record: the fix counter stays honest, and the no-progress stop
 			// never miscounts a wording fix as a repeated round.
-			let proseFix: { round: number; findings: string[]; streak: number } | undefined;
+			let proseFix: ProseFixChain | undefined;
 			if (same && wordingFix) {
 				const advanced = [...prose].sort().join("\n") !== [...wordingFix].sort().join("\n");
 				proseFix = { round, findings: prose, streak: advanced ? 1 : (prev!.proseFix?.streak ?? 0) + 1 };
