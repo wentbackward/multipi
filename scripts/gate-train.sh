@@ -4,8 +4,11 @@
 # Usage: gate-train.sh <branch> [<branch> ...]          (branches in merge order)
 #
 # In the gate worktree, stacks each <remote>/<branch> on the latest <remote>/<base> in order, keeping each
-# branch's rebased head as train-<branch>. A branch already stacked on the previous one in the train replays
-# only its own commits (rebase --onto), so no branch ever carries foreign commits. Then it runs every check
+# branch's stacked head as train-<branch>. Each branch folds in as its NET DELTA — `git merge --squash`
+# against the stack, committed as ONE commit (ticket #425): the merge machinery reads the history graph,
+# never a commit replay, so a branch carrying a merge commit of the base stacks like any other, and the
+# contradictory hunks a merge commit replayed onto its own parent's line produced are gone by
+# construction. Then it runs every check
 # of .devloop.json "checks" once on the top of the stack (ticket #288): the checks that are not marked
 # `serial: true` run in PARALLEL, each keeping its own log file; heavy checks still take their slot through
 # heavy.sh, so the machine-wide slot limit and memory cap apply; a `serial: true` check runs alone, after
@@ -318,10 +321,10 @@ cd "$gate" || exit 2
 
 git fetch -q --prune "$DL_REMOTE" || dl_die "git fetch $DL_REMOTE failed"
 git rebase --abort >/dev/null 2>&1
+git merge --abort >/dev/null 2>&1
 git checkout -q --detach "$DL_REMOTE/$DL_BASE" || dl_die "cannot check out $DL_REMOTE/$DL_BASE"
 
 base_ref="$DL_REMOTE/$DL_BASE"
-previous=""
 records=""
 # The record's per-branch facts (the train record's fields 2 and 3): the remote head at
 # gate time and the stacked head. The compaction step (ticket #280) rewrites the TOP
@@ -329,17 +332,8 @@ records=""
 stack_src=()
 stack_gated=()
 
-# upstream_of BRANCH: the commit after which the branch's own commits start.
-upstream_of() {
-  if [ -n "$previous" ] && git merge-base --is-ancestor "$DL_REMOTE/$previous" "$DL_REMOTE/$1"; then
-    git rev-parse "$DL_REMOTE/$previous"
-  else
-    git merge-base "$DL_REMOTE/$1" "$DL_REMOTE/$DL_BASE"
-  fi
-}
-
 # --- codified conflict rules (ticket #134) -------------------------------------
-# The rebase step auto-resolves a conflict only when EVERY unmerged file is covered by
+# The stacking merge auto-resolves a conflict only when EVERY unmerged file is covered by
 # a deterministic rule; a single uncovered file refuses exactly as before (exit 3,
 # branch named). The rules:
 #   the resolved docs.decisions path (default docs/DECISIONS.md, ticket #274) —
@@ -518,22 +512,32 @@ resolve_decisions() {
   done
 }
 
-# stack_branch BRANCH — replay BRANCH onto $base_ref: rule-resolve fully covered
-# conflicts (logging each), refuse everything else (exit 3, branch named — the
-# original contract). $logs holds the resolved-file artifacts.
+# stack_refuse BRANCH — the exit-3 path (the original conflict contract, wording and
+# record token kept): restore the stack base, record the red train naming the branch,
+# announce, exit. A --squash merge leaves no MERGE_HEAD, so the reset IS the cancel.
+stack_refuse() {
+  local branch=$1
+  git reset -q --hard
+  git clean -qfd >/dev/null 2>&1 || true
+  git checkout -q --detach "$DL_REMOTE/$DL_BASE"
+  gate_record red "rebase-conflict-at-$branch" "$(stacked_csv)"
+  echo "TRAIN rebase conflict at $branch"
+  exit 3
+}
+
+# stack_branch BRANCH — fold BRANCH's NET DELTA into the current stack as ONE commit
+# (ticket #425): `git merge --squash` computes the branch's tree-level delta against
+# the stack through the merge machinery — the history graph, never a commit replay —
+# so a branch carrying a merge commit of the base stacks like any other. The machinery
+# stages a conflict exactly where the replay staged it, so the codified rules below
+# and the exit-3 refusal keep their contract untouched. The staged delta becomes ONE
+# commit and train-<branch> points at it. $logs holds the resolved-file artifacts.
 stack_branch() {
-  local branch=$1 advance rule file entry sb so st d unmerged unresolved refused refuse_why
+  local branch=$1 rule file entry sb so st d unmerged unresolved refused refuse_why merge_out
   local -a covered=()
-  advance=rebase
-  while :; do
-    if [ "$advance" = rebase ]; then
-      git rebase -q --onto "$base_ref" "$(upstream_of "$branch")" >/dev/null 2>&1 && return 0
-    else
-      GIT_EDITOR=true git rebase --continue >/dev/null 2>&1 && return 0
-    fi
-    advance="continue"
+  merge_out=$(git merge --squash "$DL_REMOTE/$branch" 2>&1) || {
     unmerged=$(git diff --name-only --diff-filter=U)
-    [ -n "$unmerged" ] || break
+    [ -n "$unmerged" ] || { printf '%s\n' "$merge_out"; stack_refuse "$branch"; }
     covered=()
     unresolved=""
     refused=""
@@ -551,7 +555,7 @@ stack_branch() {
       fi
       covered+=("$file|$rule|$sb|$so|$st")
     done <<<"$unmerged"
-    [ -z "$unresolved" ] || break
+    [ -z "$unresolved" ] || stack_refuse "$branch"
     d=$logs/rebase-auto-$(enc_name "$branch").d
     mkdir -p "$d"
     for entry in "${covered[@]}"; do
@@ -593,21 +597,23 @@ stack_branch() {
     if [ -n "$refused" ]; then
       rm -rf "$d"
       printf 'auto-resolve refused: %s (%s)\n' "$refused" "$refuse_why"
-      break
+      stack_refuse "$branch"
     fi
     rm -rf "$d"
-    if git diff --cached --quiet; then
-      # The resolution reproduces the current state: the commit is empty — skip it.
-      GIT_EDITOR=true git rebase --skip >/dev/null 2>&1 && return 0
-    else
-      continue
-    fi
-  done
-  git rebase --abort >/dev/null 2>&1
-  git checkout -q --detach "$DL_REMOTE/$DL_BASE"
-  gate_record red "rebase-conflict-at-$branch" "$(stacked_csv)"
-  echo "TRAIN rebase conflict at $branch"
-  exit 3
+  }
+  if git diff --cached --quiet; then
+    # The net delta is empty — the stack already carries the branch: no commit, and
+    # any resolved conflict state is dropped with the reset.
+    git reset -q --hard
+    git clean -qfd >/dev/null 2>&1 || true
+  else
+    # Fail CLOSED (review #425): a failing commit (pre-commit hook, missing identity)
+    # must refuse the train here — falling through would force train-<branch> onto the
+    # PREVIOUS head, run checks on the dirty staged tree, and could record a green
+    # train naming a gated head that lacks the branch.
+    git commit -q -m "stack: $branch as one net-delta commit (gate step)" || stack_refuse "$branch"
+  fi
+  git branch -q -f "train-$branch" HEAD
 }
 
 # --- the maintenance lane's provenance (ticket #283) --------------------------------------
@@ -636,12 +642,10 @@ for branch in "$@"; do
     dl/maint-*) check_maint_provenance "$branch" ;;
   esac
   source_head=$(git rev-parse "$DL_REMOTE/$branch")
-  git branch -q -f "train-$branch" "$source_head"
-  git checkout -q "train-$branch"
+  git checkout -q --detach "$base_ref"
   stacked+=("$branch")
   stack_branch "$branch"
   base_ref="train-$branch"
-  previous=$branch
   stack_src+=("$source_head")
   stack_gated+=("$(git rev-parse HEAD)")
   echo "stacked $branch -> $(git rev-parse --short HEAD)"
@@ -790,8 +794,8 @@ num_canon() {
 
 # ledger_owner_branch -> the topmost train branch whose OWN stacked range touched the
 # ledger (the branch a ledger failure names — the one most recently responsible for the
-# ledger's current shape); nothing when no branch in the train touched it. Stacking replays
-# each branch onto the previous train head, so a branch's FULL range from the base also
+# ledger's current shape); nothing when no branch in the train touched it. Stacking commits each branch's
+# net delta on the previous train head, so a branch's FULL range from the base also
 # contains every branch below it: a topmost-first full-range scan always blamed the TOPMOST
 # branch whenever ANY branch touched the ledger (review-189 MUST FIX — an innocent bystander
 # was named for a lower branch's edit). The owner is decided per-branch range:
@@ -992,7 +996,7 @@ for r in rows:
   # conflict (the hunks never touch, the union never runs): one branch deletes a row, another
   # branch's move hunk re-adds it elsewhere and the train carries the deleted row; or opposing
   # moves leave TWO copies of one row. The chain is the stack itself: S_0 = the base ledger
-  # (an empty snapshot when absent — nothing to delete from), S_i = the rebased head of the
+  # (an empty snapshot when absent — nothing to delete from), S_i = the stacked head of the
   # i-th stacked branch, S_n = the train's own file; branch i's OWN range is S_{i-1}..S_i —
   # never the cumulative base..train-top, which hides a per-branch deletion whenever the
   # train ends up carrying the row again. The verdicts live in extension/src/ledger-train.ts
@@ -1619,8 +1623,8 @@ if [ -n "$all_green" ]; then
   trains_dir=$(dl_trains_dir)
   mkdir -p "$trains_dir"
   # The BASE, not a train branch: the stacking loop leaves base_ref pointing at the LAST
-  # train branch (stack_branch's rebase target) — reading it here would key the entry on
-  # the stacked train's tip. The worktree is detached at the base right above.
+  # train branch (the train-<branch> ref stack_branch writes) — reading it here would
+  # key the entry on the stacked train's tip. The worktree is detached at the base right above.
   base_oid=$(git rev-parse "$DL_REMOTE/$DL_BASE")
   entry="$trains_dir/$(date +%s%3N)-$(dl_train_sig "$base_oid" "$(stacked_csv)").txt"
   awk -v b="$base_oid" 'NF {print $0, b}' <<<"$records" >"$entry.tmp.$$" && mv "$entry.tmp.$$" "$entry"
