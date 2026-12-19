@@ -514,8 +514,15 @@ function withCapturedWarn(fn: () => void): string[] {
 	return warns;
 }
 
-test("loadConfig: an absent prose block is ON with the §2/§7.4 defaults", () => {
+test("loadConfig: an absent prose block parses to OFF — lint is opt-in (#417)", () => {
 	const fx = makeFixture("{}");
+	try {
+		assert.equal(loadConfig(fx.repo)?.prose, false, "the directive: an absent block leaves the prose lint off");
+	} finally { fx.cleanup(); }
+});
+
+test("loadConfig: an explicit empty prose block opts in with the §2/§7.4 defaults (#417)", () => {
+	const fx = makeFixture('{"prose": {}}');
 	try {
 		assert.deepEqual(loadConfig(fx.repo)?.prose, {
 			maxSentenceWords: 25,

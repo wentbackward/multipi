@@ -240,7 +240,7 @@ const PROSE_FINDINGS_BODY = [
 ].join("\n\n");
 
 test("dispatch(implementer) warns on the ticket body's prose findings and shows at most the first five (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -290,7 +290,7 @@ test("dispatch(implementer) proceeds despite the findings: the child spawns and 
 });
 
 test("dispatch(implementer) adds no warning line to a clean ticket body (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -317,6 +317,22 @@ test("dispatch(implementer) never warns while prose is switched off (prose: fals
 	} finally { fx.cleanup(); }
 });
 
+test("dispatch(implementer) never warns while the config carries no prose block — lint is opt-in (#417)", async () => {
+	// Regression prevented: the default flipping back ON at the dispatch lint — a ticket
+	// body under the new default must dispatch with no WARNING, findings or not.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Findings ignored by the new default", PROSE_FINDINGS_BODY);
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		const t = textOf(res);
+		assert.equal(res.isError ?? false, false, `the absent block never refuses:\n${t}`);
+		assert.ok(t.includes(`DISPATCHED implementer #${n}`), t);
+		assert.ok(!t.includes("WARNING"), `an absent prose block never warns, findings or not:\n${t}`);
+	} finally { fx.cleanup(); }
+});
+
 /** Clean filler: blank-line-separated short sentences, none flagged by the lint.
  * Padding that keeps a huge body's linted window free of findings. */
 function cleanFiller(minChars: number): string {
@@ -331,7 +347,7 @@ function cleanFiller(minChars: number): string {
 }
 
 test("dispatch(implementer) lints only the first 16384 characters of a huge body and says so (#209)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", prose: {}, checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -1707,13 +1723,15 @@ async function analystPlanLint(extraConfig: Record<string, unknown>): Promise<st
 	} finally { fx.cleanup(); }
 }
 
-test("dispatch(analyst) lints the plan with the configured prose block; prose: false silences the findings (#205)", async () => {
-	// the default block is ON: the two banned terms of the Why line are lint errors
+test("dispatch(analyst) lints the plan with an opted-in prose block; the absent block and prose: false silence the findings (#417)", async () => {
+	// An explicit block opts in: the two banned terms of the Why line are lint errors
 	// naming the ticket, each quoting the whole sentence
 	const msg = 'ticket "Widget": line 3 banned-word: Why: the widget is very robust.';
 	// the two banned terms of one sentence share the line, rule and quote: they group,
 	// and each carries the #209 [hit i/m] marker (review-205 nit)
-	assert.deepEqual(await analystPlanLint({}), [`${msg} [hit 1/2]`, `${msg} [hit 2/2]`]);
+	assert.deepEqual(await analystPlanLint({ prose: {} }), [`${msg} [hit 1/2]`, `${msg} [hit 2/2]`]);
+	// the absent block is the new default OFF (#417): the same plan lints green
+	assert.deepEqual(await analystPlanLint({}), [], "an absent prose block leaves the plan lint off");
 	// `prose: false` removes the rule at the call site: the same plan lints green
 	assert.deepEqual(await analystPlanLint({ prose: false }), []);
 });

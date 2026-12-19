@@ -1041,8 +1041,9 @@ git ls-remote --exit-code origin feat/11-probe >/dev/null 2>&1 &&
 # docs/ path, and the skip under an UNDETERMINABLE journal path (#294); plus the
 # doubly-broken-config leg naming the resolver cause, never the fallback warning
 # (review-292 folded into #294). The first two
-# legs run on the DEFAULT config (no `prose` key — spec §2's default is ON), the state the
-# gate finds in the wild; the off leg commits its own config on its branch (the fixture
+# legs run on the fixture config's explicit `prose: {}` opt-in — #417 flipped the
+# default to OFF, so an absent block no longer carries the check the legs pin; the
+# off leg commits its own config on its branch (the fixture
 # checks the gated branch out in the main worktree — the config readers resolve the
 # main-root working tree, the scenario section's rule).
 if ! command -v node >/dev/null 2>&1; then
@@ -1507,7 +1508,8 @@ else
   ],
   "heavy": {"slots": 2, "port_env": "SMOKE_PORT", "port_base": 9100, "port_step": 10, "poll_seconds": 1},
   "vars": {"sandbox": "alpha"},
-  "docs": {"decisions": "models/{{sandbox}}/docs/DECISIONS.md"}
+  "docs": {"decisions": "models/{{sandbox}}/docs/DECISIONS.md"},
+  "prose": {}
 }
 EOF
   # The custom journal on main (the base blob the check reads): two clean entries.

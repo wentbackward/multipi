@@ -613,7 +613,7 @@ else
   printf 'First line is clean prose here.\n%s\n' "$BADLINE" >prose-fixture.md
   git add prose-fixture.md && git commit -q -m "test: the prose lint fixture (Refs #204)"
   cp .devloop.json "$work/.smoke-prose-backup"
-  printf '{}' >.devloop.json # the defaults: prose ON, 25/6, the §1 banned list
+  printf '{"prose": {}}' >.devloop.json # the explicit opt-in (#417): prose ON, 25/6, the §1 banned list
   # Whole-file lint: the bad sentence is line 2 — long-sentence AND banned-word.
   out=$(bash "$plugin/scripts/prose-lint.sh" prose-fixture.md 2>&1); rc=$?
   expect "prose-lint exits 1 on findings" "1" "$rc"
