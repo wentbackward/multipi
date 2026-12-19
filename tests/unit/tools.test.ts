@@ -2987,6 +2987,33 @@ test("a required review stage with no record: devloop_gate refuses with stage-pe
 	} finally { fx.cleanup(); }
 });
 
+test("a ticketless lane branch never reads stage-pending; the same paths on a feat/<n> branch still refuse (#402)", async () => {
+	const fx = makeFixture(STAGE_CFG({}, { checks: [{ name: "unit", command: "true", heavy: false }] }));
+	setupEnv(fx);
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		// A synthetic ticketless ledger-lane branch whose diff touches the configured stage's paths.
+		pushBranch(fx, "dl/ledger-demo-1", "page.css");
+		const lane = await call(ctx, "devloop_gate", { branches: ["dl/ledger-demo-1"] });
+		assert.equal(lane.isError ?? false, false, textOf(lane));
+		assert.match(textOf(lane), /GATE GREEN/, textOf(lane));
+		assert.ok(!textOf(lane).includes("stage-pending"), textOf(lane));
+		// The same paths on a ticket branch: the stage still binds and the gate still refuses.
+		const { branch } = deliveredTicket(fx, ctx, "Style the page", "other.css");
+		const feat = await call(ctx, "devloop_gate", { branches: [branch] });
+		assert.equal(feat.isError, true);
+		assert.match(textOf(feat), /GATE REFUSED — stage-pending/);
+		assert.ok(textOf(feat).includes(`${branch}: design (pending)`), textOf(feat));
+		// In one train: the lane branch contributes no pending line; the refusal names only the ticket branch.
+		const train = await call(ctx, "devloop_gate", { branches: ["dl/ledger-demo-1", branch] });
+		assert.equal(train.isError, true);
+		assert.match(textOf(train), /GATE REFUSED — stage-pending/);
+		assert.ok(textOf(train).includes(`${branch}: design (pending)`), textOf(train));
+		assert.ok(!textOf(train).includes("dl/ledger-demo-1:"), textOf(train));
+	} finally { fx.cleanup(); }
+});
+
 test("stage APPROVE for the current content: the gate proceeds; a new commit on a judged file: it refuses again", async () => {
 	const fx = makeFixture(STAGE_CFG({}));
 	setupEnv(fx);
