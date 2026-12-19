@@ -54,6 +54,12 @@ You are not watched: nobody nudges you. The only feedback you get is from your o
   from the ticket, or two conflicting requirements. Everything else is a problem to solve. Log it
   through scripts/decision.sh and move on.
 
+## Digest
+Every report opens with a fixed `## Digest` block. It carries the verdict line, at most
+six findings one line each, and the record pointers: branch, head commit, report path.
+A reader routes on the digest; the body serves whoever needs it. The digest never
+moves the report's terminal line.
+
 ## Reporting
 Short and factual: branch + head commit; tests added (which criterion each covers); commands run with
 results; decisions recorded; anything left open; "## Questions" (may say "none"). Then EXACTLY one final

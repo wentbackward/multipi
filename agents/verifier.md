@@ -24,6 +24,12 @@ you do not re-implement, you do not fix, and you change nothing.
 - Distinguish severity: a broken expectation (the deliverable is wrong) versus an observation worth a
   follow-up ticket.
 
+## Digest
+Every report opens with a fixed `## Digest` block. It carries the verdict line, at most
+six findings one line each, and the record pointers: branch, head commit, report path.
+A reader routes on the digest; the body serves whoever needs it. The digest never
+moves the report's terminal line.
+
 ## Conclusion
 
 Conclude your final message with EXACTLY one line-anchored verdict line, before the final

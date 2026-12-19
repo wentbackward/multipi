@@ -206,16 +206,14 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   extension), run the format command with `{file}` substituted.
 - **Compaction deferral** (ticket #405, `session_before_compact`): auto-compaction can fire
   mid-wave while the orchestrator loads reports. The extension cancels a threshold-triggered
-  compaction when dispatch children run AND the projected context
-  (`preparation.tokensBefore`) sits strictly below the hard ceiling. The ceiling is the
-  context window minus `COMPACTION_HARD_RESERVE`, a named 32768-token constant in
-  `extension/src/compaction.ts`. At or above the ceiling compaction proceeds regardless. At
-  the wake boundary (no children running) the hook allows — the convenient idle-adjacent
-  moment. A manual `/compact` and an overflow-recovery compaction are never cancelled;
-  provider overflow recovery stays the backstop. An unknown context window fails open
-  (allow). The compaction THRESHOLD itself is untouched — this owns cancellation timing only.
-  The decision function is pure (`decideCompaction`) and node-testable; the registration pin
-  rides tests/unit/index.test.ts.
+  compaction when dispatch children run AND the projected context (`preparation.tokensBefore`)
+  sits strictly below the hard ceiling. The ceiling is the context window minus
+  `COMPACTION_HARD_RESERVE`, a named 32768-token constant in `extension/src/compaction.ts`; at
+  or above it compaction proceeds regardless. At the wake boundary (no children running) the
+  hook allows — the convenient idle-adjacent moment. A manual `/compact` and an
+  overflow-recovery compaction are never cancelled; provider overflow recovery stays the
+  backstop. An unknown context window fails open; the pure `decideCompaction` function is
+  node-testable, and the THRESHOLD itself is untouched — this owns cancellation timing only.
 - **Child isolation**: `spawnPi` stamps `MULTIPI_CHILD=1` in the child env; the extension
   registers NOTHING (no tools, no hooks) for such a process — with one exception: a child of a
   guarded role loads the guard-only extension (next bullet). Children are executors; only the
@@ -658,6 +656,16 @@ implementer / scenario-writer / analyst / verifier end `STATUS: DONE` or
 finished run, and the TOOL decides APPROVE / CHANGES from a rubric and a threshold
 (`score.ts`: every rubric item at or above the threshold, default 0.7; a missing item counts
 as 0; an invalid line is a failed run).
+
+**Digest-first reports (ticket #405).** Every report a prose role sends the orchestrator opens
+with a fixed `## Digest` block. It carries the verdict line, at most six findings one line each,
+and the record pointers: branch, head commit, report path. The orchestrator reads the digest
+first. A full read happens only for a CHANGES verdict, or when routing needs the body. Full text
+attaches to tickets from disk (`verify-brief.sh report`); it is never re-typed into context. The
+digest never moves the terminal line — the STATUS/VERDICT contract above stands.
+
+The five prose roles carry the rule in their prompts. The two JSON-contract roles
+(plan-reviewer, scenario-judge) keep their pinned final line and carry no digest.
 
 **The STATUS line is a claim; the work decides.** The tool takes the LAST line of the report
 that is a whole STATUS line: exactly `STATUS: DONE`, or `STATUS: BLOCKED — <reason>` with a

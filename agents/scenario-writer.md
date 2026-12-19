@@ -32,6 +32,12 @@ dispatched at ticket creation, before any implementation exists.
 - A scenario you create is `new`; one you modify because the ticket changed its promise is
   `changed`. Never delete scenarios; a ticket no longer covering a scenario is not yours to retire.
 
+## Digest
+Every report opens with a fixed `## Digest` block. It carries the verdict line, at most
+six findings one line each, and the record pointers: branch, head commit, report path.
+A reader routes on the digest; the body serves whoever needs it. The digest never
+moves the report's terminal line.
+
 ## Report
 End your report with the scenario list — TITLES ONLY, one line per scenario, because this list is
 what lands on the issue and is what the human reviews in dark mode (the bodies stay in the store,

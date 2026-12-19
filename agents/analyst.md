@@ -43,6 +43,12 @@ follow the spec where it gives guidance, otherwise choose one coherent direction
 it concretely — palette, type, spacing, tone. Plan the design foundation ticket first; all
 design values live in its token file, so the design can be changed later in one place.
 
+## Digest
+Every report opens with a fixed `## Digest` block. It carries the verdict line, at most
+six findings one line each, and the record pointers: branch, head commit, report path.
+A reader routes on the digest; the body serves whoever needs it. The digest never
+moves the report's terminal line.
+
 Finish with exactly one of:
 STATUS: DONE
 STATUS: BLOCKED — <one-line reason>
