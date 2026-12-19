@@ -3499,6 +3499,31 @@ test("plan loop: two stubborn wording-fix passes stop on the BLOCKED path naming
 	} finally { fx.cleanup(); }
 });
 
+test("plan loop: a required stage's CHANGES outranks the prose red — the re-dispatch is a FULL round carrying the findings, never the wording-fix brief (#416)", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_GOOD); // round 1: green
+		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		// round 2: the rewrite keeps the CHANGES-reviewed ticket byte-identical and adds
+		// a prose red on the OTHER ticket — the review debt and the prose debt coexist.
+		const redBlock = planTicket("List notes", "Store notes").replace("Why: it is needed.", LONG_WHY);
+		const RED_ELSEWHERE = PLAN_GOOD.replace(planTicket("List notes", "Store notes"), redBlock);
+		await runAnalyst(fx, ctx, RED_ELSEWHERE);
+		const taskFile = path.join(fx.dir, "task.txt");
+		process.env.FAKE_PI_ECHO_TASK = taskFile;
+		try {
+			await runAnalyst(fx, ctx, RED_ELSEWHERE); // round 3: the FULL round, not the fix pass
+		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
+		const task = readFileSync(taskFile, "utf8");
+		assert.match(task, /## Plan round 3\/15/);
+		assert.ok(!task.includes("## Wording fix"), "the review debt owns the round");
+		assert.ok(task.includes("stage-ticket-review-t1.md"), "the outstanding report path rides the brief");
+		assert.ok(task.includes("long-sentence"), "the prose findings ride the round brief too");
+		assert.equal(readPlanRecord(ctx.stateDir)!.proseFix, undefined, "a full round never fabricates a fix chain");
+	} finally { fx.cleanup(); }
+});
+
 // --- the unreadable docs entries at the plan-loop call sites (review-191 rounds 2-3) ---
 // The silent-skip shape this ticket refuses for the unparseable ledger: a docs entry that
 // RESOLVES but cannot be read contributed its empty result silently — the PRD leg emptied

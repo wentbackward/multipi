@@ -1361,15 +1361,14 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 			const round = same ? prev.round + 1 : 1;
 			// The wording-fix chain (ticket #416): a pass that ran finalises the chain —
 			// findings equal to the ones it was given bump the streak, moved findings reset
-			// it; a FULL round clears the chain (the next pass restarts it). The marker is
-			// the fixPass round record: the fix counter stays honest, and the no-progress
-			// stop never miscounts a wording fix as a repeated round.
-			let proseFix = prev?.proseFix;
+			// it. A FULL round (or a different plan) writes NO chain: the field drops off
+			// the record, and the next fix pass restarts the count. The marker is the
+			// fixPass round record: the fix counter stays honest, and the no-progress stop
+			// never miscounts a wording fix as a repeated round.
+			let proseFix: { round: number; findings: string[]; streak: number } | undefined;
 			if (same && wordingFix) {
 				const advanced = [...prose].sort().join("\n") !== [...wordingFix].sort().join("\n");
 				proseFix = { round, findings: prose, streak: advanced ? 1 : (prev!.proseFix?.streak ?? 0) + 1 };
-			} else if (same && !wordingFix) {
-				proseFix = undefined;
 			}
 			return {
 				key,
@@ -1675,11 +1674,14 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		// accepted — the brief carries what it owes. A different source starts a new plan.
 		const prevPlan = reconcilePlanRecord(ctx, state).rec;
 		const sameSource = prevPlan && prevPlan.key === key && prevPlan.state === "drafted" && prevPlan.sourceSha === planSourceSha(ctx, params.spec, params.focus);
-		// Ticket #416: a prose-only red is a WORDING-FIX pass, not a new round — the brief
-		// quotes the findings and keeps everything else byte-stable. A structural red takes
-		// the full round mission, which now also carries the prose findings so one rewrite
-		// can clear everything at once.
-		const fixMode = !!sameSource && prevPlan !== null && prevPlan.lint.length === 0 && (prevPlan.prose?.length ?? 0) > 0;
+		// Ticket #416: the dispatch routes on the SAME decision the loop reports — the next
+		// step of the record. A prose-only red with NO review debt is a WORDING-FIX pass:
+		// the brief quotes the findings and keeps everything else byte-stable. A structural
+		// red OR a required stage's CHANGES takes the full round mission (nextPlanStep's
+		// order), which now also carries the prose findings so one rewrite can clear
+		// everything at once — the review debt is never swallowed by a fix pass.
+		const prevStep = sameSource && prevPlan ? nextPlanStep(prevPlan, planOf(prevPlan), planStagesOf(ctx)) : undefined;
+		const fixMode = prevStep?.kind === "prose-fix";
 		const round = sameSource && !fixMode
 			? { round: prevPlan!.round + 1, maxRounds: ctx.cfg.plan.maxRounds, lint: prevPlan!.lint, reports: outstandingPlanFindings(prevPlan!, planOf(prevPlan!)), prose: prevPlan!.prose ?? [] }
 			: undefined;
