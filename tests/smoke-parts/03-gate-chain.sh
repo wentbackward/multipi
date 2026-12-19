@@ -2217,7 +2217,8 @@ rc=$?
 echo "$out"
 expect "merge-train merges the green train in order" "0" "$rc"
 git fetch -q origin
-expect "origin main has both squash commits, in order" "feat: other file (#2)|feat: second line (#1)" \
+expect "origin main has both squash commits, in order" \
+  "feat: other file (#2) (#$(cat "$FAKE_GH_DIR/feat_2-second.number"))|feat: second line (#1) (#$(cat "$FAKE_GH_DIR/feat_1-first.number"))" \
   "$(git log --format=%s -2 origin/main | paste -sd'|')"
 git ls-remote --exit-code origin feat/1-first >/dev/null 2>&1 && fail "merged branch not deleted" ||
   pass "merged branches are deleted on origin"
@@ -2307,7 +2308,8 @@ expect "the pending branch's train ref survived the interruption" \
 [ -n "$(tref feat/10-a)" ] && pass "the lower branch's train ref is still load-bearing" ||
   fail "the lower branch's train ref was deleted although stacked branches were pending"
 git fetch -q origin
-expect "the first branch really reached origin/main" "feat: a10.txt (#10)" \
+expect "the first branch really reached origin/main" \
+  "feat: a10.txt (#10) (#$(cat "$FAKE_GH_DIR/feat_10-a.number"))" \
   "$(git log --format=%s -1 origin/main)"
 
 # Resume WITHOUT re-gating: only the pending branch, same order.
@@ -2316,7 +2318,8 @@ out=$(bash "$plugin/scripts/merge-train.sh" feat/10-b 2>&1)
 rc=$?
 echo "$out"
 expect "an interrupted train resumes without re-gating" "0" "$rc"
-expect "origin main carries both squashes, in gate order" "feat: b10.txt (#10)|feat: a10.txt (#10)" \
+expect "origin main carries both squashes, in gate order" \
+  "feat: b10.txt (#10) (#$(cat "$FAKE_GH_DIR/feat_10-b.number"))|feat: a10.txt (#10) (#$(cat "$FAKE_GH_DIR/feat_10-a.number"))" \
   "$(git log --format=%s -2 origin/main | paste -sd'|')"
 [ ! -f "$work/home/project/train-green.txt" ] && pass "the resume consumed the green record" ||
   fail "green record still present after the resumed merge"

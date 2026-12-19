@@ -191,7 +191,9 @@ test("P5 acceptance: the full train (dispatch -> review -> gate -> merge) runs z
 		assert.ok(existsSync(callsLog), "the fake tracker's calls.log exists (its gh calls were served)");
 		const calls = readFileSync(callsLog, "utf8");
 		assert.match(calls, /^gh repo=\S* issue create Train ticket zero deny$/m, "the train's issue create reached the fake gh, not the real one");
-		assert.match(calls, /^gh repo=\S* pr merge \S+ --squash --match-head-commit [0-9a-f]{40}$/m, "the merge's pr merge reached the fake gh, not the real one");
+		// The --subject tail (ticket #430) is merge-train's composed squash subject; the pin
+		// still identifies the merge call and its head-match shape.
+		assert.match(calls, /^gh repo=\S* pr merge \S+ --squash --match-head-commit [0-9a-f]{40}( --subject .*)?$/m, "the merge's pr merge reached the fake gh, not the real one");
 
 		// THE ACCEPTANCE ASSERTIONS on the audit log: zero unexpected denies (and no asks —
 		// an ask would have blocked the train anyway), and the merge's pass is PROVEN to be
