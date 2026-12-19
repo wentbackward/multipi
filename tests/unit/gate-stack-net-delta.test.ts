@@ -8,12 +8,15 @@
 //   2. a plain stale-base branch (never merged the base) must keep stacking — the
 //      net-delta shape must not regress the ordinary case;
 //   3. the decisions-journal chronological union must keep auto-resolving an
-//      interleaved journal on top of the new stacking shape.
+//      interleaved journal on top of the new stacking shape;
+//   4. the net-delta commit failing (a pre-commit hook that exits 1, a missing
+//      identity) must REFUSE the train — never a green record naming a gated head
+//      that lacks the branch, never the train ref forced back onto the previous head.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -207,6 +210,59 @@ test("the journal union auto-resolve still resolves an interleaved journal", (t)
 			"the resolved journal must be the chronological union",
 		);
 		t.diagnostic("journal union resolved on the net-delta stack");
+	} finally {
+		drop(root);
+	}
+});
+
+test("a failing net-delta commit refuses the train — never a false green", (t) => {
+	const root = mkdtempSync(path.join(tmpdir(), "r425-hook-"));
+	try {
+		const { project, env } = gateEnv(root);
+		writeFileSync(path.join(project, "hooked.txt"), "before\n");
+		run(["git", "add", "hooked.txt"], project, env);
+		run(["git", "commit", "-q", "-m", "chore: hook fixture"], project, env);
+		run(["git", "push", "-q", "origin", "main"], project, env);
+		run(["git", "checkout", "-q", "-b", "feat/425-hook", "origin/main"], project, env);
+		writeFileSync(path.join(project, "hooked.txt"), "after\n");
+		run(["git", "commit", "-q", "-am", "feat: hooked work (Refs #425)"], project, env);
+		run(["git", "push", "-q", "-u", "origin", "feat/425-hook"], project, env);
+		run(["git", "checkout", "-q", "main"], project, env);
+
+		// A pre-commit hook that exits 1: the gate's net-delta commit MUST fail. Installed
+		// after every fixture commit, so only the gate's own commit trips it.
+		const hook = path.join(project, ".git", "hooks", "pre-commit");
+		mkdirSync(path.dirname(hook), { recursive: true });
+		writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+		chmodSync(hook, 0o755);
+
+		const baseHead = spawnSync("git", ["rev-parse", "origin/main"], { cwd: project, env, encoding: "utf8" }).stdout?.trim();
+		const res = gate(project, env, "feat/425-hook");
+
+		// The refuse contract: rc 3, the pinned token, and NO green record anywhere.
+		assert.equal(
+			res.rc,
+			3,
+			`a failing net-delta commit must refuse the train with rc 3 — got rc ${res.rc}:\n${res.out}`,
+		);
+		assert.match(res.out, /TRAIN rebase conflict at feat\/425-hook/);
+		assert.doesNotMatch(res.out, /TRAIN GREEN/);
+		const home = env.MULTIPI_HOME as string;
+		const last = readFileSync(path.join(home, path.basename(project), "gate-last.txt"), "utf8");
+		assert.match(last, /^result=red \S* detail=rebase-conflict-at-feat\/425-hook/m, `the record must be red:\n${last}`);
+		// The train ref must never be forced onto the previous head (the base): either it
+		// was not written, or it is not the base oid. On a commit failure the old fall-through
+		// forced it to the base and ran checks on the dirty staged tree.
+		const trainRef = spawnSync("git", ["rev-parse", "-q", "--verify", "train-feat/425-hook"], {
+			cwd: project,
+			env,
+			encoding: "utf8",
+		});
+		assert.ok(
+			trainRef.status !== 0 || trainRef.stdout.trim() !== baseHead,
+			`the train ref must never sit on the previous head (${baseHead}):\n${res.out}`,
+		);
+		t.diagnostic("failing net-delta commit refused the train");
 	} finally {
 		drop(root);
 	}
