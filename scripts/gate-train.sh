@@ -607,7 +607,11 @@ stack_branch() {
     git reset -q --hard
     git clean -qfd >/dev/null 2>&1 || true
   else
-    git commit -q -m "stack: $branch as one net-delta commit (gate step)"
+    # Fail CLOSED (review #425): a failing commit (pre-commit hook, missing identity)
+    # must refuse the train here — falling through would force train-<branch> onto the
+    # PREVIOUS head, run checks on the dirty staged tree, and could record a green
+    # train naming a gated head that lacks the branch.
+    git commit -q -m "stack: $branch as one net-delta commit (gate step)" || stack_refuse "$branch"
   fi
   git branch -q -f "train-$branch" HEAD
 }
@@ -992,7 +996,7 @@ for r in rows:
   # conflict (the hunks never touch, the union never runs): one branch deletes a row, another
   # branch's move hunk re-adds it elsewhere and the train carries the deleted row; or opposing
   # moves leave TWO copies of one row. The chain is the stack itself: S_0 = the base ledger
-  # (an empty snapshot when absent — nothing to delete from), S_i = the rebased head of the
+  # (an empty snapshot when absent — nothing to delete from), S_i = the stacked head of the
   # i-th stacked branch, S_n = the train's own file; branch i's OWN range is S_{i-1}..S_i —
   # never the cumulative base..train-top, which hides a per-branch deletion whenever the
   # train ends up carrying the row again. The verdicts live in extension/src/ledger-train.ts
@@ -1619,8 +1623,8 @@ if [ -n "$all_green" ]; then
   trains_dir=$(dl_trains_dir)
   mkdir -p "$trains_dir"
   # The BASE, not a train branch: the stacking loop leaves base_ref pointing at the LAST
-  # train branch (stack_branch's rebase target) — reading it here would key the entry on
-  # the stacked train's tip. The worktree is detached at the base right above.
+  # train branch (the train-<branch> ref stack_branch writes) — reading it here would
+  # key the entry on the stacked train's tip. The worktree is detached at the base right above.
   base_oid=$(git rev-parse "$DL_REMOTE/$DL_BASE")
   entry="$trains_dir/$(date +%s%3N)-$(dl_train_sig "$base_oid" "$(stacked_csv)").txt"
   awk -v b="$base_oid" 'NF {print $0, b}' <<<"$records" >"$entry.tmp.$$" && mv "$entry.tmp.$$" "$entry"
