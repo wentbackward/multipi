@@ -1480,8 +1480,13 @@ then launches together, each with its own log. The log name folds the check's in
 check still takes its slot through `heavy.sh`, so the machine-wide `heavy.slots` limit holds.
 Light checks run at once.
 
-Rebase stacking auto-resolves a conflict only when EVERY unmerged file is covered by a
-codified rule. The rules: `decisions-chronological-union` on the journal,
+The stack folds each branch in as its NET DELTA: `git merge --squash` of the branch
+against the stack, committed as ONE commit (ticket #425). The merge machinery reads the
+history graph, never a commit replay, so a branch carrying a merge commit of the base
+stacks like any other — the contradictory hunks a merge commit replayed onto its own
+parent's line produced are gone by construction. The machinery stages a conflict exactly
+where the old replay staged it, and auto-resolve behaves as before: only when EVERY
+unmerged file is covered by a codified rule. The rules: `decisions-chronological-union` on the journal,
 `ledger-row-union` on the ledger, `smoke-additive-both` on `tests/smoke.sh` and
 `tests/smoke-parts/*`. Ticket #326 extends the smoke rule to the split's part directory:
 two smoke-area branches each adding parts collide on the shared manifest. The union keeps
