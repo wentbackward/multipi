@@ -12,7 +12,8 @@
 #                  or changes against <base>; a sentence counts as changed when any
 #                  of its lines changed (spec §3).
 #
-# Exit codes: 0 clean (or `prose: false` — the only off-switch, which checks nothing)
+# Exit codes: 0 clean (or prose off — an absent block or `prose: false`, #417; the check
+#             runs nothing)
 #             1 findings (one `<file>:<line>: <rule>: <quote>` line per finding)
 #             2 usage or config (bad arguments, no config, no node, no engine)
 set -u

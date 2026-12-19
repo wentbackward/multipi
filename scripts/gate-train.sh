@@ -673,13 +673,13 @@ failures=""
 # merge-train replays and merges it with the last branch — the compaction reaches
 # main without a ticket, ever.
 #
-# The arms mirror the decisions step's: `prose: false` removes the step entirely (no
-# line, no log file); an undeterminable journal path leaves the train to the decisions
-# check, which reddens fail-closed; a missing journal has nothing to compact. A
-# MALFORMED trigger is a NOTE, never a failure: the over/under call is undeterminable,
-# so the step suspends with one line and the train proceeds (a warning-riding config
-# still gates — the #292/#294 posture). A FAILED compaction is the opposite: fail
-# closed, `compact` joins the failing list.
+# The arms mirror the decisions step's: prose off (#417: an absent block or `prose: false`)
+# removes the step entirely (no line, no log file); an undeterminable journal path leaves
+# the train to the decisions check, which reddens fail-closed; a missing journal has
+# nothing to compact. A MALFORMED trigger is a NOTE, never a failure: the over/under call
+# is undeterminable, so the step suspends with one line and the train proceeds (a
+# warning-riding config still gates — the #292/#294 posture). A FAILED compaction is the
+# opposite: fail closed, `compact` joins the failing list.
 #
 # run_compact_step — the step body; its lines go to stdout (the caller tees them to
 # the log AND the gate output). rc 0 = done, within the trigger, or suspended; rc 1 = red.
@@ -729,7 +729,10 @@ run_compact_step() {
   return 0
 }
 
-if [ "$(cfg prose '')" != false ] && [ "$DECISIONS_MODE" = active ]; then
+# prose off (#417: an absent block or `prose: false`) removes the step; the raw config
+# read answers "" for an absent block, "false" for the explicit switch, the block's JSON
+# otherwise — only a non-empty, non-false answer runs the step.
+if [ -n "$(cfg prose '')" ] && [ "$(cfg prose '')" != false ] && [ "$DECISIONS_MODE" = active ]; then
   compact_pre=$(git rev-parse HEAD)
   compact_out=$(run_compact_step 2>&1)
   compact_rc=$?
