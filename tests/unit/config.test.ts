@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { loadConfig, parseRolesBlock, resolveState, scenariosOn, resolvePaths, repoSlugFromRemote } from "../../extension/src/config.ts";
+import { COMPACTION_HARD_RESERVE } from "../../extension/src/compaction.ts";
 import { DEFAULT_BANNED } from "../../extension/src/prose.ts";
 import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
 
@@ -106,6 +107,45 @@ test("gate.train_max sets the train bound: default 3, an explicit positive integ
 	} finally {
 		console.warn = origWarn;
 		def.cleanup(); explicit.cleanup(); zero.cleanup(); str.cleanup(); malformed.cleanup();
+	}
+});
+
+test("compaction block: defaults are defer-on and the 32768 reserve; explicit values win (#408)", () => {
+	// Regression guard (#408): the #405 timing becomes an operator choice; an
+	// absent block must behave EXACTLY like the hardcoded #405 behaviour.
+	const def = makeFixture("{}");
+	const explicit = makeFixture('{"compaction": {"defer_mid_wave": false, "hard_reserve": 8192}}');
+	try {
+		assert.deepEqual(loadConfig(def.repo)?.compaction, { deferMidWave: true, hardReserve: COMPACTION_HARD_RESERVE });
+		assert.deepEqual(loadConfig(explicit.repo)?.compaction, { deferMidWave: false, hardReserve: 8192 });
+	} finally { def.cleanup(); explicit.cleanup(); }
+});
+
+test("compaction values: an invalid hard_reserve or defer_mid_wave warns and falls back; a malformed block is silent (#408)", () => {
+	// The implementers.max / gate.train_max discipline: a present-but-invalid VALUE
+	// is heard as rejected (warning + default); a malformed BLOCK falls back silently.
+	const zeroReserve = makeFixture('{"compaction": {"hard_reserve": 0}}');
+	const negReserve = makeFixture('{"compaction": {"hard_reserve": -5}}');
+	const fracReserve = makeFixture('{"compaction": {"hard_reserve": 1.5}}');
+	const strReserve = makeFixture('{"compaction": {"hard_reserve": "big"}}');
+	const badDefer = makeFixture('{"compaction": {"defer_mid_wave": "yes"}}');
+	const malformed = makeFixture('{"compaction": "x"}');
+	const warns: string[] = [];
+	const origWarn = console.warn;
+	console.warn = (m: unknown) => { warns.push(String(m)); };
+	try {
+		assert.equal(loadConfig(zeroReserve.repo)?.compaction.hardReserve, COMPACTION_HARD_RESERVE, "zero falls back");
+		assert.equal(loadConfig(negReserve.repo)?.compaction.hardReserve, COMPACTION_HARD_RESERVE, "negative falls back");
+		assert.equal(loadConfig(fracReserve.repo)?.compaction.hardReserve, COMPACTION_HARD_RESERVE, "a non-integer falls back");
+		assert.equal(loadConfig(strReserve.repo)?.compaction.hardReserve, COMPACTION_HARD_RESERVE, "a non-number falls back");
+		assert.equal(loadConfig(badDefer.repo)?.compaction.deferMidWave, true, "a non-boolean falls back");
+		assert.deepEqual(loadConfig(malformed.repo)?.compaction, { deferMidWave: true, hardReserve: COMPACTION_HARD_RESERVE }, "a malformed block falls back silently");
+		assert.ok(warns.some((w) => w.includes("compaction.hard_reserve")), "the rejected reserves warn");
+		assert.ok(warns.some((w) => w.includes("compaction.defer_mid_wave")), "the rejected defer flag warns");
+		assert.equal(warns.filter((w) => w.includes("compaction")).length, 5, "the malformed block does NOT warn");
+	} finally {
+		console.warn = origWarn;
+		zeroReserve.cleanup(); negReserve.cleanup(); fracReserve.cleanup(); strReserve.cleanup(); badDefer.cleanup(); malformed.cleanup();
 	}
 });
 

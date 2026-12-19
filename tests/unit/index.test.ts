@@ -119,6 +119,7 @@ test("session_before_compact is wired: cancels mid-wave below the hard ceiling, 
 	delete process.env.MULTIPI_CHILD_ROLE;
 	const home = mkdtempSync(path.join(tmpdir(), "multipi-idx-compact-"));
 	process.env.MULTIPI_HOME = home;
+	const fx = makeFixture(BASE_CONFIG); // no compaction block: the #405 defaults stay pinned
 	try {
 		const { pi, hooks } = fakePi();
 		devloopExtension(pi);
@@ -133,7 +134,9 @@ test("session_before_compact is wired: cancels mid-wave below the hard ceiling, 
 			signal: new AbortController().signal,
 			preparation: { tokensBefore: 167_231 },
 		};
-		const ctx = { getContextUsage: () => ({ tokens: 167_231, contextWindow: 200_000, percent: 83.6 }) };
+		// The hook loads the repo config from ctx.cwd (lazily, per event): point it
+		// at the fixture repo — the assertions below keep pinning the DEFAULT behaviour.
+		const ctx = { cwd: fx.repo, getContextUsage: () => ({ tokens: 167_231, contextWindow: 200_000, percent: 83.6 }) };
 		const call = (h: HookRec) => (h as { fn: (e: unknown, c: unknown) => unknown }).fn(event, ctx);
 		childreg.resetChildren();
 		childreg.addChild({
@@ -164,7 +167,86 @@ test("session_before_compact is wired: cancels mid-wave below the hard ceiling, 
 		if (savedHome === undefined) delete process.env.MULTIPI_HOME;
 		else process.env.MULTIPI_HOME = savedHome;
 		rmSync(home, { recursive: true, force: true });
+		fx.cleanup();
 	}
+});
+
+/**
+ * Fire the session_before_compact hook once in a hermetic orchestrator env (scratch
+ * MULTIPI_HOME, no child flags) against the repo config at `repo`. When `waveActive`,
+ * one running child stands in for the dispatch wave. Returns whatever the hook
+ * returned (undefined = the compaction proceeds). 200k-window session throughout.
+ */
+async function fireCompactHook(repo: string, tokensBefore: number, waveActive: boolean): Promise<unknown> {
+	const savedChild = process.env.MULTIPI_CHILD;
+	const savedRole = process.env.MULTIPI_CHILD_ROLE;
+	const savedHome = process.env.MULTIPI_HOME;
+	delete process.env.MULTIPI_CHILD;
+	delete process.env.MULTIPI_CHILD_ROLE;
+	const home = mkdtempSync(path.join(tmpdir(), "multipi-idx-compact-"));
+	process.env.MULTIPI_HOME = home;
+	try {
+		const { pi, hooks } = fakePi();
+		devloopExtension(pi);
+		const hook = hooks.find((h) => h.name === "session_before_compact");
+		assert.ok(hook, "the extension must register the session_before_compact hook");
+		const event = {
+			type: "session_before_compact",
+			reason: "threshold",
+			willRetry: false,
+			branchEntries: [],
+			signal: new AbortController().signal,
+			preparation: { tokensBefore },
+		};
+		const ctx = { cwd: repo, getContextUsage: () => ({ tokens: tokensBefore, contextWindow: 200_000, percent: 0 }) };
+		childreg.resetChildren();
+		if (waveActive) {
+			childreg.addChild({
+				key: "t1-implementer",
+				role: "implementer",
+				status: "running",
+				startedAt: Date.now(),
+				worktree: "/tmp/multipi-408-wt",
+				turns: 0,
+				usage: { input: 0, output: 0, cost: 0, totalTokens: 0 },
+				activity: "starting",
+				events: [],
+			});
+		}
+		try {
+			return await (hook as { fn: (e: unknown, c: unknown) => unknown }).fn(event, ctx);
+		} finally {
+			childreg.resetChildren();
+		}
+	} finally {
+		if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
+		else process.env.MULTIPI_CHILD = savedChild;
+		if (savedRole === undefined) delete process.env.MULTIPI_CHILD_ROLE;
+		else process.env.MULTIPI_CHILD_ROLE = savedRole;
+		if (savedHome === undefined) delete process.env.MULTIPI_HOME;
+		else process.env.MULTIPI_HOME = savedHome;
+		rmSync(home, { recursive: true, force: true });
+	}
+}
+
+test("session_before_compact passes the compaction config through: defer_mid_wave false lets a mid-wave compaction proceed (#408)", async () => {
+	const fx = makeFixture('{"compaction": {"defer_mid_wave": false}}');
+	try {
+		// Wave active, one token below the DEFAULT ceiling (167232): the default
+		// config cancels here (pinned above); the defer-off config proceeds.
+		assert.equal(await fireCompactHook(fx.repo, 167_231, true), undefined);
+	} finally { fx.cleanup(); }
+});
+
+test("session_before_compact passes the compaction config through: a custom hard_reserve moves the boundary (#408)", async () => {
+	const fx = makeFixture('{"compaction": {"hard_reserve": 1000}}');
+	try {
+		// Reserve 1000 lifts the ceiling to 199000: 198000 tokens — ABOVE the default
+		// ceiling (167232), so the default proceeds — now cancel mid-wave.
+		assert.deepEqual(await fireCompactHook(fx.repo, 198_000, true), { cancel: true });
+		// The wake boundary proceeds regardless of the reserve.
+		assert.equal(await fireCompactHook(fx.repo, 198_000, false), undefined);
+	} finally { fx.cleanup(); }
 });
 
 // --- watchdog script anchor (round-2 review item 1; candidate 3 deleted round-3) -----

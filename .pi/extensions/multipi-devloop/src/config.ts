@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { expand, expandAll, parseVarsBlock, resolveVars, type VarDef, type VarValues } from "./vars.ts";
 import { DEFAULT_BANNED, DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS, type ProseRules } from "./prose.ts";
+import { COMPACTION_HARD_RESERVE } from "./compaction.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -23,6 +24,14 @@ export interface HeavyConfig {
  * the two limits have different costs and are configured apart. */
 export interface ImplementersConfig {
 	max: number;
+}
+/** The compaction-deferral knobs (ticket #408): when the `session_before_compact`
+ * hook cancels. `deferMidWave` false makes the hook never cancel (compaction is
+ * pure threshold behaviour); `hardReserve` sets the ceiling (contextWindow minus
+ * the reserve). Both default to the #405 hardcoded behaviour. */
+export interface CompactionConfig {
+	deferMidWave: boolean;
+	hardReserve: number;
 }
 export interface StopGateConfig { requireCleanTree: boolean; maxBlocks: number; }
 /** The gate block (ticket #286): train-composition settings. */
@@ -119,6 +128,9 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"heavy.poll_seconds",
 	"implementers",
 	"implementers.max",
+	"compaction",
+	"compaction.defer_mid_wave",
+	"compaction.hard_reserve",
 	"stop_gate",
 	"stop_gate.require_clean_tree",
 	"stop_gate.max_blocks",
@@ -254,6 +266,8 @@ export interface DevloopConfig {
 	heavy: HeavyConfig;
 	/** The implementer capacity (ticket #287); always present, defaults to `heavy.slots`. */
 	implementers: ImplementersConfig;
+	/** The compaction-deferral knobs (ticket #408); always present, defaults to the #405 behaviour. */
+	compaction: CompactionConfig;
 	stopGate: StopGateConfig;
 	merge: MergeConfig;
 	/** Ask-token TTL / repo allowlist / posture (spec §11-P1); always present, defaults when the block is absent. */
@@ -808,6 +822,23 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		if (typeof v === "number" && Number.isInteger(v) && v >= 1) implementersMax = v;
 		else console.warn(`devloop config: implementers.max: ${JSON.stringify(v)} is not a positive integer — falling back to heavy.slots (${heavySlots})`);
 	}
+	// compaction (ticket #408): the deferral timing the orchestrator's
+	// session_before_compact hook lives by. The implementers.max / gate.train_max
+	// discipline: a present-but-invalid VALUE warns (the operator's value is heard
+	// and rejected); a malformed BLOCK falls back silently.
+	const cp = (typeof raw.compaction === "object" && raw.compaction !== null && !Array.isArray(raw.compaction) ? raw.compaction : {}) as Record<string, unknown>;
+	let deferMidWave = true;
+	if ("defer_mid_wave" in cp) {
+		const v = cp.defer_mid_wave;
+		if (typeof v === "boolean") deferMidWave = v;
+		else console.warn(`devloop config: compaction.defer_mid_wave: ${JSON.stringify(v)} is not a boolean — falling back to true`);
+	}
+	let hardReserve = COMPACTION_HARD_RESERVE;
+	if ("hard_reserve" in cp) {
+		const v = cp.hard_reserve;
+		if (typeof v === "number" && Number.isInteger(v) && v > 0) hardReserve = v;
+		else console.warn(`devloop config: compaction.hard_reserve: ${v === undefined ? "(no value)" : JSON.stringify(v)} is not a positive integer — falling back to ${COMPACTION_HARD_RESERVE}`);
+	}
 	return {
 		root,
 		baseBranch: str(raw.base_branch, "main"),
@@ -838,6 +869,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 			pollSeconds: num(h.poll_seconds, 10),
 		},
 		implementers: { max: implementersMax },
+		compaction: { deferMidWave, hardReserve },
 		stopGate: { requireCleanTree: bool(sg.require_clean_tree, true), maxBlocks: num(sg.max_blocks, 5) },
 		merge: { method: str(mg.method, "squash"), deleteBranch: bool(mg.delete_branch, true) },
 		policy: parsePolicyBlock(raw.policy),

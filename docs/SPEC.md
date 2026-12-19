@@ -207,16 +207,26 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
 - **Compaction deferral** (ticket #405, `session_before_compact`): auto-compaction can fire
   mid-wave while the orchestrator loads reports. The extension cancels a threshold-triggered
   compaction when dispatch children run AND the projected context (`preparation.tokensBefore`)
-  sits strictly below the hard ceiling. The ceiling is the context window minus
-  `COMPACTION_HARD_RESERVE`, a named 32768-token constant in `extension/src/compaction.ts`; at
-  or above it compaction proceeds regardless. At the wake boundary (no children running) the
-  hook allows — the convenient idle-adjacent moment.
+  sits strictly below the hard ceiling. The ceiling is the context window minus the hard
+  reserve. `COMPACTION_HARD_RESERVE` (32768) is the default; `compaction.hard_reserve`
+  overrides it (#408). At or above the ceiling compaction proceeds regardless.
+  At the wake boundary (no children running) the hook allows — the convenient idle-adjacent
+  moment.
 - **Compaction deferral, fail-open edges** (ticket #405): a manual `/compact` and an
   overflow-recovery compaction are never cancelled; provider overflow recovery stays the
   backstop. An unknown context window fails open. A non-finite token projection fails open too:
   that is a harness-defect guard, never a cancellation signal. The pure `decideCompaction`
   function is node-testable, and the THRESHOLD itself is untouched — this owns cancellation
   timing only.
+- **Compaction deferral, operator knobs** (ticket #408): the timing is configuration, carried by
+  the `compaction` block of `.devloop.json`. `defer_mid_wave` (boolean, default `true`):
+  `false` never cancels — compaction is pure threshold behaviour. `hard_reserve` (number,
+  default `32768`): the ceiling is `contextWindow − hard_reserve`, and `COMPACTION_HARD_RESERVE`
+  is the fallback of an absent or invalid value. A present-but-invalid value warns and falls
+  back (the `implementers.max` discipline); a malformed block falls back silently. A reserve at
+  or beyond the window leaves no positive ceiling, and compaction proceeds — fail open, like an
+  unknown window. The hook loads the config per compaction event from the session cwd; an
+  unreadable config lands on the #405 defaults.
 - **Child isolation**: `spawnPi` stamps `MULTIPI_CHILD=1` in the child env; the extension
   registers NOTHING (no tools, no hooks) for such a process — with one exception: a child of a
   guarded role loads the guard-only extension (next bullet). Children are executors; only the
@@ -329,6 +339,9 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `heavy.poll_seconds` | number | `10` | slot poll interval |
 | `implementers` | object | — | implementer-capacity settings |
 | `implementers.max` | number | `heavy.slots` | The in-flight implementers of `devloop_dispatch`, the stop gate, the board census, the plan-loop review and the ledger slice cap (2 ×). Invalid values fall back to `heavy.slots` with a warning |
+| `compaction` | object | — | compaction-deferral timing (#408): when the `session_before_compact` hook cancels a mid-wave compaction |
+| `compaction.defer_mid_wave` | boolean | `true` | `false` makes the hook never cancel — compaction is pure threshold behaviour; `true` keeps the #405 mid-wave deferral |
+| `compaction.hard_reserve` | number | `32768` | the ceiling is `contextWindow − hard_reserve`; positive integer. An invalid value warns and falls back to 32768. A reserve at or beyond the window leaves no positive ceiling, and compaction proceeds (fail open) (#408) |
 | `stop_gate` | object | — | stop-gate bounds |
 | `stop_gate.require_clean_tree` | boolean | `true` | dirty tree forces a continuation |
 | `stop_gate.max_blocks` | number | `5` | consecutive blocks before the gate concedes |

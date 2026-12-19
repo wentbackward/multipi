@@ -9,7 +9,7 @@ import * as childreg from "./src/childreg.ts";
 import { registerChildProcessGuards } from "./src/child.ts";
 import { isGuardedRole, GUARD_REFUSAL, initGuard, callTouchesStore } from "./src/guard.ts";
 import { createPolicyEnforcer } from "./src/policyhook.ts";
-import { decideCompaction } from "./src/compaction.ts";
+import { decideCompaction, COMPACTION_HARD_RESERVE } from "./src/compaction.ts";
 import { loadConfig, mainRoot, resolveState, type DevloopConfig } from "./src/config.ts";
 import { changedVar, resolveSessionPaths } from "./src/sessionpaths.ts";
 import * as liveness from "./src/liveness.ts";
@@ -41,7 +41,10 @@ const DEVLOOP_INSTRUCTIONS = `Manage tickets as a pipeline driven by GitHub issu
  *    static, provider-agnostic half).
  *  - session_before_compact (the compaction deferral, #405): a threshold-triggered
  *    compaction mid-wave is cancelled below the hard ceiling (src/compaction.ts);
- *    manual and overflow compactions always pass through.
+ *    manual and overflow compactions always pass through. The timing is an
+ *    operator choice (#408): the `compaction` block of .devloop.json carries
+ *    `defer_mid_wave` and `hard_reserve`, loaded lazily per compaction event
+ *    from the session cwd (the house lazy-read pattern).
  * Child sessions (MULTIPI_CHILD) register NOTHING — except a child of a guarded role with the
  * scenario store on, which registers the guard-only mode: exactly ONE block-capable tool_call
  * hook refusing calls that touch the store (spec §3). No tools, no stop-gate, no policy hook
@@ -118,12 +121,17 @@ export default function devloopExtension(pi: ExtensionAPI): void {
 	// Compaction deferral (#405): the payload carries the trigger site (reason) and
 	// the projected tokens (preparation.tokensBefore); the context window comes from
 	// the session context; children-in-flight is multipi's own knowledge (childreg).
+	// The timing knobs (#408) come from the repo config, loaded lazily per event:
+	// an absent or unreadable config lands on the #405 defaults.
 	pi.on("session_before_compact", async (event, ctx: ExtensionContext) => {
+		const cfg = loadConfig(ctx.cwd);
 		const decision = decideCompaction({
 			reason: event.reason,
 			tokensBefore: event.preparation.tokensBefore,
 			contextWindow: ctx.getContextUsage()?.contextWindow ?? null,
 			childrenInFlight: childreg.runningChildren().length,
+			deferMidWave: cfg?.compaction.deferMidWave ?? true,
+			hardReserve: cfg?.compaction.hardReserve ?? COMPACTION_HARD_RESERVE,
 		});
 		if (!decision.cancel) return undefined;
 		console.error(`devloop: ${decision.why}`);
