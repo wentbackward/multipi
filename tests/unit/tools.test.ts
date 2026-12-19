@@ -3425,6 +3425,13 @@ test("plan loop: a red lint is plan-invalid — no review runs, and the analyst 
 const LONG_WHY = "Why: the service is very robust and it will handle every request that the system receives during a single day of heavy operation without any failures at all, and it will keep serving them for weeks on end without any rest at all.";
 const PLAN_PROSE_RED = `# Plan\n\n## Ticket: Store notes\n\n${LONG_WHY}\n\n- [ ] it works\nDepends on: none\nSize: S\nVisual: no\n\n## Out of scope\n- sync\n\n## Coverage\n- Storage → Store notes\n- Listing → out of scope\n`;
 const PLAN_PROSE_FIXED = PLAN_PROSE_RED.replace(LONG_WHY, "Why: it is needed.");
+// The same red with the long sentence moved two lines down: the finding's line number moves,
+// so a pass leaves MOVED findings and the streak resets to 1 — the churn the stubborn stop
+// (PROSE_FIX_LIMIT) cannot catch. Only the plan.max_rounds backstop bounds it (#416 review).
+const PLAN_PROSE_RED_MOVED = PLAN_PROSE_RED.replace(
+	`## Ticket: Store notes\n\n${LONG_WHY}`,
+	`## Ticket: Store notes\n\nNotes first.\n\n${LONG_WHY}`,
+);
 
 test("plan loop: a prose-only red does NOT go plan-invalid — the record carries the findings and the next step is a wording fix (#416)", async () => {
 	const fx = planFixture();
@@ -3496,6 +3503,27 @@ test("plan loop: two stubborn wording-fix passes stop on the BLOCKED path naming
 		const status = textOf(await call(ctx, "devloop_status", {}));
 		assert.match(status, /prose RED \(1\)/);
 		assert.match(status, /BLOCKED analyst path/);
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: the wording-fix backstop fires at plan.max_rounds when the findings MOVE — the streak reset cannot buy an endless pass (#416)", async () => {
+	const fx = planFixture({ plan: { max_rounds: 2 } });
+	try {
+		const ctx = ctxWithAgents(fx);
+		const first = await runAnalyst(fx, ctx, PLAN_PROSE_RED); // round 1: prose red
+		assert.match(first, /Next: .*wording-fix pass/);
+		assert.ok(!/STOP/.test(first), "under the cap the fix pass runs on");
+		// The fix pass MOVES the finding: the streak resets to 1, the stubborn stop cannot fire.
+		const report = await runAnalyst(fx, ctx, PLAN_PROSE_RED_MOVED); // round 2 = the cap
+		const r = readPlanRecord(ctx.stateDir)!;
+		assert.equal(r.proseFix?.streak, 1, "moved findings: the streak stays below the limit");
+		assert.match(report, /plan\.max_rounds \(2\) is reached — STOP/);
+		assert.ok(!report.includes("SAME findings"), "the backstop fires, not the stubborn stop");
+		assert.ok(!report.includes("re-dispatch the analyst"), "the cap beats the re-dispatch");
+		// the status tool tells the same story
+		const status = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(status, /BLOCKED analyst path/);
+		assert.ok(!status.includes("re-dispatch the analyst"), "the status carries the stop, not a re-dispatch");
 	} finally { fx.cleanup(); }
 });
 
