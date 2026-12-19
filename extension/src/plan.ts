@@ -382,26 +382,43 @@ function ledgerModeErrors(plan: Plan, led: NonNullable<LintOptions["ledger"]>, h
 }
 
 /**
- * Lint a plan (spec §4.2). Returns the errors, each naming the ticket or the heading; [] =
- * green. Classes: (1) a ticket with no criterion / Size / Visual; (2) a duplicate title;
+ * Lint a plan (spec §4.2). Returns TWO lists (ticket #416): `structural` — the errors
+ * below, each naming the ticket or the heading, ANY of which is the result `plan-invalid`
+ * — and `prose` — class (8)'s findings and the window cut, which NEVER invalidate a round
+ * on their own (the loop dispatches a bounded wording-fix pass). Empty lists = green.
+ * Classes: (1) a ticket with no criterion / Size / Visual; (2) a duplicate title;
  * (3) a dependency that names neither an EARLIER ticket of the plan (a title match counts
  * even for a `#<n>`-shaped entry) nor — for a `#<n>` entry that names no earlier title — an
  * open ticket (`openIssues`; `null` accepts it structurally); (4) no Out of scope /
  * Coverage section;
  * (5) a spec heading the coverage omits, or a coverage line naming no ticket of the plan;
  * (6) a ticket no coverage line names; (7) the design rules; (8) a prose finding of a
- * ticket block when `prose` carries rules (the error names the ticket, the line inside
+ * ticket block when `prose` carries rules (the finding names the ticket, the line inside
  * the block, the rule and the quote; a block past the shared 16384-character window is
- * linted to the cut, the cut an error of its own; identical lines carry `[hit i/m]`);
+ * linted to the cut, the cut a prose finding of its own; identical lines carry
+ * `[hit i/m]`) — PROSE list;
  * (9) the ledger modes of spec-ledger §4 (ticket #191) — with `ledger`: the `## Ledger`
  * section and the tickets' `Ledger:` lines (mode "first"), or the base ledger's rows and
  * the refused section (mode "later"); `docsError` replaces classes 5, 6 and 9 and the
  * Coverage half of class 4 — the `## Out of scope` requirement stands even with it.
  * Classes 5, 6 and the Coverage half of 4 apply only with `specHeadings`.
  */
-export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
+export interface PlanLint {
+	/** Structural errors — missing sections, empty or duplicate titles, depends-on
+	 * resolution, stamps, coverage, out-of-scope, ledger mode, design rules, and config
+	 * errors (unresolved variables). ANY of them is `plan-invalid`: the round dies and the
+	 * analyst re-runs. */
+	structural: string[];
+	/** Prose findings (ticket #416): the lint-window cut and every lintProse-rendered
+	 * line. Prose-only red NEVER invalidates the round — the loop dispatches a bounded
+	 * wording-fix pass (spec §8 "The plan loop"). */
+	prose: string[];
+}
+
+export function lintPlan(plan: Plan, o: LintOptions = {}): PlanLint {
 	const errors: string[] = [];
-	if (plan.tickets.length === 0) return ["the plan holds no `## Ticket:` section"];
+	const prose: string[] = [];
+	if (plan.tickets.length === 0) return { structural: ["the plan holds no `## Ticket:` section"], prose: [] };
 	const seen: string[] = [];
 	for (const t of plan.tickets) {
 		const where = `ticket "${t.title}"`;
@@ -429,10 +446,10 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 		if (o.prose) {
 			const truncated = t.text.length > PROSE_LINT_CHAR_CAP;
 			if (truncated) {
-				errors.push(`${where}: the block is longer than the prose lint window — only the first ${PROSE_LINT_CHAR_CAP} characters were linted (trim the block)`);
+				prose.push(`${where}: the block is longer than the prose lint window — only the first ${PROSE_LINT_CHAR_CAP} characters were linted (trim the block)`);
 			}
 			const findings = lintProse(truncated ? t.text.slice(0, PROSE_LINT_CHAR_CAP) : t.text, o.prose);
-			for (const line of renderFindingLines(findings, `${where}: `)) errors.push(line);
+			for (const line of renderFindingLines(findings, `${where}: `)) prose.push(line);
 		}
 		seen.push(norm(t.title));
 	}
@@ -500,7 +517,7 @@ export function lintPlan(plan: Plan, o: LintOptions = {}): string[] {
 			}
 		}
 	}
-	return errors;
+	return { structural: errors, prose };
 }
 
 // ---- the plan record --------------------------------------------------------
@@ -511,6 +528,22 @@ export interface ReviewMark {
 	result: "APPROVE" | "CHANGES";
 	/** Path of the stored report (the findings of a CHANGES result). */
 	report?: string;
+}
+
+/**
+ * The wording-fix chain of a plan record (ticket #416): the last COMPLETED wording-fix
+ * pass. `round` is the analyst round the pass ran in; `findings` are the prose findings it
+ * left; `streak` counts the consecutive passes that left the SAME findings. A FULL analyst
+ * round writes NO chain — the field drops off the record and the next fix pass restarts the
+ * count. At PROSE_FIX_LIMIT the loop stops on the BLOCKED analyst path (proseFixStuck).
+ */
+export interface ProseFixChain {
+	/** The analyst round the recorded fix pass ran in. */
+	round: number;
+	/** The prose findings the pass left. */
+	findings: string[];
+	/** Consecutive passes that left the SAME findings (1 = the findings moved). */
+	streak: number;
 }
 
 export interface PlanRecord {
@@ -526,8 +559,20 @@ export interface PlanRecord {
 	state: "drafted" | "approved";
 	/** Analyst rounds of this record (the first plan is round 1). */
 	round: number;
-	/** The lint errors of the current plan; [] = green. */
+	/** The lint errors of the current plan — STRUCTURAL only ([] = structurally green).
+	 * Any of them is the result `plan-invalid`. */
 	lint: string[];
+	/** The prose findings of the current plan (ticket #416): the lint-window cut and every
+	 * lintProse-rendered line ([] = prose green). Prose-only red never invalidates the
+	 * round: the loop dispatches a bounded wording-fix pass. Absent on a record written
+	 * before #416 — read it as []. */
+	prose?: string[];
+	/** The wording-fix chain of the current prose debt (ticket #416): the last COMPLETED
+	 * fix pass — the round `round` it ran in, the `findings` it left, and `streak`, the
+	 * number of consecutive passes that left the SAME findings. At PROSE_FIX_LIMIT the
+	 * loop stops on the BLOCKED analyst path (proseFixStuck). A full analyst round clears
+	 * it: the chain restarts with the next fix pass. */
+	proseFix?: ProseFixChain;
 	/** Per ticket stage, per normalised ticket title: the review of that ticket text. */
 	tickets: Record<string, Record<string, ReviewMark>>;
 	/** Per plan stage: the review of the whole plan. */
@@ -593,32 +638,47 @@ export interface PlanStages {
 export type PlanStep =
 	| { kind: "approved" }
 	| { kind: "analyst"; reason: string }
+	| { kind: "prose-fix" }
 	| { kind: "ticket-stage"; stage: string; pending: string[] }
 	| { kind: "plan-stage"; stage: string };
 
 /**
  * Decide the next step of the plan loop from the record and the CURRENT plan (spec §4.3):
  * lint red → the analyst; a ticket with CHANGES for its current text → the analyst; a
- * ticket with no APPROVE for its current text → that ticket stage; then, per plan stage,
- * CHANGES for the current plan → the analyst, no APPROVE → that plan stage; else approved.
- * A NON-required stage never sends the analyst back and never holds approval, but it still
- * runs once (its findings are advice).
+ * REQUIRED stage's CHANGES outranks the prose red (the round must carry the review
+ * findings); prose-only red → the bounded wording-fix pass (ticket #416 — a prose finding
+ * never invalidates the round); a ticket with no APPROVE for its current text → that
+ * ticket stage; then, per plan stage, CHANGES for the current plan → the analyst, no
+ * APPROVE → that plan stage; else approved. A NON-required stage never sends the analyst
+ * back and never holds approval, but it still runs once (its findings are advice).
  */
 export function nextPlanStep(rec: PlanRecord, plan: Plan, stages: PlanStages): PlanStep {
 	if (rec.lint.length > 0) return { kind: "analyst", reason: `the plan lint is red (${rec.lint.length} error(s))` };
+	// A REQUIRED stage's CHANGES outranks the prose red (ticket #416): the analyst round
+	// carries the review findings, and the wording-fix brief quotes prose findings only.
 	for (const st of stages.ticket) {
 		const marks = rec.tickets[st.name] ?? {};
-		const current = plan.tickets.map((t) => ({ t, mark: marks[ticketKey(t.title)], sha: sha256(t.text) }));
-		const changes = current.filter((c) => c.mark?.sha === c.sha && c.mark.result === "CHANGES");
-		if (st.required && changes.length > 0) return { kind: "analyst", reason: `the ticket stage ${st.name} asked for changes on: ${changes.map((c) => `"${c.t.title}"`).join(", ")}` };
-		const pending = current.filter((c) => c.mark?.sha !== c.sha).map((c) => c.t.title);
+		const changes = plan.tickets.filter((t) => {
+			const m = marks[ticketKey(t.title)];
+			return m?.sha === sha256(t.text) && m.result === "CHANGES";
+		});
+		if (st.required && changes.length > 0) return { kind: "analyst", reason: `the ticket stage ${st.name} asked for changes on: ${changes.map((c) => `"${c.title}"`).join(", ")}` };
+	}
+	for (const st of stages.plan) {
+		const m = rec.plans[st.name];
+		if (st.required && m?.sha === rec.planSha && m.result === "CHANGES") return { kind: "analyst", reason: `the plan stage ${st.name} asked for changes` };
+	}
+	// Prose-only red: the structure is accepted, the wording is not — a bounded wording-fix
+	// pass, never `plan-invalid` (ticket #416).
+	if ((rec.prose ?? []).length > 0) return { kind: "prose-fix" };
+	for (const st of stages.ticket) {
+		const marks = rec.tickets[st.name] ?? {};
+		const pending = plan.tickets.filter((t) => marks[ticketKey(t.title)]?.sha !== sha256(t.text)).map((t) => t.title);
 		if (pending.length > 0) return { kind: "ticket-stage", stage: st.name, pending };
 	}
 	for (const st of stages.plan) {
-		const mark = rec.plans[st.name];
-		const current = mark?.sha === rec.planSha ? mark : undefined;
-		if (st.required && current?.result === "CHANGES") return { kind: "analyst", reason: `the plan stage ${st.name} asked for changes` };
-		if (!current) return { kind: "plan-stage", stage: st.name };
+		const m = rec.plans[st.name];
+		if (!m || m.sha !== rec.planSha) return { kind: "plan-stage", stage: st.name };
 	}
 	return { kind: "approved" };
 }
@@ -661,6 +721,26 @@ export function noProgress(rec: PlanRecord, now: PlanOwed): PlanOwed | null {
 /** Rounds in a row that must owe the same before the loop stops. Lenient on purpose: one
  * repeat can be a failed try at a fix; a stuck model repeats again. */
 export const NO_PROGRESS_ROUNDS = 3;
+
+/** Consecutive wording-fix passes that must leave the SAME prose findings before the loop
+ * stops on the BLOCKED path (ticket #416): two — one is a failed try, two is a stuck model.
+ * No infinite fix churn. */
+export const PROSE_FIX_LIMIT = 2;
+
+/**
+ * The stuck wording-fix state (ticket #416): the prose debt is red AND PROSE_FIX_LIMIT
+ * consecutive fix passes left the SAME findings. Null when the prose is green, no pass has
+ * run, or the findings moved (a moved finding is progress, however many passes it took).
+ * The findings it names are the CURRENT prose findings — the stubborn units the BLOCKED
+ * stop must name.
+ */
+export function proseFixStuck(rec: PlanRecord): Pick<ProseFixChain, "findings" | "streak"> | null {
+	const prose = rec.prose ?? [];
+	if (prose.length === 0) return null;
+	const f = rec.proseFix;
+	if (!f || f.streak < PROSE_FIX_LIMIT) return null;
+	return { findings: prose, streak: f.streak };
+}
 
 /** The streak of `now` given the snapshot of the round before it (1 = no repeat). */
 export function owedStreak(before: PlanOwed | undefined, now: PlanOwed): number {

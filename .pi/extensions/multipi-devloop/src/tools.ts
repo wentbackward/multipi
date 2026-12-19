@@ -9,7 +9,7 @@ import { allStages, loadConfig, planRoundCounter, proseRules, resolveDecisionsPa
 import { decisionsCompact, journalEntries } from "./decision.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
-import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ReviewMark } from "./plan.ts";
+import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, proseFixStuck, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ProseFixChain, type ReviewMark } from "./plan.ts";
 import { countGapRows, parseLedger, renderLedgerLines, type LedgerParse } from "./ledger.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
 import { readState, updateState, updateJsonFile, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
@@ -1202,6 +1202,25 @@ function planNext(ctx: ToolContext, rec: PlanRecord, plan: Plan): { step: PlanSt
 		const again = rec.spec ? `devloop_dispatch {role: "analyst", spec: "${rec.spec}"}` : `devloop_dispatch {role: "analyst", focus: <the same feedback>}`;
 		return { step, stop: false, text: `${step.reason} — re-dispatch the analyst (${again}); its brief carries the findings (round ${planRoundCounter(rec.round + 1, max)}).` };
 	}
+	if (step.kind === "prose-fix") {
+		// Ticket #416: the structure is accepted, the wording is not — a bounded wording-fix
+		// pass, never `plan-invalid`. Two consecutive passes leaving the SAME findings stop
+		// the loop on the BLOCKED analyst path, naming the stubborn units.
+		const prose = rec.prose ?? [];
+		const stuck = proseFixStuck(rec);
+		if (stuck) {
+			const shown = stuck.findings.slice(0, 8).join("; ") + (stuck.findings.length > 8 ? `; and ${stuck.findings.length - 8} more` : "");
+			return { step, stop: true, text: `the plan's prose lint is red and ${stuck.streak} consecutive wording-fix passes left the SAME findings — STOP: raise no ticket, tell the user these units stayed stubborn — ${shown} — and wait for a decision (the BLOCKED analyst path).` };
+		}
+		// The backstop binds the pass exactly as it binds every round (spec §8): a pass whose
+		// findings MOVED keeps the streak at 1, so the stuck stop above can never fire — the
+		// round budget is the only remaining bound. Without it the loop re-dispatches forever.
+		if (max > 0 && rec.round >= max) {
+			return { step, stop: true, text: `the plan's prose lint is red (${prose.length} finding(s)), and plan.max_rounds (${max}) is reached — STOP: raise no ticket, tell the user what the plan still owes, and wait for a decision (the BLOCKED analyst path).` };
+		}
+		const again = rec.spec ? `devloop_dispatch {role: "analyst", spec: "${rec.spec}"}` : `devloop_dispatch {role: "analyst", focus: <the same feedback>}`;
+		return { step, stop: false, text: `the plan's prose lint is red (${prose.length} finding(s)) but its structure is GREEN — a wording-fix pass, not a new round: re-dispatch the analyst (${again}); its brief quotes the findings and keeps everything else byte-stable.` };
+	}
 	if (step.kind === "ticket-stage") return { step, stop: false, text: `${step.pending.length} planned ticket(s) await the ticket stage ${step.stage} — devloop_dispatch {stage: "${step.stage}"}.` };
 	return { step, stop: false, text: `every planned ticket is accepted; the whole plan awaits the plan stage ${step.stage} — devloop_dispatch {stage: "${step.stage}"}.` };
 }
@@ -1228,13 +1247,15 @@ function planStatusBlock(ctx: ToolContext, state: DispatchState): string[] {
 	const plan = planOf(rec);
 	const next = planNext(ctx, rec, plan);
 	const stages = planStagesOf(ctx);
+	const prose = rec.prose ?? [];
 	const show = (m: ReviewMark | undefined, sha: string): string => (m && m.sha === sha ? (m.result === "APPROVE" ? "accepted" : `changes (${m.report})`) : "pending");
 	const rows = plan.tickets.map((t, idx) => `| ${idx + 1} | ${t.title} | ${stages.ticket.map((st) => `${st.name}: ${show(rec.tickets[st.name]?.[ticketKey(t.title)], sha256(t.text))}`).join("; ") || "-"} |`);
 	const whole = stages.plan.map((st) => `${st.name}: ${show(rec.plans[st.name], rec.planSha)}`);
 	return [
 		"## Plan",
-		`${rec.planPath} · ${rec.state.toUpperCase()} · round ${planRoundCounter(rec.round, ctx.cfg.plan.maxRounds)} · lint ${rec.lint.length === 0 ? "green" : `RED (${rec.lint.length})`}${whole.length > 0 ? ` · ${whole.join("; ")}` : ""}`,
+		`${rec.planPath} · ${rec.state.toUpperCase()} · round ${planRoundCounter(rec.round, ctx.cfg.plan.maxRounds)} · lint ${rec.lint.length === 0 ? "green" : `RED (${rec.lint.length})`}${prose.length > 0 ? ` · prose RED (${prose.length})` : ""}${whole.length > 0 ? ` · ${whole.join("; ")}` : ""}`,
 		...rec.lint.map((e) => `- ${e}`),
+		...(prose.length > 0 ? ["prose findings (a wording fix, not plan-invalid):", ...prose.map((p) => `- ${p}`)] : []),
 		...(rows.length > 0 ? ["| n | planned ticket | ticket stages |", "|---|---|---|", ...rows] : []),
 		planChildRunning(ctx, state, rec) ? "Next: wait — a plan child is running." : `Next: ${next.text}`,
 		"",
@@ -1290,13 +1311,16 @@ function openIssueNumbers(repoSlug: string): Set<number> | null {
 
 /**
  * The analyst finished (spec §4.2): lint the plan — the machine, no model time — and store
- * the plan record. A red lint is the result `plan-invalid`; the next step rides the report.
- * A BLOCKED, interrupted or crashed analyst changes no record. An analyst that ended normally
- * with no valid STATUS line (`no-status`) is judged by its work: a plan file that CHANGED in
- * this run is the round's result (`before` = the file's text at dispatch, null = no file),
- * and the lint decides the rest as for any round.
+ * the plan record. A red STRUCTURAL lint is the result `plan-invalid`; the next step rides
+ * the report. The prose findings (ticket #416) never invalidate the round on their own:
+ * they ride a bounded wording-fix pass, and a pass that ran finalises the chain recorded
+ * in the record (`wordingFix` carries the findings the pass was given). A BLOCKED,
+ * interrupted or crashed analyst changes no record. An analyst that ended normally
+ * with no valid STATUS line (`no-status`) is judged by its work: a plan file that CHANGED
+ * in this run is the round's result (`before` = the file's text at dispatch, null = no
+ * file), and the lint decides the rest as for any round.
  */
-function analystCompletion(planPath: string, spec: string | undefined, focus: string | undefined, values: VarValues = {}, before?: string | null): CompletionFn {
+function analystCompletion(planPath: string, spec: string | undefined, focus: string | undefined, values: VarValues = {}, before?: string | null, wordingFix?: string[]): CompletionFn {
 	return async (ctx, key, entry) => {
 		const text = readText(planPath);
 		if (readState(ctx.stateDir)[key]?.status === "no-status" && before !== undefined && text !== null && text !== before) {
@@ -1321,8 +1345,8 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 			return t === null ? [] : specHeadings(t);
 		}) : null;
 		const headings = prdHeadings ?? (specText !== null ? specHeadings(specText) : undefined);
-		const lint = text === null
-			? [`the analyst left no plan file at ${planPath}`]
+		const lintResult = text === null
+			? null
 			: lintPlan(plan, {
 				specHeadings: docs.error ? undefined : headings,
 				ledger: docs.error || !docs.surface ? undefined : docs.surface.base ? { mode: "later", base: docs.surface.base } : { mode: "first" },
@@ -1333,9 +1357,25 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 				openIssues: openIssueNumbers(ctx.repoSlug),
 				prose: proseRules(ctx.cfg.prose),
 			});
+		// Ticket #416: `plan-invalid` is driven by the STRUCTURAL list alone; the prose
+		// findings ride the wording-fix pass and never kill the round.
+		const lint = lintResult ? lintResult.structural : [`the analyst left no plan file at ${planPath}`];
+		const prose = lintResult?.prose ?? [];
 		const sourceSha = planSourceSha(ctx, spec, focus);
 		updatePlanRecord(ctx.stateDir, (prev) => {
 			const same = prev && prev.key === key && prev.sourceSha === sourceSha;
+			const round = same ? prev.round + 1 : 1;
+			// The wording-fix chain (ticket #416): a pass that ran finalises the chain —
+			// findings equal to the ones it was given bump the streak, moved findings reset
+			// it. A FULL round (or a different plan) writes NO chain: the field drops off
+			// the record, and the next fix pass restarts the count. The marker is the
+			// fixPass round record: the fix counter stays honest, and the no-progress stop
+			// never miscounts a wording fix as a repeated round.
+			let proseFix: ProseFixChain | undefined;
+			if (same && wordingFix) {
+				const advanced = [...prose].sort().join("\n") !== [...wordingFix].sort().join("\n");
+				proseFix = { round, findings: prose, streak: advanced ? 1 : (prev!.proseFix?.streak ?? 0) + 1 };
+			}
 			return {
 				key,
 				spec,
@@ -1343,8 +1383,10 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 				planPath,
 				planSha: text === null ? "" : sha256(text),
 				state: "drafted",
-				round: same ? prev.round + 1 : 1,
+				round,
 				lint,
+				prose,
+				...(proseFix ? { proseFix } : {}),
 				tickets: same ? prev.tickets : {},
 				plans: same ? prev.plans : {},
 				...(Object.keys(values).length > 0 ? { vars: values } : {}),
@@ -1357,8 +1399,9 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 		appendToReport(ctx, key, [
 			"",
 			"## Plan loop (decided by the tool)",
-			`Round ${planRoundCounter(rec.round, ctx.cfg.plan.maxRounds)} · ${plan.tickets.length} ticket(s) · lint ${lint.length === 0 ? "GREEN" : `RED — plan-invalid (${lint.length} error(s))`}`,
+			`Round ${planRoundCounter(rec.round, ctx.cfg.plan.maxRounds)} · ${plan.tickets.length} ticket(s) · lint ${lint.length === 0 ? "GREEN" : `RED — plan-invalid (${lint.length} error(s))`}${prose.length > 0 ? ` · prose RED (${prose.length} finding(s)) — a wording fix, the round stands` : ""}`,
 			...lint.map((e) => `- ${e}`),
+			...prose.map((e) => `- ${e}`),
 			`Next: ${next.text}`,
 		].join("\n"));
 	};
@@ -1637,9 +1680,18 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		// accepted — the brief carries what it owes. A different source starts a new plan.
 		const prevPlan = reconcilePlanRecord(ctx, state).rec;
 		const sameSource = prevPlan && prevPlan.key === key && prevPlan.state === "drafted" && prevPlan.sourceSha === planSourceSha(ctx, params.spec, params.focus);
-		const round = sameSource
-			? { round: prevPlan.round + 1, maxRounds: ctx.cfg.plan.maxRounds, lint: prevPlan.lint, reports: outstandingPlanFindings(prevPlan, planOf(prevPlan)) }
+		// Ticket #416: the dispatch routes on the SAME decision the loop reports — the next
+		// step of the record. A prose-only red with NO review debt is a WORDING-FIX pass:
+		// the brief quotes the findings and keeps everything else byte-stable. A structural
+		// red OR a required stage's CHANGES takes the full round mission (nextPlanStep's
+		// order), which now also carries the prose findings so one rewrite can clear
+		// everything at once — the review debt is never swallowed by a fix pass.
+		const prevStep = sameSource && prevPlan ? nextPlanStep(prevPlan, planOf(prevPlan), planStagesOf(ctx)) : undefined;
+		const fixMode = prevStep?.kind === "prose-fix";
+		const round = sameSource && !fixMode
+			? { round: prevPlan!.round + 1, maxRounds: ctx.cfg.plan.maxRounds, lint: prevPlan!.lint, reports: outstandingPlanFindings(prevPlan!, planOf(prevPlan!)), prose: prevPlan!.prose ?? [] }
 			: undefined;
+		const wordingFix = fixMode ? prevPlan!.prose ?? [] : undefined;
 		// The no-progress stop (ticket #181): record what the plan owes NOW, before the analyst
 		// rewrites the plan file; the next round is compared with it.
 		if (sameSource) {
@@ -1673,12 +1725,12 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		};
 		persistEntry(ctx, key, analystEntry);
 		const ac = spawnAndTrack(ctx, key, role, {
-			task: assembleAnalystBrief({ spec: params.spec, focus: params.focus, repoRoot: ctx.cfg.root, planPath, repoSlug: ctx.repoSlug, designDirection: design && design.missing.length === 0 ? design.text : undefined, round, stamp: formatStamp(values) ?? undefined, ledger: ledgerSlice, style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name) }),
+			task: assembleAnalystBrief({ spec: params.spec, focus: params.focus, repoRoot: ctx.cfg.root, planPath, repoSlug: ctx.repoSlug, designDirection: design && design.missing.length === 0 ? design.text : undefined, round, wordingFix: wordingFix ? { round: prevPlan!.round + 1, maxRounds: ctx.cfg.plan.maxRounds, findings: wordingFix } : undefined, stamp: formatStamp(values) ?? undefined, ledger: ledgerSlice, style: resolveStyleBlock(ctx.cfg.root, ctx.cfg.prose, role.name) }),
 			worktree: ctx.cfg.root,
 			signal,
 			onUpdate,
 		});
-		attachCompletion(ctx, ac.promise, key, analystEntry, analystCompletion(planPath, params.spec, params.focus, values, planBefore));
+		attachCompletion(ctx, ac.promise, key, analystEntry, analystCompletion(planPath, params.spec, params.focus, values, planBefore, wordingFix));
 		return dispatchReceipt(ctx, role.name, key, undefined, analystEntry, { plan: planPath });
 	}
 

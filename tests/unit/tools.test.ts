@@ -1689,7 +1689,7 @@ test("dispatch(analyst) plans from a spec, writes no ticket, records a done entr
 // block; a finding is a lint error naming the ticket. These runs prove the config flows
 // through the analystCompletion call site — and that `prose: false` silences it there.
 
-async function analystPlanLint(extraConfig: Record<string, unknown>): Promise<string[]> {
+async function analystPlanLint(extraConfig: Record<string, unknown>): Promise<{ lint: string[]; prose: string[] }> {
 	const base = { base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" };
 	const fx = makeFixture(JSON.stringify({ ...base, ...extraConfig }));
 	setupEnv(fx);
@@ -1719,26 +1719,28 @@ async function analystPlanLint(extraConfig: Record<string, unknown>): Promise<st
 		const deadline = Date.now() + 20_000;
 		for (;;) {
 			const rec = readPlanRecord(ctx.stateDir);
-			if (rec) return rec.lint;
+			if (rec) return { lint: rec.lint, prose: rec.prose ?? [] };
 			if (Date.now() > deadline) throw new Error("no plan record appeared within 20 s");
 			await new Promise((r) => setTimeout(r, 100));
 		}
 	} finally { fx.cleanup(); }
 }
 
-test("dispatch(analyst) lints the plan with an opted-in prose block; the absent block and prose: false silence the findings (#417)", async () => {
+test("dispatch(analyst) lints the plan with an opted-in prose block; the absent block and prose: false silence the findings (#205, #416, #417)", async () => {
 	// An explicit block opts in: the Why line holds two identical over-limit sentences,
-	// two long-sentence errors naming the ticket, sharing line, rule and quote — they
-	// group, and each carries the #209 [hit i/m] marker (review-205 nit)
-	const lines = await analystPlanLint({ prose: {} });
-	assert.equal(lines.length, 2);
-	assert.match(lines[0], /^ticket "Widget": line 3 long-sentence: The widget carries .* \[hit 1\/2\]$/);
-	assert.match(lines[1], /^ticket "Widget": line 3 long-sentence: The widget carries .* \[hit 2\/2\]$/);
-	assert.equal(lines[0].replace(/ \[hit \d\/2\]$/, ""), lines[1].replace(/ \[hit \d\/2\]$/, ""), "the grouped lines share line, rule and quote");
-	// the absent block is the new default OFF (#417): the same plan lints green
-	assert.deepEqual(await analystPlanLint({}), [], "an absent prose block leaves the plan lint off");
+	// two long-sentence findings naming the ticket, sharing line, rule and quote — they
+	// group, and each carries the #209 [hit i/m] marker (review-205 nit). Since #416
+	// the findings ride the PROSE list: the structural lint of this plan stays green.
+	const { lint, prose } = await analystPlanLint({ prose: {} });
+	assert.deepEqual(lint, [], "a prose-only red leaves the structural lint green (#416)");
+	assert.equal(prose.length, 2);
+	assert.match(prose[0], /^ticket "Widget": line 3 long-sentence: The widget carries .* \[hit 1\/2\]$/);
+	assert.match(prose[1], /^ticket "Widget": line 3 long-sentence: The widget carries .* \[hit 2\/2\]$/);
+	assert.equal(prose[0].replace(/ \[hit \d\/2\]$/, ""), prose[1].replace(/ \[hit \d\/2\]$/, ""), "the grouped lines share line, rule and quote");
+	// the absent block is the default OFF (#417): the same plan lints green
+	assert.deepEqual(await analystPlanLint({}), { lint: [], prose: [] }, "an absent prose block leaves the plan lint off");
 	// `prose: false` removes the rule at the call site: the same plan lints green
-	assert.deepEqual(await analystPlanLint({ prose: false }), []);
+	assert.deepEqual(await analystPlanLint({ prose: false }), { lint: [], prose: [] });
 });
 
 // ---------------------------------------------------------------------------
@@ -3428,6 +3430,145 @@ test("plan loop: a red lint is plan-invalid — no review runs, and the analyst 
 			assert.match(e.report ?? "", /Plan round 2\/15/);
 			assert.match(e.report ?? "", /spec heading "Listing"/);
 		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
+	} finally { fx.cleanup(); }
+});
+
+// --- ticket #416: prose-only red degrades to a wording fix, never plan-invalid ----------
+//
+// The regression these runs guard: one over-long sentence in one ticket block destroying a
+// whole finished round. The plan below is structurally sound; its only red is one 43-word
+// Why sentence. The structural lint stays green, the record carries the findings, and the
+// loop dispatches a bounded wording-fix pass instead of killing the round. Every run below
+// OPTS IN with `prose: {}`: since #417 an absent prose block is OFF, and a wording fix only
+// exists where prose is enforced.
+
+const LONG_WHY = "Why: the service is very robust and it will handle every request that the system receives during a single day of heavy operation without any failures at all, and it will keep serving them for weeks on end without any rest at all.";
+const PLAN_PROSE_RED = `# Plan\n\n## Ticket: Store notes\n\n${LONG_WHY}\n\n- [ ] it works\nDepends on: none\nSize: S\nVisual: no\n\n## Out of scope\n- sync\n\n## Coverage\n- Storage → Store notes\n- Listing → out of scope\n`;
+const PLAN_PROSE_FIXED = PLAN_PROSE_RED.replace(LONG_WHY, "Why: it is needed.");
+// The same red with the long sentence moved two lines down: the finding's line number moves,
+// so a pass leaves MOVED findings and the streak resets to 1 — the churn the stubborn stop
+// (PROSE_FIX_LIMIT) cannot catch. Only the plan.max_rounds backstop bounds it (#416 review).
+const PLAN_PROSE_RED_MOVED = PLAN_PROSE_RED.replace(
+	`## Ticket: Store notes\n\n${LONG_WHY}`,
+	`## Ticket: Store notes\n\nNotes first.\n\n${LONG_WHY}`,
+);
+
+test("plan loop: a prose-only red does NOT go plan-invalid — the record carries the findings and the next step is a wording fix (#416)", async () => {
+	const fx = planFixture({ prose: {} });
+	try {
+		const ctx = ctxWithAgents(fx);
+		const report = await runAnalyst(fx, ctx, PLAN_PROSE_RED);
+		assert.match(report, /lint GREEN/);
+		assert.match(report, /prose RED \(1 finding\(s\)\)/);
+		assert.ok(!report.includes("plan-invalid"), "a prose finding never kills the round");
+		assert.match(report, /Next: .*wording-fix pass/);
+		const r = readPlanRecord(ctx.stateDir)!;
+		assert.deepEqual(r.lint, []);
+		assert.equal(r.prose?.length, 1);
+		assert.match(r.prose![0], /^ticket "Store notes": line 3 long-sentence:/);
+		// the review stages are refused while the wording is unfixed
+		const res = await call(ctx, "devloop_dispatch", { stage: "ticket-review" });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), /not the next step of the plan loop/);
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: the wording-fix dispatch quotes the findings and the byte-stability rule in its brief; the pass is recorded, not a stop (#416)", async () => {
+	const fx = planFixture({ prose: {} });
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_PROSE_RED);
+		const taskFile = path.join(fx.dir, "task.txt");
+		process.env.FAKE_PI_ECHO_TASK = taskFile;
+		try {
+			await runAnalyst(fx, ctx, PLAN_PROSE_RED); // the fake analyst re-emits the same red
+		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
+		const task = readFileSync(taskFile, "utf8");
+		assert.match(task, /## Wording fix \(round 2\/15\)/);
+		assert.ok(task.includes('ticket "Store notes": line 3 long-sentence'), "the finding is quoted verbatim");
+		assert.ok(/byte-for-byte/.test(task), "the byte-stability instruction");
+		assert.ok(!task.includes("## Plan round"), "a wording fix is not a full round");
+		const r = readPlanRecord(ctx.stateDir)!;
+		assert.equal(r.round, 2);
+		assert.deepEqual(r.proseFix, { round: 2, findings: r.prose, streak: 1 }, "the first stubborn pass is recorded, not a stop");
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: a wording fix that clears the findings moves the plan to the review path (#416)", async () => {
+	const fx = planFixture({ prose: {} });
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_PROSE_RED);
+		const report = await runAnalyst(fx, ctx, PLAN_PROSE_FIXED);
+		assert.match(report, /lint GREEN/);
+		assert.ok(!report.includes("prose RED"), "the findings are gone");
+		assert.match(report, /Next: 1 planned ticket\(s\) await the ticket stage ticket-review/);
+		const r = readPlanRecord(ctx.stateDir)!;
+		assert.deepEqual(r.prose, []);
+		assert.equal(r.round, 2);
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: two stubborn wording-fix passes stop on the BLOCKED path naming the units (#416)", async () => {
+	const fx = planFixture({ prose: {} });
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_PROSE_RED);                 // round 1: prose red
+		await runAnalyst(fx, ctx, PLAN_PROSE_RED);                 // fix pass 1: the same findings
+		const report = await runAnalyst(fx, ctx, PLAN_PROSE_RED);  // fix pass 2: the same findings again
+		assert.match(report, /STOP[\s\S]*BLOCKED analyst path/);
+		assert.match(report, /ticket "Store notes"/, "the stubborn unit is named");
+		assert.equal(readPlanRecord(ctx.stateDir)!.proseFix?.streak, 2);
+		// the status tool tells the same story
+		const status = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(status, /prose RED \(1\)/);
+		assert.match(status, /BLOCKED analyst path/);
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: the wording-fix backstop fires at plan.max_rounds when the findings MOVE — the streak reset cannot buy an endless pass (#416)", async () => {
+	const fx = planFixture({ plan: { max_rounds: 2 }, prose: {} });
+	try {
+		const ctx = ctxWithAgents(fx);
+		const first = await runAnalyst(fx, ctx, PLAN_PROSE_RED); // round 1: prose red
+		assert.match(first, /Next: .*wording-fix pass/);
+		assert.ok(!/STOP/.test(first), "under the cap the fix pass runs on");
+		// The fix pass MOVES the finding: the streak resets to 1, the stubborn stop cannot fire.
+		const report = await runAnalyst(fx, ctx, PLAN_PROSE_RED_MOVED); // round 2 = the cap
+		const r = readPlanRecord(ctx.stateDir)!;
+		assert.equal(r.proseFix?.streak, 1, "moved findings: the streak stays below the limit");
+		assert.match(report, /plan\.max_rounds \(2\) is reached — STOP/);
+		assert.ok(!report.includes("SAME findings"), "the backstop fires, not the stubborn stop");
+		assert.ok(!report.includes("re-dispatch the analyst"), "the cap beats the re-dispatch");
+		// the status tool tells the same story
+		const status = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(status, /BLOCKED analyst path/);
+		assert.ok(!status.includes("re-dispatch the analyst"), "the status carries the stop, not a re-dispatch");
+	} finally { fx.cleanup(); }
+});
+
+test("plan loop: a required stage's CHANGES outranks the prose red — the re-dispatch is a FULL round carrying the findings, never the wording-fix brief (#416)", async () => {
+	const fx = planFixture({ prose: {} });
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_GOOD); // round 1: green
+		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		// round 2: the rewrite keeps the CHANGES-reviewed ticket byte-identical and adds
+		// a prose red on the OTHER ticket — the review debt and the prose debt coexist.
+		const redBlock = planTicket("List notes", "Store notes").replace("Why: it is needed.", LONG_WHY);
+		const RED_ELSEWHERE = PLAN_GOOD.replace(planTicket("List notes", "Store notes"), redBlock);
+		await runAnalyst(fx, ctx, RED_ELSEWHERE);
+		const taskFile = path.join(fx.dir, "task.txt");
+		process.env.FAKE_PI_ECHO_TASK = taskFile;
+		try {
+			await runAnalyst(fx, ctx, RED_ELSEWHERE); // round 3: the FULL round, not the fix pass
+		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
+		const task = readFileSync(taskFile, "utf8");
+		assert.match(task, /## Plan round 3\/15/);
+		assert.ok(!task.includes("## Wording fix"), "the review debt owns the round");
+		assert.ok(task.includes("stage-ticket-review-t1.md"), "the outstanding report path rides the brief");
+		assert.ok(task.includes("long-sentence"), "the prose findings ride the round brief too");
+		assert.equal(readPlanRecord(ctx.stateDir)!.proseFix, undefined, "a full round never fabricates a fix chain");
 	} finally { fx.cleanup(); }
 });
 
