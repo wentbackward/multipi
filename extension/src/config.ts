@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { expand, expandAll, parseVarsBlock, resolveVars, type VarDef, type VarValues } from "./vars.ts";
-import { DEFAULT_BANNED, DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS, type ProseRules } from "./prose.ts";
+import { DEFAULT_MAX_PARAGRAPH_SENTENCES, DEFAULT_MAX_SENTENCE_WORDS, type ProseRules } from "./prose.ts";
 import { COMPACTION_HARD_RESERVE } from "./compaction.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -178,7 +178,6 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"prose",
 	"prose.max_sentence_words",
 	"prose.max_paragraph_sentences",
-	"prose.banned",
 	"prose.paths",
 	"prose.report_words",
 	"prose.report_words.<role>",
@@ -321,12 +320,10 @@ export interface ProseConfig {
 	maxSentenceWords: number;
 	/** Rule 2: the paragraph sentence ceiling. */
 	maxParagraphSentences: number;
-	/** Rule 5: the banned terms — an explicit list REPLACES the default. */
-	banned: string[];
 	/** The files the gate check reads (glob[]); expands `{{name}}` placeholders. */
 	paths: string[];
 	/** Per-role report budgets (spec §5); a role not named has no budget. An explicit map
-	 * REPLACES the default map (the banned/paths discipline). */
+	 * REPLACES the default map (the paths discipline). */
 	reportWords: Record<string, number>;
 	/** The longest `decision.sh` entry (spec §7.4). */
 	decisionWords: number;
@@ -352,7 +349,6 @@ export function defaultProseConfig(): ProseConfig {
 	return {
 		maxSentenceWords: DEFAULT_MAX_SENTENCE_WORDS,
 		maxParagraphSentences: DEFAULT_MAX_PARAGRAPH_SENTENCES,
-		banned: [...DEFAULT_BANNED],
 		paths: [...DEFAULT_PROSE_PATHS],
 		reportWords: { ...DEFAULT_PROSE_REPORT_WORDS },
 		decisionWords: DEFAULT_DECISION_WORDS,
@@ -361,15 +357,15 @@ export function defaultProseConfig(): ProseConfig {
 	};
 }
 
-/** The lint rules of the prose block (ticket #209): the three rule knobs as the engine
+/** The lint rules of the prose block (ticket #209): the two rule knobs as the engine
  * (`prose.ts` `lintProse`) takes them — the ONE mapping every lint consumer (prose-cli,
- * the dispatch warning) shares. `false` (the off-switch) has no rules: nothing to lint. */
+ * the dispatch warning) shares. `false` (the off-switch) has no rules: nothing to lint.
+ * The engine adds its #414 buffer above each knob. */
 export function proseRules(prose: ProseConfig | false): ProseRules | false {
 	if (prose === false) return false;
 	return {
 		maxSentenceWords: prose.maxSentenceWords,
 		maxParagraphSentences: prose.maxParagraphSentences,
-		banned: prose.banned,
 	};
 }
 
@@ -413,14 +409,13 @@ export function parseProseBlock(raw: unknown, warn: (m: string) => void, varValu
 		}
 		return kept;
 	};
-	if ("banned" in o) cfg.banned = strListKey("banned", o.banned, DEFAULT_BANNED);
 	if ("paths" in o) cfg.paths = strListKey("paths", o.paths, DEFAULT_PROSE_PATHS);
 	if ("report_words" in o) {
 		const rw = o.report_words;
 		if (typeof rw !== "object" || rw === null || Array.isArray(rw)) {
 			warn(`prose.report_words: ${JSON.stringify(rw)} is not an object — falling back to the defaults`);
 		} else {
-			// The given map REPLACES the default map (the banned/paths discipline): a role
+			// The given map REPLACES the default map (the paths discipline): a role
 			// the operator does not name has no budget (spec §2).
 			const kept: Record<string, number> = {};
 			for (const [role, v] of Object.entries(rw as Record<string, unknown>)) {

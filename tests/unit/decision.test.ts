@@ -109,11 +109,19 @@ test("the word budget counts the whole entry line and is inclusive at the limit"
 	assert.equal(over.words, 12);
 });
 
-test("a banned word in the entry yields the prose finding", () => {
+test("an over-limit sentence in the entry yields the prose finding", () => {
+	// 31 words: strictly past the buffered limit (cap 25 + buffer 5 = 30).
+	const entry = buildDecisionEntry("2030-01-01", "99", "The buffered engine flags any sentence over thirty words and this entry carries one to prove the prose lint still refuses a bad entry after the banned list left the engine.");
+	const v = checkDecisionEntry(entry, RULES, 150);
+	assert.equal(v.ok, false, "an over-limit sentence refuses the entry");
+	assert.ok(v.findings.some((f) => f.rule === "long-sentence"), "the finding names the rule");
+});
+
+test("banned-era vocabulary alone never refuses an entry — the rule left the contract (#414)", () => {
 	const entry = buildDecisionEntry("2030-01-01", "99", "We utilize the simple option here.");
 	const v = checkDecisionEntry(entry, RULES, 150);
-	assert.equal(v.ok, false, "a banned word refuses the entry");
-	assert.ok(v.findings.some((f) => f.rule === "banned-word"), "the finding names the rule");
+	assert.equal(v.ok, true, "a short entry with banned-era words passes");
+	assert.deepEqual(v.findings, [], "no finding rides on the banned vocabulary");
 });
 
 test("add appends the seam-dated entry and keeps the old bytes a prefix", () => {
@@ -139,9 +147,9 @@ test("without the seam the entry carries today's date", () => {
 test("a refused entry leaves the journal byte-unchanged", () => {
 	const dir = makeRepo(JSON.stringify({ prose: {} }));
 	try {
-		const r = run(dir, ["add", "--ticket", "99", "We utilize the simple option here."]);
+		const r = run(dir, ["add", "--ticket", "99", "The buffered engine flags any sentence over thirty words and this entry carries one to prove the prose lint still refuses a bad entry after the banned list left the engine."]);
 		assert.equal(r.status, 1, "a finding refuses with rc 1");
-		assert.match(r.stdout, /banned-word/, "the finding is printed");
+		assert.match(r.stdout, /long-sentence/, "the finding is printed");
 		assert.equal(journal(dir), BASE_JOURNAL, "the file is byte-unchanged after a refusal");
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -288,9 +296,9 @@ test("prose: false skips the content checks and still appends (the off-switch pr
 	// linter would refuse still lands in the journal when prose is false.
 	const dir = makeRepo(JSON.stringify({ prose: false }));
 	try {
-		const r = run(dir, ["add", "--ticket", "99", "We utilize the simple option here."], { MULTIPI_DECISION_NOW: "2030-01-01" });
+		const r = run(dir, ["add", "--ticket", "99", "The buffered engine flags any sentence over thirty words and this entry carries one to prove the prose lint still refuses a bad entry after the banned list left the engine."], { MULTIPI_DECISION_NOW: "2030-01-01" });
 		assert.equal(r.status, 0, `the off-switch never refuses a content finding: ${r.stdout}${r.stderr}`);
-		assert.equal(journal(dir), BASE_JOURNAL + "- 2030-01-01 — #99 We utilize the simple option here.\n",
+		assert.equal(journal(dir), BASE_JOURNAL + "- 2030-01-01 — #99 The buffered engine flags any sentence over thirty words and this entry carries one to prove the prose lint still refuses a bad entry after the banned list left the engine.\n",
 			"the old bytes stay a prefix and the entry appends");
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });

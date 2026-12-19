@@ -1,6 +1,7 @@
 /**
- * The STE-lite prose lint engine (spec 2026-12-13-plain-language §1/§3, ticket #204).
- * PURE NODE: no IO, no dictionary, no model — `lintProse(text, rules)` is a function of
+ * The STE-lite prose lint engine (spec 2026-12-13-plain-language §1/§3, ticket #204;
+ * buffered and ban-free since ticket #414). PURE NODE: no IO, no dictionary, no model —
+ * `lintProse(text, rules)` is a function of
  * its two arguments, and the rule ids below are the ONE vocabulary every later consumer
  * (plan lint, gate, dispatch, decision.sh) quotes. The spec's Non-goals bind: technical
  * names are allowed in any case (a word check gives false alarms), so no dictionary;
@@ -15,8 +16,7 @@
  *   structure, never join two paragraphs.
  * - Inline code counts as ONE word: each span becomes an opaque sentinel character
  *   (private-use area, U+E000) — one per span, adjacent spans stay distinct words —
- *   its content is never judged for banned terms, its characters never end a sentence,
- *   and it is dropped from quotes.
+ *   its characters never end a sentence, and it is dropped from quotes.
  * - URLs: `http:`/`https:` URLs are removed (one space); a markdown link's TEXT stays
  *   (it is prose).
  * - A list item and a table cell are each their own paragraph; a table row splits on
@@ -26,22 +26,25 @@
  *   whitespace or the end; a `.` followed by a DIGIT never ends (`1.5`, `v2.0` are one
  *   word). An abbreviation ("e.g. ") falsely splits — harmless: false splits only
  *   shorten sentences, they can never invent a finding.
- * - The banned matcher is whole word or phrase, case ignored: phrase words are joined
- *   by flexible whitespace (a phrase may span a line break), and a letter/digit/underscore
- *   on either side refuses the match ("every" ≠ "very", "robustness" ≠ "robust").
+ * - The lint flags STRICTLY PAST the authored cap + buffer (ticket #414): a sentence
+ *   over maxSentenceWords + SENTENCE_WORD_BUFFER (25 + 5 = 30 words by default) and a
+ *   paragraph over maxParagraphSentences + PARAGRAPH_SENTENCE_BUFFER (6 + 1 = 7 by
+ *   default). The caps are the AUTHORING target — the guide and the spec state them;
+ *   an LLM aims at a word cap it cannot count and drifts, so flagging at the cap
+ *   itself would punish honest attempts at the rule. The buffer rides explicit rule
+ *   overrides too.
  *
- * Findings carry `line` (the offending unit's first line; banned-word: the match's
- * first line), `endLine` (the unit's last line — the `--diff` consumers filter on the
- * span; equal to `line` for a single-line unit) and a quote of at most 60 characters,
- * whitespace-normalized to one line.
+ * Findings carry `line` (the offending unit's first line), `endLine` (the unit's last
+ * line — the `--diff` consumers filter on the span; equal to `line` for a single-line
+ * unit) and a quote of at most 60 characters, whitespace-normalized to one line.
  */
 
 /** The rule ids — the one vocabulary the later consumers quote (spec §1, §3). */
-export type ProseRuleId = "long-sentence" | "long-paragraph" | "banned-word";
+export type ProseRuleId = "long-sentence" | "long-paragraph";
 
 /** One finding: the line span, the rule and a ≤60-character normalized quote. */
 export interface ProseFinding {
-	/** 1-based line the finding starts on (banned-word: the line of the match). */
+	/** 1-based line the finding starts on. */
 	line: number;
 	/** 1-based last line of the offending unit (equal to `line` for a single-line unit). */
 	endLine: number;
@@ -54,27 +57,24 @@ export interface ProseFinding {
 export interface ProseRules {
 	maxSentenceWords: number;
 	maxParagraphSentences: number;
-	banned: readonly string[];
 }
 
 /** §1 defaults (pinned here so config.ts and the tests share one source). */
 export const DEFAULT_MAX_SENTENCE_WORDS = 25;
 export const DEFAULT_MAX_PARAGRAPH_SENTENCES = 6;
 
+/** The lint buffer above each authored cap (ticket #414): the caps (25 words, 6
+ * sentences) are the AUTHORING target — the guide and the spec state them. The lint
+ * flags only STRICTLY PAST cap + buffer (30 words, 7 sentences by default): slack for
+ * authoring, never a new contract. It rides explicit rule overrides too. */
+export const SENTENCE_WORD_BUFFER = 5;
+export const PARAGRAPH_SENTENCE_BUFFER = 1;
+
 /** The character window an untrusted call site lints (ticket #209 review round; reused
  * by the plan lint of #205): the engine runs quadratic time on degenerate bodies — a
  * 64 KB body once blocked the event loop for seconds. The cap bounds that synchronous
  * cost; a call site reports the cut, never silently drops what lies past it. */
 export const PROSE_LINT_CHAR_CAP = 16 * 1024;
-
-/** The default banned list: the spec §1 list verbatim (sixteen terms — the ticket #204
- * body says "fifteen"; the spec list governs, DECISIONS.md 2026-12-14). */
-export const DEFAULT_BANNED: readonly string[] = [
-	"basically", "essentially", "actually", "very", "really",
-	"in order to", "it is important to note", "it should be noted", "note that",
-	"utilize", "leverage", "robust", "seamless", "comprehensive", "holistic",
-	"going forward",
-];
 
 /** Opaque stand-in for an inline-code span (private-use area: not a letter, not a digit). */
 const SENTINEL = "\uE000";
@@ -92,16 +92,6 @@ interface Unit { lines: Line[] }
  * is the first NON-WHITESPACE offset (a sentence after a line break starts on the
  * separator newline, which belongs to the previous line's mapping). */
 interface Sentence { text: string; startIdx: number; endIdx: number; lineIdx: number }
-
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** The banned-term matcher: whole word or phrase, case ignored, flexible inner
- * whitespace. An empty term never matches. */
-function bannedPattern(term: string): RegExp | null {
-	const parts = term.trim().split(/\s+/).filter(Boolean);
-	if (parts.length === 0) return null;
-	return new RegExp(`(?<![\\p{L}\\p{N}_])${parts.map(escapeRe).join("\\s+")}(?![\\p{L}\\p{N}_])`, "giu");
-}
 
 /** One cleaned line: URLs removed (one space), inline-code spans sentinelized. */
 function cleanLine(line: string): string {
@@ -255,14 +245,11 @@ export interface ProseLintTotals {
 /**
  * Lint one text and count its sentences in ONE pass. Every missing rule field takes
  * its §1 default. Findings come in document order: per paragraph unit, its over-long
- * sentences and the banned terms they hold (position order), then the over-long-
- * paragraph finding for the unit.
+ * sentences (position order), then the over-long-paragraph finding for the unit.
  */
 export function lintProseWithTotals(text: string, rules: Partial<ProseRules> = {}): ProseLintTotals {
 	const maxSentenceWords = rules.maxSentenceWords ?? DEFAULT_MAX_SENTENCE_WORDS;
 	const maxParagraphSentences = rules.maxParagraphSentences ?? DEFAULT_MAX_PARAGRAPH_SENTENCES;
-	const banned = rules.banned ?? DEFAULT_BANNED;
-	const patterns = banned.map(bannedPattern).filter((p): p is RegExp => p !== null);
 	const findings: ProseFinding[] = [];
 	let totalSentences = 0;
 	for (const unit of parseUnits(text.replace(/\r\n/g, "\n"))) {
@@ -271,21 +258,11 @@ export function lintProseWithTotals(text: string, rules: Partial<ProseRules> = {
 		const sentences = splitSentences(joined);
 		totalSentences += sentences.length;
 		for (const s of sentences) {
-			if (countWords(s.text) > maxSentenceWords) {
+			if (countWords(s.text) > maxSentenceWords + SENTENCE_WORD_BUFFER) {
 				findings.push({ line: lineOf(s.lineIdx), endLine: lineOf(s.endIdx - 1), rule: "long-sentence", quote: toQuote(s.text) });
 			}
-			const hits: { index: number; length: number }[] = [];
-			for (const p of patterns) {
-				p.lastIndex = 0;
-				let m: RegExpExecArray | null;
-				while ((m = p.exec(s.text)) !== null) hits.push({ index: m.index, length: m[0].length });
-			}
-			hits.sort((a, b) => a.index - b.index);
-			for (const h of hits) {
-				findings.push({ line: lineOf(s.startIdx + h.index), endLine: lineOf(s.startIdx + h.index + h.length - 1), rule: "banned-word", quote: toQuote(s.text) });
-			}
 		}
-		if (sentences.length > maxParagraphSentences) {
+		if (sentences.length > maxParagraphSentences + PARAGRAPH_SENTENCE_BUFFER) {
 			findings.push({ line: unit.lines[0].n, endLine: unit.lines[unit.lines.length - 1].n, rule: "long-paragraph", quote: toQuote(joined) });
 		}
 	}
@@ -301,7 +278,7 @@ export function lintProse(text: string, rules: Partial<ProseRules> = {}): ProseF
 
 /** Renders findings as one prefixed line each (the shared renderer of the #209 dispatch
  * warning and the #205 plan lint, review-205 round 2). Findings sharing a line, rule
- * and quote form a group: one sentence holding the same banned term twice. Every member
+ * and quote form a group: two identical over-long sentences on one line. Every member
  * of a group larger than one carries a `[hit i/m]` marker, so identical lines stay
  * distinguishable. Group totals count the FULL finding list, so a caller showing a
  * slice keeps an honest denominator. */

@@ -976,7 +976,7 @@ if [ -n "$DL_ROOT" ] && [ -f "$DL_CONFIG" ]; then
   # denominator over the WHOLE file, the trend surface, never a diff, never a second
   # sentence splitter); a zero-sentence file prints the pinned `n/a` placeholder instead
   # of a share — never NaN or Infinity. The open-ticket count lints each open body with
-  # all three rule ids; gh unusable (missing, unauthenticated, or the list query
+  # both rule ids; gh unusable (missing, unauthenticated, or the list query
   # failing) degrades that part to an explicit unavailable note — the file shares still
   # print. #417: prose off (an absent block or `prose: false`) prints the off state
   # line instead of silence — the default is visible. Compute-then-tally:
@@ -1012,7 +1012,7 @@ const cfg = loadConfig(process.cwd());
 if (!cfg || cfg.prose === false) {
   process.stdout.write(JSON.stringify({ enabled: false }));
 } else {
-  const rules = { maxSentenceWords: cfg.prose.maxSentenceWords, maxParagraphSentences: cfg.prose.maxParagraphSentences, banned: cfg.prose.banned };
+  const rules = { maxSentenceWords: cfg.prose.maxSentenceWords, maxParagraphSentences: cfg.prose.maxParagraphSentences };
   const files = [];
   const seen = new Set();
   for (const pat of cfg.prose.paths) {

@@ -537,13 +537,13 @@ test("a brief assembled with prose OFF carries a sentence of the shipped templat
 	// template resolves with prose false, and its sentence reaches the assembled brief.
 	const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 	const style = resolveStyleBlock(repoRoot, false, "implementer");
-	assert.ok(style?.includes("Keep a sentence at most 25 words"), `the shipped guidance resolved: ${style}`);
+	assert.ok(style?.includes("Write short sentences of up to 25 words"), `the shipped guidance resolved: ${style}`);
 	const brief = assembleImplementerBrief({
 		ticket: 7, title: "Add thing", worktree: "/w/7", branch: "feat/7-add-thing",
 		notes: "/n.md", fastCheck: "true", heavy: HEAVY, remote: "origin", baseBranch: "main",
 		portRange: [9121, 9130], style,
 	});
-	assert.ok(brief.includes("Keep a sentence at most 25 words"), "the assembled brief drops the guidance with prose off");
+	assert.ok(brief.includes("Write short sentences of up to 25 words"), "the assembled brief drops the guidance with prose off");
 });
 
 test("a missing or empty template yields no block — dispatch never fails (#417 keeps the template behavior)", () => {

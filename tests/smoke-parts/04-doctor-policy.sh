@@ -194,7 +194,7 @@ rm -rf "$work/project/docs/alpha" "$work/project/models"
 # are untouched whatever the content (long text does not stop the loop). The share
 # comes from the ONE engine over the WHOLE file (lintProseWithTotals — no second
 # sentence splitter); a zero-sentence file prints the pinned `n/a` placeholder — never
-# NaN or Infinity; the open-ticket count lints each open body with all three rule ids
+# NaN or Infinity; the open-ticket count lints each open body with both rule ids
 # (fake-gh offline); gh unusable degrades that part to an explicit unavailable note
 # while the file shares still print; #417: prose off prints the off state line
 # `info prose: off (default; opt in with a prose block)` instead of silence. Fixtures:
@@ -205,11 +205,15 @@ if ! command -v node >/dev/null 2>&1; then
   echo "SKIP doctor prose-trend section (node not found; the engine cannot run)"
 else
   mkdir -p prose-doctor
-  printf 'Short one here. Another short one here.\n\nOld bad sentence with actually a banned term inside and enough filler words to push the count well past twenty five total words yes ok indeed.\n' >prose-doctor/mixed.md
+  # The over-limit sentence rides the buffered contract (#414): the lint flags only
+  # strictly past cap + buffer (25 + 5 = 30 words). It reuses the wording 12-gate-
+  # ledger-prose-decision.sh pins as its BADLINE.
+  pd_bad='Old bad sentence with enough filler words to push the count well past the buffered sentence limit that the linter enforces yes ok indeed it keeps going and going far beyond the buffer indeed.'
+  printf 'Short one here. Another short one here.\n\n%s\n' "$pd_bad" >prose-doctor/mixed.md
   printf '# Only structure here\n\n```\ncode words are not prose.\n```\n\n| --- | --- |\n' >prose-doctor/empty.md
   node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose={paths:["prose-doctor/*.md"]};fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/prose-cfg.json"
   node -e 'const fs=require("fs");const c=JSON.parse(fs.readFileSync(".devloop.json","utf8"));c.prose=false;fs.writeFileSync(process.argv[1],JSON.stringify(c))' "$work/prose-off-cfg.json"
-  pd_pin=$(gh issue create --title "Prose doctor pin" --body "$(printf 'First line actually carries a banned term here.\nSecond line stays clean indeed.')" | sed 's|.*/issues/||')
+  pd_pin=$(gh issue create --title "Prose doctor pin" --body "$(printf '%s\nSecond line stays clean indeed.' "$pd_bad")" | sed 's|.*/issues/||')
   pd_clean=$(gh issue create --title "Prose doctor clean" --body "Clean body with nothing to flag." | sed 's|.*/issues/||')
   out=$(MULTIPI_CONFIG="$work/prose-cfg.json" bash "$plugin/scripts/doctor.sh" 2>&1); rc=$?
   expect "the prose trend line keeps the doctor ready (findings present, content never blocks)" "0" "$rc"

@@ -226,17 +226,20 @@ test("dispatch brief carries no review-mission block for a ticket with no stored
 // findings); the dispatch proceeds regardless (tickets opened before the lint existed
 // must still run). `prose: false` and a clean body warn nothing.
 
-/** Seven one-sentence units, each holding one banned term ("very"): seven banned-word
- * findings on lines 1, 3, 5, 7, 9, 11, 13 — blank lines keep every unit alone (one
- * sentence per unit: no long-paragraph finding, the count is exactly 7). */
+/** Seven one-sentence units, each an over-limit sentence (31 words > the buffered
+ * limit of 30): seven long-sentence findings on lines 1, 3, 5, 7, 9, 11, 13 — blank
+ * lines keep every unit alone (one sentence per unit: no long-paragraph finding, the
+ * count is exactly 7). */
+const overLimitLine = (which: string): string =>
+	`Line ${which} carries a sentence that runs well past the buffered limit because the linter flags any unit over thirty words and this one keeps going far beyond it indeed now.`;
 const PROSE_FINDINGS_BODY = [
-	"Line one is very clear.",
-	"Line two is very clear.",
-	"Line three is very clear.",
-	"Line four is very clear.",
-	"Line five is very clear.",
-	"Line six is very clear.",
-	"Line seven is very clear.",
+	overLimitLine("one"),
+	overLimitLine("two"),
+	overLimitLine("three"),
+	overLimitLine("four"),
+	overLimitLine("five"),
+	overLimitLine("six"),
+	overLimitLine("seven"),
 ].join("\n\n");
 
 test("dispatch(implementer) warns on the ticket body's prose findings and shows at most the first five (#209)", async () => {
@@ -251,9 +254,9 @@ test("dispatch(implementer) warns on the ticket body's prose findings and shows 
 		assert.ok(t.includes("WARNING prose"), `the receipt carries a WARNING block:\n${t}`);
 		assert.ok(t.includes("7 finding(s)"), `the block names the finding count:\n${t}`);
 		assert.ok(t.includes("showing the first 5"), `the block names the truncation:\n${t}`);
-		assert.ok(t.includes("banned-word") && t.includes("Line one is very clear."), `the first finding is shown with its rule:\n${t}`);
-		assert.ok(t.includes("Line five is very clear."), `the fifth finding is shown:\n${t}`);
-		assert.ok(!t.includes("Line six is very clear.") && !t.includes("Line seven is very clear."), `only five findings are shown:\n${t}`);
+		assert.ok(t.includes("long-sentence") && t.includes("Line one carries"), `the first finding is shown with its rule:\n${t}`);
+		assert.ok(t.includes("Line five carries"), `the fifth finding is shown:\n${t}`);
+		assert.ok(!t.includes("Line six carries") && !t.includes("Line seven carries"), `only five findings are shown:\n${t}`);
 		assert.ok(!t.includes("body truncated"), `a body under the cap carries no truncation note:\n${t}`);
 		assert.ok(!t.includes("[hit"), `single-hit lines carry no per-hit marker:\n${t}`);
 	} finally { fx.cleanup(); }
@@ -352,14 +355,14 @@ test("dispatch(implementer) lints only the first 16384 characters of a huge body
 	try {
 		const ctx = ctxWithAgents(fx);
 		// The finding sits past the 16384-character cap: the uncapped lint would show it.
-		const n = createIssue(fx, "A huge body", `${cleanFiller(17000)}\n\nLine one is very clear.`);
+		const n = createIssue(fx, "A huge body", `${cleanFiller(17000)}\n\n${overLimitLine("one")}`);
 		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
 		const t = textOf(res);
 		assert.equal(res.isError ?? false, false, t);
 		assert.ok(t.includes("WARNING prose"), `the receipt carries a WARNING block:\n${t}`);
 		assert.ok(t.includes("holds no finding(s)"), `the block reports the empty linted window:\n${t}`);
 		assert.ok(t.includes("body truncated"), `the block names the truncation:\n${t}`);
-		assert.ok(!t.includes("Line one is very clear."), `the finding past the cap is not linted:\n${t}`);
+		assert.ok(!t.includes("Line one carries"), `the finding past the cap is not linted:\n${t}`);
 	} finally { fx.cleanup(); }
 });
 
@@ -369,12 +372,12 @@ test("dispatch(implementer) carries the truncation note beside real findings of 
 	try {
 		const ctx = ctxWithAgents(fx);
 		// The finding rides inside the cap; the padding pushes the body past it.
-		const n = createIssue(fx, "Findings then padding", `Line one is very clear.\n\n${cleanFiller(17000)}`);
+		const n = createIssue(fx, "Findings then padding", `${overLimitLine("one")}\n\n${cleanFiller(17000)}`);
 		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
 		const t = textOf(res);
 		assert.equal(res.isError ?? false, false, t);
 		assert.ok(t.includes("holds 1 finding(s)"), `the block names the finding count:\n${t}`);
-		assert.ok(t.includes("Line one is very clear."), `the in-window finding is shown:\n${t}`);
+		assert.ok(t.includes("Line one carries"), `the in-window finding is shown:\n${t}`);
 		assert.ok(t.includes("body truncated"), `the block names the truncation:\n${t}`);
 		assert.ok(!t.includes("showing the first"), `one finding needs no findings-truncation head:\n${t}`);
 	} finally { fx.cleanup(); }
@@ -385,16 +388,16 @@ test("dispatch(implementer) marks duplicate receipt lines with a per-hit marker 
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
-		// One sentence, the same banned term twice: two findings, one rendered line each.
-		const n = createIssue(fx, "A repeated term", "Line one is very clear, and very obvious.");
+		// One line, two identical over-limit sentences: two findings, one rendered line each.
+		const n = createIssue(fx, "A repeated sentence", `${overLimitLine("one")} ${overLimitLine("one")}`);
 		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
 		const t = textOf(res);
 		assert.equal(res.isError ?? false, false, t);
 		assert.ok(t.includes("holds 2 finding(s)"), `the count stays correct:\n${t}`);
-		const bannedLines = t.split("\n").filter((l) => l.includes("banned-word"));
-		assert.equal(bannedLines.length, 2, `exactly two finding lines, one per hit:\n${t}`);
-		assert.ok(bannedLines.every((l) => /\[hit \d\/2\]$/.test(l)), `each duplicate line carries a per-hit marker:\n${t}`);
-		assert.notEqual(bannedLines[0], bannedLines[1], `the identical lines stay distinguishable:\n${t}`);
+		const findingLines = t.split("\n").filter((l) => l.includes("long-sentence"));
+		assert.equal(findingLines.length, 2, `exactly two finding lines, one per hit:\n${t}`);
+		assert.ok(findingLines.every((l) => /\[hit \d\/2\]$/.test(l)), `each duplicate line carries a per-hit marker:\n${t}`);
+		assert.notEqual(findingLines[0], findingLines[1], `the identical lines stay distinguishable:\n${t}`);
 	} finally { fx.cleanup(); }
 });
 
@@ -1693,13 +1696,13 @@ async function analystPlanLint(extraConfig: Record<string, unknown>): Promise<st
 	try {
 		const ctx = ctxWithAgents(fx);
 		// The plan file already exists (the fake analyst writes none): one well-formed
-		// ticket whose Why line holds the banned "very" and "robust", nothing else.
+		// ticket whose Why line holds two identical over-limit sentences, nothing else.
 		const planFile = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
 		mkdirSync(path.dirname(planFile), { recursive: true });
 		writeFileSync(planFile, [
 			"# Plan", "",
 			"## Ticket: Widget", "",
-			"Why: the widget is very robust.", "",
+			"Why: short lead. The widget carries a sentence that runs well past the buffered limit because the linter flags any unit over thirty words and this one keeps going far beyond it indeed now. The widget carries a sentence that runs well past the buffered limit because the linter flags any unit over thirty words and this one keeps going far beyond it indeed now.", "",
 			"- [ ] it works",
 			"Depends on: none",
 			"Size: S",
@@ -1724,12 +1727,14 @@ async function analystPlanLint(extraConfig: Record<string, unknown>): Promise<st
 }
 
 test("dispatch(analyst) lints the plan with an opted-in prose block; the absent block and prose: false silence the findings (#417)", async () => {
-	// An explicit block opts in: the two banned terms of the Why line are lint errors
-	// naming the ticket, each quoting the whole sentence
-	const msg = 'ticket "Widget": line 3 banned-word: Why: the widget is very robust.';
-	// the two banned terms of one sentence share the line, rule and quote: they group,
-	// and each carries the #209 [hit i/m] marker (review-205 nit)
-	assert.deepEqual(await analystPlanLint({ prose: {} }), [`${msg} [hit 1/2]`, `${msg} [hit 2/2]`]);
+	// An explicit block opts in: the Why line holds two identical over-limit sentences,
+	// two long-sentence errors naming the ticket, sharing line, rule and quote — they
+	// group, and each carries the #209 [hit i/m] marker (review-205 nit)
+	const lines = await analystPlanLint({ prose: {} });
+	assert.equal(lines.length, 2);
+	assert.match(lines[0], /^ticket "Widget": line 3 long-sentence: The widget carries .* \[hit 1\/2\]$/);
+	assert.match(lines[1], /^ticket "Widget": line 3 long-sentence: The widget carries .* \[hit 2\/2\]$/);
+	assert.equal(lines[0].replace(/ \[hit \d\/2\]$/, ""), lines[1].replace(/ \[hit \d\/2\]$/, ""), "the grouped lines share line, rule and quote");
 	// the absent block is the new default OFF (#417): the same plan lints green
 	assert.deepEqual(await analystPlanLint({}), [], "an absent prose block leaves the plan lint off");
 	// `prose: false` removes the rule at the call site: the same plan lints green
