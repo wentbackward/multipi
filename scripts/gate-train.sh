@@ -542,10 +542,6 @@ stack_branch() {
     unresolved=""
     refused=""
     refuse_why=""
-    covered=()
-    unresolved=""
-    refused=""
-    refuse_why=""
     while IFS= read -r file; do
       [ -n "$file" ] || continue
       rule=$(conflict_rule "$file")
