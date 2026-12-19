@@ -5,6 +5,9 @@
 #   .pi/agents/               (role prompts; project layer, overrides the bundled copy)
 #   .pi/skills/devloop*/      (orchestrator skills)
 #   templates/style.md        (the plain-language style block every brief carries, #207)
+#   .pi/MULTIPI-STAMP         (the provenance stamp: source oid, UTC time, installer
+#                              version — the record that makes a stale install
+#                              discoverable, ticket #428; a re-run overwrites it)
 # Idempotent: re-running syncs from this repo. Usage: install.sh [target-repo]   (default: current dir)
 set -euo pipefail
 
@@ -109,5 +112,26 @@ if [ "$(realpath "$plugin_root/templates/style.md")" != "$(realpath "$target/tem
 	cp -f "$plugin_root/templates/style.md" "$target/templates/style.md"
 fi
 
+# 6. The provenance stamp (ticket #428): the record that makes a stale installed loop
+#    discoverable. The source HEAD oid, the UTC install time and the installer version
+#    land in one small file; scripts/doctor.sh reads it for an advisory NOTE (spec §11).
+#    Written LAST: by the time set -e lets us get here, every copy above succeeded.
+#    Idempotent — a re-run overwrites the stamp.
+stamp_oid=$(git -C "$plugin_root" rev-parse HEAD 2>/dev/null || echo unknown)
+stamp_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+stamp_ver=$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([^"]+)".*$/\1/p' "$plugin_root/package.json" 2>/dev/null | head -n1 || true)
+[ -n "$stamp_ver" ] || stamp_ver=unknown
+mkdir -p "$target/.pi"
+cat >"$target/.pi/MULTIPI-STAMP" <<EOF
+# multipi provenance stamp — written by scripts/install.sh at the end of a successful run.
+# Advisory: which source commit this installed copy came from. scripts/doctor.sh reads it
+# for a NOTE (docs/SPEC.md §11); nothing in the loop consumes it. Safe to delete: the
+# next install rewrites it.
+oid=$stamp_oid
+installed=$stamp_ts
+installer=$stamp_ver
+EOF
+
+echo "install: provenance stamp written to $target/.pi/MULTIPI-STAMP"
 echo "install: multipi dev loop installed into $target"
 echo "install: next: write $target/.devloop.json (see .pi/templates/devloop.json), then run scripts/doctor.sh"

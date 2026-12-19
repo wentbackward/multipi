@@ -61,7 +61,9 @@ Install layout: `scripts/install.sh <repo>` copies scripts/ into the target's `s
 extension (self-contained, with its own `agents/` fallback copy), roles and skills go into the
 target's `.pi/` tree. `templates/style.md` — the plain-language style block every brief carries
 (§8) — goes into the target's `templates/` dir. Targets become self-contained and re-install is
-a sync. In THIS repo the installed `.pi/` copies are
+a sync. Every successful run ends with a provenance stamp: `.pi/MULTIPI-STAMP` in the target carries
+the source commit oid, the UTC install time and the installer version (ticket #428); a re-run
+overwrites it. The stamp is the record the doctor's advisory note reads (§11). In THIS repo the installed `.pi/` copies are
 byte-identical mirrors of their sources, pinned by `tests/unit/installsync.test.ts`.
 
 Where state lives (everything is derivable; nothing is stored that cannot be reconstructed):
@@ -1241,8 +1243,8 @@ own rc 2. The named scripts remain fully standalone.
   refs both render the conservative `green`, never a false `merged`.
 - `doctor.sh` — the readiness diagnosis: it resolves and validates the config and reports
   the factory/store health, the policy, the roles/stages/variables, the docs surface, the
-  extension runtime, the provider tool-name grammar, the orphaned branches and the stale
-  lifecycle labels. One surface is NEVER blocking by design (plain-language spec §4.5,
+  extension runtime, the provider tool-name grammar, the orphaned branches, the stale
+  lifecycle labels and the install's provenance stamp. One surface is NEVER blocking by design (plain-language spec §4.5,
   ticket #210): the prose trend line `info prose: …`. It is one line, printed when the
   prose lint is on. Naming each `prose.paths` file with its share of sentences strictly
   past the buffered sentence limit (cap + 5 words, §6).
@@ -1266,6 +1268,14 @@ own rc 2. The named scripts remain fully standalone.
   visible, never silent.
   It shows the trend so the operator can raise a one-time cleanup ticket for a file that
   stays bad.
+
+  **The provenance note (ticket #428).** `scripts/install.sh` writes `.pi/MULTIPI-STAMP` into
+  the target at the end of a successful run: the source commit oid, the UTC install time and
+  the installer version. The doctor reads the stamp and prints ONE advisory note — a NOTE,
+  never a MISSING or a PROBLEM: staleness is discoverable, not breakage. With no upstream
+  source resolvable, the stamp alone is the record. With `MULTIPI_SOURCE` set to a usable git
+  checkout, or a sibling `multipi` clone beside the target, the note names both oids and the
+  gap. No stamp (or no oid in it): no note, and the rc and the ready count are untouched.
 
   An empty or absent `checks` array is the config schema's own default. The doctor
   notes it and stays ready (ticket #312). The gate itself refuses an empty set
@@ -1370,6 +1380,7 @@ is the authoritative inventory; AGENTS.md points here for the seam detail instea
 | `MULTIPI_LEDGER_ISSUE_LIMIT` | operator | the open-issue-list ceiling of `ledger.sh tickets` (canonical decimal positive integer, default 2000; malformed/non-positive ⇒ silent default — a threshold seam never refuses); a list that REACHES the ceiling warns naming the seam — an issue past the ceiling can never be matched (ticket #188 review round 1: the former silent `--limit 500` hid the numbering gap) |
 | `MULTIPI_GH_SETTLE_SECONDS` | loop-spawned processes | merge-train: sleep between PR open and the merge-wait poll (default 3 s) |
 | `MULTIPI_PROVIDER` / `MULTIPI_PROBE_TOOL_NAMES` | operator | provider tool-name grammar probe (what-if rename without shipping) |
+| `MULTIPI_SOURCE` | doctor | the installed loop's upstream source tree: a git checkout the provenance note compares the stamp's oid against; unset or unusable falls back to a sibling `multipi` clone beside the target (ticket #428) |
 
 `_POLICYSHIM_DEPTH` is internal plumbing, not a `MULTIPI_*` operator seam. The fake stand-ins
 carry their own seams (`FAKE_PI_*`, `FAKE_GH_*`) — test infrastructure, not loop contracts.
