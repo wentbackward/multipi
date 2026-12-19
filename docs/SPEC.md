@@ -1503,7 +1503,8 @@ check anyway (ticket #294).
 
 The in-gate journal compaction step (ticket #280) carries the hysteresis. When the `prose`
 block is present and not `false` and the resolved journal exists on the train, the gate
-counts its live entries. #417: an absent block is off too. OVER the `prose.decision_entries` trigger (default 100) it runs
+counts its live entries. #417: an absent block is off too. OVER the
+`prose.decision_entries` trigger (default 100) it runs
 `scripts/docs-archive.sh journal --apply`, landing at the `prose.decision_keep` floor, and
 commits ONE extra commit before every check. The train-<last> ref and the record's gated
 head follow the commit, so merge-train replays and merges it with the last branch. The
