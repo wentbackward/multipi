@@ -1221,9 +1221,9 @@ own rc 2. The named scripts remain fully standalone.
   the factory/store health, the policy, the roles/stages/variables, the docs surface, the
   extension runtime, the provider tool-name grammar, the orphaned branches and the stale
   lifecycle labels. One surface is NEVER blocking by design (plain-language spec §4.5,
-  ticket #210): the prose trend line `info prose: …` — one line, printed when the prose
-  lint is on. Naming each `prose.paths` file with its share of sentences strictly past
-  the buffered sentence limit (cap + 5 words, §6).
+  ticket #210): the prose trend line `info prose: …`. It is one line, printed when the
+  prose lint is on. Naming each `prose.paths` file with its share of sentences strictly
+  past the buffered sentence limit (cap + 5 words, §6).
 
   (`<path> <long>/<total> (<pct>%)`, the share being the file's `long-sentence` finding
   count over its TOTAL sentence count — the denominator comes from the ONE engine's
@@ -1232,11 +1232,14 @@ own rc 2. The named scripts remain fully standalone.
   fences, headings and separator rows) prints the pinned `n/a` placeholder instead of a
   share — the line never carries `NaN` or `Infinity`; an empty match set says `no files
   matched prose.paths`. The line's last part counts the open tickets whose bodies hold
-  findings (every open body linted with both rule ids). `open tickets with
-  findings: <n>`, or `open tickets: unavailable (gh)` when gh is missing, unauthenticated
-  or the list query fails — the file shares still print in that case. The line is never a
-  PROBLEM or MISSING: the ready count and the doctor rc are untouched whatever the
-  content (long text does not stop the loop), and `prose: false` prints no line at all.
+  findings (every open body linted with both rule ids).
+  `open tickets with findings: <n>`, or `open tickets: unavailable (gh)` when
+  gh is missing, unauthenticated or the list query fails. The file shares still
+  print in that case.
+
+  The line is never a PROBLEM or MISSING. The ready count and the doctor rc are
+  untouched whatever the content (long text does not stop the loop).
+  `prose: false` prints no line at all.
   It shows the trend so the operator can raise a one-time cleanup ticket for a file that
   stays bad.
 
