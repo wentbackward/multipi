@@ -1492,7 +1492,10 @@ unmerged file is covered by a codified rule. The rules: `decisions-chronological
 two smoke-area branches each adding parts collide on the shared manifest. The union keeps
 both sides instead of escalating. Each resolution logs `auto-resolved: <rule> on <file>`;
 the resolved file stays beside the gate logs. A single uncovered file refuses exactly as
-before — exit 3, branch named.
+before — exit 3, branch named. The net-delta commit itself fails closed too (review #425):
+a failing commit (a pre-commit hook, a missing identity) refuses the train through the
+same exit-3 path — the gate never forces the train ref onto the previous head, and never
+runs a check on the dirty staged tree.
 
 A `serial: true` check is kept out of the parallel set. It runs alone, after the set drains,
 in config order — for a check that cannot share the machine. Every check finishes before the
