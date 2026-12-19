@@ -25,7 +25,9 @@
  *   sentence when a run of terminators and closing quotes/brackets after it reaches
  *   whitespace or the end; a `.` followed by a DIGIT never ends (`1.5`, `v2.0` are one
  *   word). An abbreviation ("e.g. ") falsely splits — harmless: false splits only
- *   shorten sentences, they can never invent a finding.
+ *   shorten sentences, they can never invent a finding. Whitespace-only material after
+ *   the last real terminator is NOT a sentence (#421): a trailing space or a
+ *   URL-removed line never invents a phantom tail sentence.
  * - The lint flags STRICTLY PAST the authored cap + buffer (ticket #414): a sentence
  *   over maxSentenceWords + SENTENCE_WORD_BUFFER (25 + 5 = 30 words by default) and a
  *   paragraph over maxParagraphSentences + PARAGRAPH_SENTENCE_BUFFER (6 + 1 = 7 by
@@ -191,7 +193,8 @@ const firstNonWs = (text: string, from: number): number => {
 };
 
 /** The sentences of a unit's joined text: tiled terminator-delimited ranges plus the
- * unterminated tail. A sentence ends only inside the unit — blank lines and list items
+ * unterminated tail WHEN it holds a non-whitespace character (whitespace-only tails are
+ * dropped, #421). A sentence ends only inside the unit — blank lines and list items
  * already broke the units. */
 function splitSentences(text: string): Sentence[] {
 	const out: Sentence[] = [];
@@ -205,7 +208,10 @@ function splitSentences(text: string): Sentence[] {
 		start = j;
 		i = j - 1; // the consumed run is scanned, not re-tested char by char
 	}
-	if (start < text.length) out.push({ text: text.slice(start), startIdx: start, endIdx: text.length, lineIdx: firstNonWs(text, start) });
+	// A whitespace-only remainder after the last terminator is not a sentence (#421):
+	// it used to count as one phantom tail — a false long-paragraph on clean prose.
+	// A tail holding a letter or digit keeps today's behavior.
+	if (start < text.length && /\S/.test(text.slice(start))) out.push({ text: text.slice(start), startIdx: start, endIdx: text.length, lineIdx: firstNonWs(text, start) });
 	return out;
 }
 
