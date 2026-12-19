@@ -710,7 +710,10 @@ fi
 # oid, the UTC install time and the installer version. The doctor reads it for ONE
 # advisory NOTE — never counted, never blocking: staleness is discoverable, not a breakage
 # (the NOTE-vs-MISSING choice is recorded in DECISIONS). No stamp, or no oid in it:
-# silence — a tree installed before the stamp existed is not a problem.
+# silence — a tree installed before the stamp existed is not a problem. `oid=unknown`
+# is install.sh's MISSING-oid marker for a source tree without git metadata (the
+# export-without-.git shape, #431): a present string carrying no oid information, so
+# it reads exactly like no oid at all — the stamp file remains the record.
 # The upstream source resolves in two steps: MULTIPI_SOURCE (the documented seam, §13)
 # when it names a usable git checkout, else a sibling `multipi` clone beside the target.
 # With neither, the stamp alone is the record.
@@ -718,6 +721,7 @@ if [ -n "$DL_ROOT" ] && [ -f "$DL_ROOT/.pi/MULTIPI-STAMP" ]; then
   stamp_oid=$(sed -nE 's/^oid=(.*)$/\1/p' "$DL_ROOT/.pi/MULTIPI-STAMP" | head -n1)
   stamp_at=$(sed -nE 's/^installed=(.*)$/\1/p' "$DL_ROOT/.pi/MULTIPI-STAMP" | head -n1)
   stamp_ver=$(sed -nE 's/^installer=(.*)$/\1/p' "$DL_ROOT/.pi/MULTIPI-STAMP" | head -n1)
+  if [ "$stamp_oid" = "unknown" ]; then stamp_oid=""; fi
   if [ -n "$stamp_oid" ]; then
     stamp_when="${stamp_at:-unknown time}${stamp_ver:+ ($stamp_ver)}"
     prov_up=""
