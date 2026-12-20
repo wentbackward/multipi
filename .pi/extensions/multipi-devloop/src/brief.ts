@@ -620,13 +620,15 @@ the content stay. The prose lint flags these units:
 ${w.findings.map((f) => `- ${f}`).join("\n")}
 Adjust the WORDING of the named units only. Keep the structure, the ticket set and every
 other line byte-for-byte: add no ticket, drop no ticket, retitle none, touch no section the
-findings do not name. Write the corrected FULL plan to the same path.
+findings do not name. Write the corrected plan to the same path INCREMENTALLY — successive
+bash appends, never one giant heredoc; verify each append landed.
 `
 		: r
 			? `
 ## Plan round ${planRoundCounter(r.round, r.maxRounds)} — the previous plan IS the starting point
 Your previous plan is at \`${i.planPath}\`. It was not accepted. Fix exactly what is listed here
-and write the corrected FULL plan to the same path.
+and write the corrected plan to the same path INCREMENTALLY — successive bash appends,
+never one giant heredoc; verify each append landed.
 ${r.lint.length > 0 ? `\nLint errors (the machine):\n${r.lint.map((e) => `- ${e}`).join("\n")}\n` : ""}${r.reports.length > 0 ? `\nReview findings — read each report and act on every finding:\n${r.reports.map((p) => `- ${p}`).join("\n")}\n` : ""}${r.prose && r.prose.length > 0 ? `\nProse findings (wording — fix them in passing; a prose finding never invalidates the round on its own):\n${r.prose.map((p) => `- ${p}`).join("\n")}\n` : ""}
 Keep the text of every OTHER ticket byte-for-byte: an unchanged ticket keeps its acceptance,
 a changed one is reviewed again. Change a ticket only where a finding or a lint error needs it.
@@ -646,8 +648,12 @@ Before planning:
    Never create, edit or label issues from here; only read.
 
 ## Deliverable
-Write the plan to \`${i.planPath}\` (outside git — never commit it) and repeat the FULL plan text
-at the end of your report. Exact format, tickets in dependency order:
+Write the plan to \`${i.planPath}\` (outside git — never commit it) and author it INCREMENTALLY:
+build the file section by section with successive bash appends (the opening sections first,
+then each ticket, out of scope last). Never one giant heredoc; verify each append landed with
+\`tail\`/\`wc -c\`. Your report is a SHORT summary only — what you wrote and where, any
+deviations, any open questions. Never paste the plan text into it. Exact format, tickets in
+dependency order:
 
 ## Ticket: <imperative title, <= 10 words, no \`,\` and no \`;\`>
 Why: <one or two sentences, anchored in the spec/feedback>

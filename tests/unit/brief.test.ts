@@ -214,6 +214,32 @@ test("analyst brief: spec mode carries spec, repo, plan path and the plan contra
 	assert.ok(brief.includes("STATUS: DONE"), "report contract");
 });
 
+// ---- ticket #434: stream the plan write, drop the full-plan report clone ------
+//
+// The analyst is the loop's only unbounded single-shot unit. Two giant single-turn outputs
+// made it worse: one whole plan in a single heredoc, and the FULL plan repeated at the end of
+// the report. Nothing consumes the report clone (every reader opens the plan FILE). These tests
+// pin the two replacements: incremental authoring of the file, and a BOUNDED report summary.
+
+test("analyst brief: the plan is authored incrementally and the report is a bounded summary, never the plan text (#434)", () => {
+	const brief = assembleAnalystBrief({ spec: "docs/prd.md", repoRoot: "/repo", planPath: "/h/notes/tickets-prd.md" });
+	// the full-plan report clone is gone: no directive repeats the plan into the report
+	assert.ok(!/repeat the FULL plan/i.test(brief), "no full-plan report clone directive");
+	assert.ok(!/at the end of your report/i.test(brief), "no report-clone trailer");
+	assert.ok(!/FULL plan/i.test(brief), "the string FULL plan appears nowhere in the analyst brief");
+	// incremental authoring is mandated: successive appends, never one giant heredoc
+	assert.ok(/INCREMENTALLY/i.test(brief), "incremental authoring is mandated");
+	assert.ok(/successive bash appends/i.test(brief), "the file is built with successive appends");
+	assert.ok(/Never one giant heredoc/i.test(brief), "one giant heredoc is refused");
+	assert.ok(/verify each append landed/i.test(brief), "each append is verified before the next");
+	// the report is bounded: one assertion that it asks for a summary (what/where/open
+	// questions), not the plan text.
+	const boundedSummary = /SHORT summary/i.test(brief) && /what you wrote and where/i.test(brief)
+		&& /deviations/i.test(brief) && /open questions/i.test(brief);
+	assert.ok(boundedSummary, "the report is a bounded summary: what/where, deviations, open questions");
+	assert.ok(/Never paste the plan text/i.test(brief), "the report must not carry the plan text");
+});
+
 test("analyst brief: focus mode embeds the operator feedback verbatim", () => {
 	const brief = assembleAnalystBrief({ focus: "the alert email arrived TWICE", repoRoot: "/repo", planPath: "/p.md" });
 	assert.ok(brief.includes("the alert email arrived TWICE"), "feedback verbatim");
@@ -231,6 +257,9 @@ test("analyst brief: the wording-fix mission quotes the findings and keeps every
 	assert.ok(brief.includes("/p/plan.md"), "the plan path");
 	assert.ok(/byte-for-byte/.test(brief), "the byte-stability instruction");
 	assert.ok(!brief.includes("## Plan round"), "a wording fix is not a full round");
+	// #434: the round brief carries no full-plan clone and authors the corrected plan incrementally
+	assert.ok(!/FULL plan/i.test(brief), "no full-plan text in the wording-fix brief");
+	assert.ok(/INCREMENTALLY/i.test(brief) && /successive bash appends/i.test(brief), "the corrected plan is authored incrementally");
 });
 
 test("analyst brief: a full round carries the prose findings beside the lint errors; no prose, no block", () => {
@@ -240,6 +269,9 @@ test("analyst brief: a full round carries the prose findings beside the lint err
 	assert.ok(/never invalidates/i.test(withProse), "the brief states a prose finding cannot kill the round");
 	const without = assembleAnalystBrief({ spec: "docs/prd.md", repoRoot: "/repo", planPath: "/p/plan.md", round: { round: 2, maxRounds: 15, lint: [], reports: [] } });
 	assert.ok(!without.includes("long-sentence"), "no prose block without findings");
+	// #434: the round brief carries no full-plan clone and authors the corrected plan incrementally
+	assert.ok(!/FULL plan/i.test(withProse), "no full-plan text in the full-round brief");
+	assert.ok(/INCREMENTALLY/i.test(withProse) && /successive bash appends/i.test(withProse), "the corrected plan is authored incrementally");
 });
 
 // ---- ticket #191: the ledger slice in the analyst brief (spec 2026-12-12 §4) ------------
