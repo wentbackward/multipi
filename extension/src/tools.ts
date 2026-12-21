@@ -1233,8 +1233,15 @@ function planNext(ctx: ToolContext, rec: PlanRecord, plan: Plan): { step: PlanSt
 /** Is a child of the plan loop (the analyst, or a ticket/plan stage) in flight? */
 function planChildRunning(ctx: ToolContext, state: DispatchState, rec: PlanRecord): boolean {
 	const names = allStages(ctx.cfg).filter((s) => s.at !== "review").map((s) => `stage-${s.name}`);
-	// The chained tickets pass (ticket #435) runs under `<analyst key>-tickets`.
-	return Object.entries(state).some(([k, e]) => e.status === "running" && (k === rec.key || k === `${rec.key}-tickets` || names.some((n) => k === n || k.startsWith(`${n}-t`))));
+	// The chained tickets pass (ticket #435) runs under `<analyst key>-tickets`. Ticket
+	// #438: a chain member is attributed by its `chainOf` tag — a foreign chain child
+	// squatting this record's key (a spec slug ending in `-tickets`) is NOT this
+	// record's child. An untagged entry reads by the legacy suffix rule, exactly as today.
+	return Object.entries(state).some(([k, e]) => {
+		if (e.status !== "running") return false;
+		if (e.chainOf !== undefined) return e.chainOf === rec.key;
+		return k === rec.key || k === `${rec.key}-tickets` || names.some((n) => k === n || k.startsWith(`${n}-t`));
+	});
 }
 
 /** The stop gate's view of the plan loop: undefined unless a plan is drafted. */
@@ -1510,7 +1517,21 @@ function foundationCompletion(
 		// Chain the tickets pass: it inserts the bodies under the headings and records the
 		// round — the round-stay rule of analystCompletion reads this checkpoint.
 		const ticketsKey = `${key}-tickets`;
-		const ticketsEntry: DispatchEntry = { pid: 0, role: role.name, worktree: ctx.cfg.root, startedAt: Date.now(), status: "running" };
+		// Ticket #438: never chain onto a key a running entry holds — a spec slug ending
+		// in `-tickets` makes this chain's slot another spec's base key. Overwriting it
+		// would trip the generation guard on the chained child's terminal write and its
+		// round record would never land. The checkpoint stands (phase "foundation"): the
+		// next dispatch resumes the tickets pass, and the running entry is untouched.
+		if (readState(ctx.stateDir)[ticketsKey]?.status === "running") {
+			appendToReport(ctx, key, [
+				"",
+				"## Plan loop (decided by the tool)",
+				"The FOUNDATION pass is on disk — the markers are there and the title outline stands.",
+				`The TICKETS pass was NOT chained: the key '${ticketsKey}' is held by a running entry (a spec slug ending in '-tickets' collides with a chain slot). The checkpoint stands — the next dispatch resumes the tickets pass.`,
+			].join("\n"));
+			return;
+		}
+		const ticketsEntry: DispatchEntry = { pid: 0, role: role.name, worktree: ctx.cfg.root, startedAt: Date.now(), status: "running", chainOf: key };
 		persistEntry(ctx, ticketsKey, ticketsEntry);
 		const ac = spawnAndTrack(ctx, ticketsKey, role, { task: ticketsTask, worktree: ctx.cfg.root, signal, onUpdate });
 		// The chained child records under the BASE key: the record is the analyst's, not the
@@ -1790,7 +1811,38 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		pruneDead(state);
 		const slug = branchSlug(params.spec ? path.basename(params.spec) : "operator-feedback") || "analysis";
 		const key = `analyst-${slug}`;
-		if (state[key]?.status === "running" || state[`${key}-tickets`]?.status === "running") {
+		// Ticket #438: attribute a running entry by its chain tag before refusing. An
+		// entry is OWN when untagged (legacy reads as today) or tagged to THIS
+		// dispatch's key — a chain entry's tag names its BASE, so an own tagged chain
+		// child blocks the base's re-dispatch exactly as the legacy suffix rule does.
+		// An entry tagged to ANOTHER base is a foreign chain child squatting this
+		// analyst's key — a spec slug ending in `-tickets` collides with a chain slot —
+		// so the dispatch refuses instead of overwriting the running entry. When the
+		// foreign tag's base exists, the refusal names the holder; when the base has
+		// vanished (doctor repair, a hand-edit), the entry cannot be attributed, and
+		// the key stays held behind the plain refusal (fail closed).
+		const atKey = state[key];
+		const atChain = state[`${key}-tickets`];
+		const holds = (e: DispatchEntry | undefined): boolean =>
+			!!e && e.status === "running" && (e.chainOf === undefined || e.chainOf === key);
+		let squat: string | undefined;
+		let stranded = false;
+		// A foreign tag at the BASE slot: another spec's chain child squatting.
+		if (atKey?.status === "running" && atKey.chainOf !== undefined && atKey.chainOf !== key) {
+			if (state[atKey.chainOf] !== undefined) squat = atKey.chainOf;
+			else stranded = true;
+		}
+		// A foreign tag at the CHAIN slot: unreachable from system-written state — a
+		// chain entry at `<key>-tickets` always carries `chainOf === key` — so this
+		// branch only fires on hand-planted or corrupted state. Defence anyway.
+		if (squat === undefined && atChain?.status === "running" && atChain.chainOf !== undefined && atChain.chainOf !== key) {
+			if (state[atChain.chainOf] !== undefined) squat = atChain.chainOf;
+			else stranded = true;
+		}
+		if (squat !== undefined) {
+			return { ...text(`the key '${key}' is held by the running tickets chain of '${squat}' — a spec slug ending in '-tickets' collides with a chain slot: wait for that chain to finish, or rename one spec. In-flight: ${inFlightList(state)}`), isError: true };
+		}
+		if (stranded || holds(atKey) || holds(atChain)) {
 			return { ...text(`an analyst for '${slug}' is already running. In-flight: ${inFlightList(state)}`), isError: true };
 		}
 		const planPath = path.join(ctx.paths.notesDir, `tickets-${slug}.md`);
@@ -3135,8 +3187,15 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				// the tickets child) both surface: the chain message and the round verdict.
 				const lateAll = unseenTerminals(state, readSeen(ctx.stateDir));
 				const superseded = lateAll.filter(([k, e]) => {
-					if (!k.endsWith("-tickets")) return false;
-					const base = state[k.slice(0, -"-tickets".length)];
+					// Ticket #438: attribute the chain base by the entry's `chainOf` tag —
+					// the key's `-tickets` suffix proves nothing (a spec slug can end in
+					// `-tickets`). The tag must name a real base: the base entry below has
+					// to exist. An untagged entry reads by the suffix rule, exactly as today.
+					const baseKey = e.chainOf !== undefined
+						? e.chainOf
+						: k.endsWith("-tickets") ? k.slice(0, -"-tickets".length) : null;
+					if (baseKey === null) return false;
+					const base = state[baseKey];
 					return !!base && base.status !== "running" && terminalTime(base) > terminalTime(e);
 				});
 				const supKeys = new Set(superseded.map(([k]) => k));
