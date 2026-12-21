@@ -516,6 +516,10 @@ export function buildScenarioComment(ticket: number, lines: ScenarioLine[]): str
 }
 
 // ---- analyst --------------------------------------------------------------
+/** The two passes of a first analyst round (ticket #435): the foundation pass writes the
+ * skeleton (no bodies); the tickets pass appends the bodies under the existing headings. */
+export type AnalystPass = "foundation" | "tickets";
+
 export interface AnalystBriefInput {
 	/** The exact `multipi:vars` line every ticket must carry (config-variables spec §4.2). */
 	stamp?: string;
@@ -544,6 +548,12 @@ export interface AnalystBriefInput {
 	 * prose findings are the WHOLE mission — adjust the named units only, keep everything
 	 * else byte-stable. Wins over `round` when both are set. */
 	wordingFix?: { round: number; maxRounds: number; findings: string[] };
+	/** The pass of a two-pass round (ticket #435): "foundation" writes the skeleton (the
+	 * ledger gap, the design direction, the out-of-scope list, the ticket titles — no
+	 * bodies); "tickets" appends the bodies under the existing headings. Absent: the
+	 * whole-plan brief (a first plan, a fix round, a wording fix). A pass never carries a
+	 * round mission: passes belong to the FIRST round only. */
+	pass?: AnalystPass;
 	/** The resolved plain-language style block (plain-language spec §5, #207); omitted only when the template is absent (#417: guidance rides every brief). */
 	style?: string;
 }
@@ -620,55 +630,40 @@ the content stay. The prose lint flags these units:
 ${w.findings.map((f) => `- ${f}`).join("\n")}
 Adjust the WORDING of the named units only. Keep the structure, the ticket set and every
 other line byte-for-byte: add no ticket, drop no ticket, retitle none, touch no section the
-findings do not name. Write the corrected plan to the same path INCREMENTALLY — successive
-bash appends, never one giant heredoc; verify each append landed.
+findings do not name. Edit the named units IN PLACE with the \`edit\` tool — never re-emit
+the whole file; a NEW section appends via bash heredoc. When you rewrite plan text in bash,
+never blind-append to the existing file — it duplicates content: rebuild the file instead,
+the first section overwriting (\`>\`) and the remainder appending (\`>>\`). Verify each write landed.
 `
 		: r
 			? `
 ## Plan round ${planRoundCounter(r.round, r.maxRounds)} — the previous plan IS the starting point
-Your previous plan is at \`${i.planPath}\`. It was not accepted. Fix exactly what is listed here
-and write the corrected plan to the same path INCREMENTALLY — successive bash appends,
-never one giant heredoc; verify each append landed.
+Your previous plan is at \`${i.planPath}\`. It was not accepted. Fix exactly what is listed here.
+Edit the named units IN PLACE with the \`edit\` tool — never re-emit the whole file; a NEW
+section appends via bash heredoc. When you rewrite plan text in bash, never blind-append to
+the existing file — it duplicates content: rebuild the file instead, the first section
+overwriting (\`>\`) and the remainder appending (\`>>\`). Verify each write landed.
 ${r.lint.length > 0 ? `\nLint errors (the machine):\n${r.lint.map((e) => `- ${e}`).join("\n")}\n` : ""}${r.reports.length > 0 ? `\nReview findings — read each report and act on every finding:\n${r.reports.map((p) => `- ${p}`).join("\n")}\n` : ""}${r.prose && r.prose.length > 0 ? `\nProse findings (wording — fix them in passing; a prose finding never invalidates the round on its own):\n${r.prose.map((p) => `- ${p}`).join("\n")}\n` : ""}
 Keep the text of every OTHER ticket byte-for-byte: an unchanged ticket keeps its acceptance,
 a changed one is reviewed again. Change a ticket only where a finding or a lint error needs it.
 `
 			: `
 `;
-	return `Work at ${i.repoRoot}.
-
-## Assignment
-${assignment}
-${roundBlock}
-Before planning:
+	// The blocks every analyst brief shares (the whole-plan brief and the two passes alike):
+	// the research steps, the bounded report sentence, the per-ticket tail lines, the lint
+	// paragraph, the stamp trailer and the rules. Extracted so the pass briefs and the
+	// whole-plan brief can never drift apart on the shared surface.
+	const beforePlanning = `Before planning:
 1. Read the project's AGENTS.md and the material above in full.
 2. Skim the existing code enough to use its real vocabulary (module names, APIs, test layout).
 3. List the open tickets (\`gh ${i.repoSlug ? "-R "+i.repoSlug+" " : ""}issue list --state open --json number,title\`) and treat their scope
    as ALREADY CLAIMED — do not re-propose it; you may propose tickets that depend on them.
-   Never create, edit or label issues from here; only read.
-
-## Deliverable
-Write the plan to \`${i.planPath}\` (outside git — never commit it) and author it INCREMENTALLY:
-build the file section by section with successive bash appends (the opening sections first,
-then each ticket, out of scope last). Never one giant heredoc; verify each append landed with
-\`tail\`/\`wc -c\`. Your report is a SHORT summary only — what you wrote and where, any
-deviations, any open questions. Never paste the plan text into it. Exact format, tickets in
-dependency order:
-
-## Ticket: <imperative title, <= 10 words, no \`,\` and no \`;\`>
-Why: <one or two sentences, anchored in the spec/feedback>
-Acceptance criteria:
-- [ ] <falsifiable: a test or a command proves it>
-Depends on: <earlier ticket title in this plan, an open ticket #<n>, or "none">
-Size: S|M   (S = one focused implementer pass)
-Visual: yes|no   (yes = the ticket changes what a user sees)
-${i.ledger ? `Ledger: <the requirement text of one ledger row this ticket covers — one line per row; "none" when the ticket has no PRD requirement>\n` : ""}${i.stamp ? `${i.stamp}\n` : ""}
-After the tickets:
-
-## Out of scope
-- <spec/feedback item deliberately not ticketed, and why>
-${coverage}${ledgerBlock}${design}
-A machine lints this plan before anyone reads it: a ticket with no criterion, no Size or no
+   Never create, edit or label issues from here; only read.`;
+	const reportBound = `Your report is a SHORT summary only — what you wrote and where, any
+deviations, any open questions. Never paste the plan text into it.`;
+	const ledgerFieldLine = i.ledger ? `Ledger: <the requirement text of one ledger row this ticket covers — one line per row; "none" when the ticket has no PRD requirement>\n` : "";
+	const stampFieldLine = i.stamp ? `${i.stamp}\n` : "";
+	const lintParagraph = `A machine lints this plan before anyone reads it: a ticket with no criterion, no Size or no
 Visual line, a duplicate title, a title that holds \`,\` or \`;\` (they separate titles in
 \`${i.ledger ? "Depends on" : "Depends on and Coverage"}\`), a \`Depends on\` that names no EARLIER ticket title (verbatim)
 nor an open ticket \`#<n>\`, a missing section${i.ledger
@@ -676,9 +671,9 @@ nor an open ticket \`#<n>\`, a missing section${i.ledger
 		? ", a PRD heading the \`## Ledger\` section omits, a \`Ledger:\` line that names no gap row of the plan's \`## Ledger\` section"
 		: ", a \`Ledger:\` line that names no gap row of the base ledger"
 	: i.spec ? ", a spec heading the coverage omits, a ticket no coverage line names" : ""} — each
-sends the plan back to you. Then a reviewer scores every ticket alone, then the whole plan.
-${i.stamp ? `\nEVERY ticket ends with this exact line, unchanged (the loop reads it; the lint fails a ticket without it):\n${i.stamp}\n` : ""}
-${styleBlock}Rules:
+sends the plan back to you. Then a reviewer scores every ticket alone, then the whole plan.`;
+	const stampTrailer = i.stamp ? `\nEVERY ticket ends with this exact line, unchanged (the loop reads it; the lint fails a ticket without it):\n${i.stamp}\n` : "";
+	const rules = `${styleBlock}Rules:
 - Falsifiable acceptance criteria only — "improve"/"clean up"/"robust" are not criteria.
 - Vertical slices, not horizontal layers.
 - Minimal-complete set for the Definition of Done: typical 4–12 tickets for a spec, 1–3 for
@@ -690,6 +685,107 @@ ${styleBlock}Rules:
 STATUS: DONE
 STATUS: BLOCKED — <one-line reason>
 `;
+
+	// ---- the two-pass round (ticket #435): the skeleton first, the bodies second --------
+	if (i.pass === "foundation") {
+		return `Work at ${i.repoRoot}.
+
+## Assignment
+${assignment}
+
+## The two-pass round — this is the FOUNDATION pass
+The plan is authored in two bounded passes. THIS pass writes the skeleton only:
+${i.ledger ? "- the FULL ledger gap — the \`## Ledger\` section, per the slice rule below;\n" : ""}${i.designDirection ? "- the design direction — below;\n" : ""}- the out-of-scope list;
+- every ticket TITLE, in dependency order, as a bare \`## Ticket: <title>\` heading.
+
+NO ticket bodies in this pass: no Why, no acceptance criteria, no fields under a heading —
+the TICKETS pass appends the bodies to this same file afterwards. A title you leave out is
+a ticket the plan never gets.
+
+${beforePlanning}
+
+## Deliverable
+Write the skeleton to \`${i.planPath}\` (outside git — never commit it) and author it INCREMENTALLY:
+the file may hold a partial skeleton from an earlier attempt — start it with \`>\` (truncate),
+then build it section by section with successive appends (\`>>\`): the opening sections first,
+then the ticket headings, out of scope last. Never one giant heredoc; verify each append landed
+with \`tail\`/\`wc -c\`. ${reportBound}
+
+## Out of scope
+- <spec/feedback item deliberately not ticketed, and why>
+${coverage}${ledgerBlock}${design}
+A machine lints the finished plan after the TICKETS pass appends the bodies. Your skeleton's
+job is the outline: every heading, in dependency order, nothing under it yet.
+
+${rules}`;
+	}
+	if (i.pass === "tickets") {
+		return `Work at ${i.repoRoot}.
+
+## Assignment
+${assignment}
+
+## The two-pass round — this is the TICKETS pass
+The FOUNDATION pass already ran: the skeleton is on disk at \`${i.planPath}\` — the out-of-scope
+list and every ticket TITLE as a bare \`## Ticket: <title>\` heading, in dependency order (plus
+the sections the material below asks for). THIS pass adds the ticket BODIES: insert each body
+under its existing heading — edit in place with bash (sed/python), or rebuild the file (the
+first section \`>\`, the remainder \`>>\`); never blind-append a body past the file's end —
+one ticket at a time, in outline order.
+
+Do NOT rewrite the foundation: the sections already on disk stay byte-for-byte, except where
+a finding or a lint error names them. Add no ticket, drop no ticket, retitle none.
+
+${beforePlanning}
+
+## Deliverable
+Add each ticket's body under its heading in \`${i.planPath}\` (outside git — never commit it),
+incrementally: one ticket at a time; verify each landed with \`tail\`/\`wc -c\` before the next.
+Never one giant heredoc. ${reportBound} Exact body format, tickets in dependency order:
+
+## Ticket: <imperative title, <= 10 words, no \`,\` and no \`;\`>
+Why: <one or two sentences, anchored in the spec/feedback>
+Acceptance criteria:
+- [ ] <falsifiable: a test or a command proves it>
+Depends on: <earlier ticket title in this plan, an open ticket #<n>, or "none">
+Size: S|M   (S = one focused implementer pass)
+Visual: yes|no   (yes = the ticket changes what a user sees)
+${ledgerFieldLine}${stampFieldLine}${ledgerBlock}
+${lintParagraph}
+${stampTrailer}
+${rules}`;
+	}
+
+	return `Work at ${i.repoRoot}.
+
+## Assignment
+${assignment}
+${roundBlock}
+${beforePlanning}
+
+## Deliverable
+Write the plan to \`${i.planPath}\` (outside git — never commit it) and author it INCREMENTALLY:
+build the file section by section with successive bash appends (the opening sections first,
+then each ticket, out of scope last). Never one giant heredoc; verify each append landed with
+\`tail\`/\`wc -c\`. ${reportBound} Exact format, tickets in
+dependency order:
+
+## Ticket: <imperative title, <= 10 words, no \`,\` and no \`;\`>
+Why: <one or two sentences, anchored in the spec/feedback>
+Acceptance criteria:
+- [ ] <falsifiable: a test or a command proves it>
+Depends on: <earlier ticket title in this plan, an open ticket #<n>, or "none">
+Size: S|M   (S = one focused implementer pass)
+Visual: yes|no   (yes = the ticket changes what a user sees)
+${ledgerFieldLine}${stampFieldLine}
+After the tickets:
+
+## Out of scope
+- <spec/feedback item deliberately not ticketed, and why>
+${coverage}${ledgerBlock}${design}
+${lintParagraph}
+${stampTrailer}
+${rules}`;
 }
 
 // ---- generic role (project roles; spec 2026-12-09 §1.4) --------------------
