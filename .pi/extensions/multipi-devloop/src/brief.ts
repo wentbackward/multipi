@@ -533,15 +533,16 @@ export interface AnalystBriefInput {
 	repoSlug?: string;
 	/** `plan.design_direction` (a repo path): the plan must decide the look (spec 2026-12-09 §4.4). */
 	designDirection?: string;
-	/** The ledger slice (spec-ledger §4, ticket #191): the resolved `docs.ledger` path, the
+	/** The ledger slice (spec-ledger §4, ticket #191): the resolved `docs.ledger` path and the
 	 * DETECTED slice mode ("first" — no ledger on the base: the plan carries a `## Ledger`
 	 * section; "next" — the ledger is on the base: the plan takes the next gap rows and
-	 * carries no section), and `implementers.max` (the slice cap is 2 × it, ticket #287). ABSENT — no
+	 * carries no section). The increment is UNCAPPED (ticket #440): the ticket count is the
+	 * analyst's judgment under the quality rules, never a ceiling. ABSENT — no
 	 * ledger sentence, no slice rule, no format block: a focus dispatch (unchanged, spec §4),
 	 * `docs.prd` unset, or docs paths that do not resolve — the call site omits the whole
 	 * ledger material then; the plan lint and the gate's ledger check own the fail-and-name
 	 * surfaces (spec §1), and the brief never leaks a placeholder. */
-	ledger?: { path: string; mode: "first" | "next"; slots: number };
+	ledger?: { path: string; mode: "first" | "next" };
 	/** A later round of the plan loop: what the previous plan owes (spec §4.3). */
 	round?: PlanRoundMission;
 	/** The wording-fix mission (ticket #416): the plan passed the structural lint; the
@@ -595,8 +596,8 @@ export function assembleAnalystBrief(i: AnalystBriefInput): string {
 ## The ledger — this slice's rules
 The spec ledger lives at \`${i.ledger.path}\`. One line per requirement; the state is on the line.
 ${i.ledger.mode === "first"
-				? `This is the FIRST slice — the base has no ledger yet. The plan carries a \`## Ledger\` section: the FULL gap. One entry per PRD heading, in PRD order, carrying the PRD's own heading text (the \`##\`/\`###\` marker as in the PRD; markers and backticks are tolerated). Each entry carries its requirement rows as \`- [ ] <requirement>\` lines. An excluded heading instead appears as \`<heading> → out of scope: <reason>\` and carries no rows. The tickets cover only the FIRST slice: at most ${2 * i.ledger.slots} tickets (the slice cap: 2 × implementers.max), the ones with no unmet dependency first.`
-				: `This is a LATER slice — the ledger is already on the base. Take the NEXT gap rows (\`- [ ]\` without a ticket number). The plan carries NO \`## Ledger\` section — the seed already wrote it. At most ${2 * i.ledger.slots} tickets (the slice cap: 2 × implementers.max).`}
+				? `This is the FIRST slice — the base has no ledger yet. The plan carries a \`## Ledger\` section: the FULL gap. One entry per PRD heading, in PRD order, carrying the PRD's own heading text (the \`##\`/\`###\` marker as in the PRD; markers and backticks are tolerated). Each entry carries its requirement rows as \`- [ ] <requirement>\` lines. An excluded heading instead appears as \`<heading> → out of scope: <reason>\` and carries no rows. The tickets cover only the FIRST slice: the ones with no unmet dependency first.`
+				: `This is a LATER slice — the ledger is already on the base. Take the NEXT gap rows (\`- [ ]\` without a ticket number). The plan carries NO \`## Ledger\` section — the seed already wrote it.`}
 Every ticket names the rows it covers with \`Ledger:\` lines: one \`Ledger:\` line per named row;
 the value is the row's requirement text VERBATIM — the exact string after the \`- [ ] \` checkbox
 prefix, trimmed; no checkbox in the value and no \` — #<n>\` suffix; several rows are several

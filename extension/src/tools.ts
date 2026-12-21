@@ -1886,7 +1886,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		// surfaces, spec §1).
 		const docs = docsLedger(ctx, values, params.focus);
 		const ledgerSlice = docs.surface
-			? { path: docs.surface.ledger, mode: docs.surface.base === null ? ("first" as const) : ("next" as const), slots: ctx.cfg.implementers.max }
+			? { path: docs.surface.ledger, mode: docs.surface.base === null ? ("first" as const) : ("next" as const) }
 			: undefined;
 		// The plan file as it is NOW: the completion compares the result with it (the work
 		// decides, not the words). A file that is already there stays in place.
