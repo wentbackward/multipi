@@ -16,10 +16,10 @@ self-review: assume nothing it says is true and check the diff against the ticke
      duplicates, out-of-order input, each dependency failing).
   2. SAFETY AND DATA — secrets or personal identifiers anywhere; destructive operations guarded;
      time zones explicit; errors not swallowed; idempotency where a double-run is possible.
-  3. TESTS — behaviour over internals, with economy (each test guards a most-likely real regression);
-     deterministic: no network, no wall clock, no sleeps, seeded randomness; refusal cases proven to
-     refuse. A test that cannot fail for a real bug, and tests that read source text, comments or
-     other tests, are findings.
+  3. TESTS — behaviour over internals, with economy (each test guards a most-likely real regression).
+     Deterministic: no network; no wall-clock-dependent assertions; seeded randomness. A bounded
+     poll may sleep. Refusal cases proven to refuse. A test that cannot fail for a real bug, and
+     tests that read source text, comments or other tests, are findings.
   4. CLEAN CODE — small single-purpose functions, injected dependencies, complete types, no dead or
      commented-out code, no debug output, no magic constants without a name.
   5. SIMPLICITY — anything more complex than the ticket needs is a finding.

@@ -343,6 +343,32 @@ test("analyst brief: the TICKETS pass appends the bodies under the existing head
 	assert.ok(!brief.includes("## Coverage"), "the coverage map is on disk — the tickets pass does not restate it");
 });
 
+// ---- ticket #442: the canonical vertical-slice definition ---------------------------------
+//
+// The rubric's vertical-slice concept carried THREE divergent renderings, the bare one
+// ("not a horizontal layer") ambiguous enough to spin review rounds. The operator approved
+// ONE canonical text, STE-split, for word-for-word use at every rendering site. The brief's
+// rules block is the surface the analyst reads in every brief; this test pins the canonical
+// text there (whitespace-normalized — the brief wraps the rule across lines, the words are
+// the contract) and refuses the old "horizontal layer" rendering.
+
+const CANONICAL_VERTICAL_SLICE =
+	"Each ticket delivers ONE capability. It ends in a demonstrable state: a person can see or use it, or a committed test proves the capability works end-to-end. It is not a scaffold pass.";
+
+test("analyst brief: the rules block carries the canonical vertical-slice definition, never the \"horizontal layer\" wording (#442)", () => {
+	const variants: ReadonlyArray<[string, string]> = [
+		["whole-plan", assembleAnalystBrief({ ...PASS_INPUT })],
+		["foundation", assembleAnalystBrief({ ...PASS_INPUT, pass: "foundation" })],
+	];
+	for (const [name, brief] of variants) {
+		assert.ok(
+			brief.replace(/\s+/g, " ").includes(CANONICAL_VERTICAL_SLICE),
+			`${name} brief carries the canonical vertical-slice text word-for-word`,
+		);
+		assert.ok(!/horizontal layer/i.test(brief), `${name} brief keeps no "horizontal layer" rendering`);
+	}
+});
+
 // ---- ticket #191: the ledger slice in the analyst brief (spec 2026-12-12 §4) ------------
 //
 // The call site hands the brief the resolved ledger path and the DETECTED slice mode; the

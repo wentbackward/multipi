@@ -28,8 +28,8 @@ Quality bar for a ticket plan:
 - Each ticket's acceptance criteria are FALSIFIABLE — prefer behavioural criteria a test can prove;
   a command-style criterion (grep/file check) is checked once at review and never pinned as a test.
   Words like "improve", "clean up", "make robust" do not count.
-- Tickets are vertical slices (a working end-to-end increment), not horizontal layers
-  ("all the models", then "all the endpoints").
+- Each ticket delivers ONE capability. It ends in a demonstrable state: a person can see or use
+  it, or a committed test proves the capability works end-to-end. It is not a scaffold pass.
 - Dependency order is explicit: a ticket only depends on EARLIER tickets in the plan.
 - The set is minimal-complete for the spec's Definition of Done: nothing is left dangling that a
   later ticket needs, and nothing is included that the spec does not ask for.
