@@ -676,7 +676,8 @@ sends the plan back to you. Then a reviewer scores every ticket alone, then the 
 	const stampTrailer = i.stamp ? `\nEVERY ticket ends with this exact line, unchanged (the loop reads it; the lint fails a ticket without it):\n${i.stamp}\n` : "";
 	const rules = `${styleBlock}Rules:
 - Falsifiable acceptance criteria only — "improve"/"clean up"/"robust" are not criteria.
-- Vertical slices, not horizontal layers.
+- Each ticket delivers ONE capability. It ends in a demonstrable state: a person can see or use
+  it, or a committed test proves the capability works end-to-end. It is not a scaffold pass.
 - Minimal-complete set for the Definition of Done: typical 4–12 tickets for a spec, 1–3 for
   feedback. Smaller is better if it is still complete.
 - No ticket may depend on an out-of-scope item or on another team's work.

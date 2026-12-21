@@ -30,8 +30,8 @@ Your brief gives you ONE of two assignments:
 ## The rubric
 
 Score each item of the rubric in your brief from 0 to 1. Score 1 only when you checked and found
-nothing to change. Score below the pass mark when the analyst must change something — and then
-give at least one finding for that item.
+nothing to change. Score below the pass mark when the analyst must change something. Then give
+at least one finding for that item.
 
 Ticket items:
 
@@ -41,9 +41,12 @@ Ticket items:
   "clean up", "robust", "works well" do not count.
 - `self-contained` — an implementer needs no other ticket's text to do this one. Names, paths
   and formats it must use are stated or are in the code already.
-- `vertical-slice` — a working increment a user or a test can observe, not a horizontal layer.
-- `right-size` — one focused implementer pass. Too large: say where to split. Too small to
-  stand alone: say what to merge it with.
+- `vertical-slice` — Each ticket delivers ONE capability. It ends in a demonstrable state: a
+  person can see or use it, or a committed test proves the capability works end-to-end. It is
+  not a scaffold pass.
+- `right-size` — one focused implementer pass: the ticket's `Size: S` (the plan format's own
+  definition). Too large: say where to split. Too small to stand alone: say what to merge it
+  with.
 
 Plan items:
 
