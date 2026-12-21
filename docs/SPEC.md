@@ -846,8 +846,20 @@ accept it (spec 2026-12-09 §4). The order is fixed and the dispatch tool enforc
    markers are on disk the tool writes the round's checkpoint (`phase: "foundation"`) and
    chains the TICKETS pass (`<key>-tickets`), which appends each body under its existing
    heading and never rewrites the foundation except where a finding or a lint error names
-   it; that recording spends the round (`phase: "tickets"`). A pass is done when its marker
-   content is on disk; a DEAD foundation pass changes no record and spends no round — its
+   it; that recording spends the round (`phase: "tickets"`). The chained entry carries the
+   base key in `chainOf` (ticket #438): chain membership — the dispatch running check, the
+   plan-child check, the superseded filter — is attributed by that tag, never by the key's
+   `-tickets` suffix, because a spec slug ending in `-tickets` derives the same key as
+   another plan's chain slot. A tag names a real base when the base entry exists in the
+   dispatch state. An entry tagged to a dispatch's OWN key — its own chain child — blocks
+   that dispatch's re-dispatch exactly as the legacy suffix rule did. A dispatch whose key
+   a foreign running chain holds is refused with the holder named — never with a false
+   "already running" — and a foreign tag whose base has vanished fails closed behind the
+   same plain refusal: a running entry is never overwritten. A foundation pass never chains
+   onto a key a running entry holds: the checkpoint stands and the next dispatch resumes
+   the tickets pass. Untagged (legacy) entries read by the suffix rule, exactly as before.
+   A pass is done when its marker content is on disk; a DEAD foundation pass changes no
+   record and spends no round — its
    report names the re-dispatch, which runs the FOUNDATION pass only, never the tickets
    pass. A legacy record without the field behaves exactly as before (one whole-plan child
    per round), and fix rounds and wording fixes remain single whole-plan children.

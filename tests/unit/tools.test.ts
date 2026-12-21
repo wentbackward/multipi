@@ -1882,6 +1882,215 @@ test("dispatch(analyst): a foundation checkpoint on disk resumes at the tickets 
 });
 
 // ---------------------------------------------------------------------------
+// Chain tags against slug collisions (ticket #438): a spec whose slug ends in
+// `-tickets` derives the SAME key as another spec's chained tickets pass.
+// The chained entry carries `chainOf: <base key>`; membership is attributed
+// by the tag, and an untagged (legacy) entry reads exactly as today.
+// ---------------------------------------------------------------------------
+
+test("dispatch(analyst): a foreign running chain child squatting the key refuses with the truth — no false claim, no entry overwrite (#438)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// Spec `docs/prd-md.md`'s chained tickets child, still running, squatting the key
+		// that spec `docs/prd-md-tickets.md` derives for itself. The live pid keeps the
+		// entry past the reap; the base entry stands terminal, as a real chain leaves it.
+		const chain = { pid: process.pid, role: "analyst", worktree: fx.repo, startedAt: 111, status: "running", chainOf: "analyst-prd-md" };
+		plantDispatch(ctx, {
+			"analyst-prd-md": { pid: process.pid, role: "analyst", worktree: fx.repo, startedAt: 100, endedAt: 105, status: "done" },
+			"analyst-prd-md-tickets": chain,
+		});
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd-md-tickets.md" });
+		const msg = textOf(res);
+		// No FALSE refusal: the message must not claim THIS analyst is already running.
+		assert.ok(!/already running/.test(msg), `the refusal must not claim this analyst runs:\n${msg}`);
+		// The dispatch waits, and the wait is true: it names the chain that holds the key.
+		assert.equal(res.isError ?? false, true, `the held key refuses the dispatch:\n${msg}`);
+		assert.match(msg, /held by the running tickets chain of 'analyst-prd-md'/, `the refusal names the holder:\n${msg}`);
+		// No entry overwrite: the running chain entry stands, byte-identical.
+		assert.deepEqual(readState(ctx.stateDir)["analyst-prd-md-tickets"], chain, "the running chain entry was not overwritten");
+	} finally { fx.cleanup(); }
+});
+
+test("status(plan): a foreign chain child squatting a record's key is not its plan child — its OWN tagged chain child is (#438)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		mkdirSync(path.join(ctx.stateDir, "reports"), { recursive: true });
+		// A plan record for the -tickets spec; a foreign chain child (tagged to the OTHER
+		// spec's base) runs at the record's key. It is NOT this record's plan child.
+		const planFile = path.join(ctx.paths.notesDir, "tickets-prd-md-tickets.md");
+		mkdirSync(path.dirname(planFile), { recursive: true });
+		writeFileSync(planFile, SKELETON);
+		writeFileSync(path.join(ctx.stateDir, "plan.json"), JSON.stringify({ plan: {
+			key: "analyst-prd-md-tickets", sourceSha: "s", planPath: planFile, planSha: sha(SKELETON),
+			state: "drafted", round: 1, lint: [], prose: [], tickets: {}, plans: {}, at: 1,
+		} }));
+		plantDispatch(ctx, {
+			"analyst-prd-md-tickets": { pid: process.pid, role: "analyst", worktree: fx.repo, startedAt: 111, status: "running", chainOf: "analyst-prd-md" },
+		});
+		const s1 = textOf(await call(ctx, "devloop_status", {}));
+		assert.ok(!/a plan child is running/.test(s1), `the squatting foreign chain child does not hold the plan loop:\n${s1}`);
+		// The CONTROL: the record's OWN tagged chain child counts, as the suffix rule did.
+		writeFileSync(path.join(ctx.stateDir, "plan.json"), JSON.stringify({ plan: {
+			key: "analyst-prd-md", sourceSha: "s", planPath: path.join(ctx.paths.notesDir, "tickets-prd-md.md"), planSha: sha(SKELETON),
+			state: "drafted", round: 1, lint: [], prose: [], tickets: {}, plans: {}, at: 1,
+		} }));
+		writeFileSync(path.join(ctx.paths.notesDir, "tickets-prd-md.md"), SKELETON);
+		plantDispatch(ctx, {
+			"analyst-prd-md-tickets": { pid: process.pid, role: "analyst", worktree: fx.repo, startedAt: 111, status: "running", chainOf: "analyst-prd-md" },
+		});
+		const s2 = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(s2, /a plan child is running/, `the record's own tagged chain child holds the plan loop:\n${s2}`);
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(analyst): a LEGACY chain entry (no chainOf) blocks its base's re-dispatch and counts as the plan child — read exactly as today (#438)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The pre-#438 shape: a running chain entry with NO tag at the `-tickets` key.
+		const legacy = { pid: process.pid, role: "analyst", worktree: fx.repo, startedAt: 111, status: "running" };
+		plantDispatch(ctx, { "analyst-prd-md-tickets": legacy });
+		// (a) The base's re-dispatch is refused with TODAY's message: the legacy chain
+		// child still blocks its own analyst (the #435 guarantee, untagged and unchanged).
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, true);
+		assert.match(textOf(res), /an analyst for 'prd-md' is already running/, `today's refusal stands:\n${textOf(res)}`);
+		// (b) planChildRunning counts the legacy chain child through the suffix rule.
+		mkdirSync(ctx.paths.notesDir, { recursive: true });
+		writeFileSync(path.join(ctx.stateDir, "plan.json"), JSON.stringify({ plan: {
+			key: "analyst-prd-md", sourceSha: "s", planPath: path.join(ctx.paths.notesDir, "tickets-prd-md.md"), planSha: sha(SKELETON),
+			state: "drafted", round: 1, lint: [], prose: [], tickets: {}, plans: {}, at: 1,
+		} }));
+		writeFileSync(path.join(ctx.paths.notesDir, "tickets-prd-md.md"), SKELETON);
+		const s = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(s, /a plan child is running/, `the legacy chain child holds the plan loop:\n${s}`);
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(analyst): its OWN tagged chain child blocks the base's re-dispatch — today's refusal, entry untouched (#438)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The #435 guarantee for TAGGED state: the base stands terminal, its OWN chain
+		// child (tagged with the base key) is still running. The operator re-dispatches
+		// the base spec — the dispatch must refuse exactly as the legacy suffix rule
+		// does, never spawn a second analyst at the base key (two children contending
+		// for the one plan record is the overwrite shape #438 fights).
+		const chain = { pid: process.pid, role: "analyst", worktree: fx.repo, startedAt: 111, status: "running", chainOf: "analyst-prd-md" };
+		plantDispatch(ctx, {
+			"analyst-prd-md": { pid: process.pid, role: "analyst", worktree: fx.repo, startedAt: 100, endedAt: 105, status: "done" },
+			"analyst-prd-md-tickets": chain,
+		});
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		const msg = textOf(res);
+		assert.equal(res.isError ?? false, true, `the base's re-dispatch is refused while its own chain child runs:\n${msg}`);
+		assert.match(msg, /an analyst for 'prd-md' is already running/, `today's refusal stands:\n${msg}`);
+		assert.deepEqual(readState(ctx.stateDir)["analyst-prd-md-tickets"], chain, "the running chain entry was not overwritten");
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(analyst): a running tagged entry whose base has vanished refuses — the key stays held, the entry is never overwritten (#438)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// A running entry at the BASE slot tagged to a base ABSENT from the state
+		// (doctor repair, a hand-edit): the tag names no real base, so no holder can
+		// be named. Fail closed — refuse with the plain held-key refusal, and the
+		// running entry is never overwritten by the fresh child.
+		const stranded = { pid: process.pid, role: "analyst", worktree: fx.repo, startedAt: 111, status: "running", chainOf: "analyst-vanished" };
+		plantDispatch(ctx, { "analyst-prd-md": stranded });
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		const msg = textOf(res);
+		assert.equal(res.isError ?? false, true, `the unattributable running entry holds the key:\n${msg}`);
+		assert.match(msg, /an analyst for 'prd-md' is already running/, `the plain refusal stands:\n${msg}`);
+		assert.deepEqual(readState(ctx.stateDir)["analyst-prd-md"], stranded, "the running entry was not overwritten");
+	} finally { fx.cleanup(); }
+});
+
+test("status: the superseded chain filter attributes by the tag — the suffix alone proves nothing; a legacy entry reads as today (#438)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// (1) A chain terminal tagged to a base OTHER than its key's suffix base: the TAG
+		// names the base. The tag base is newer -> the chain terminal is superseded (leaves
+		// the late view, acked); the suffix base is older and surfaces on its own merit.
+		plantDispatch(ctx, {
+			"analyst-prd-md": { pid: 1, role: "analyst", worktree: fx.repo, startedAt: 100, status: "done", endedAt: 1000 },
+			"analyst-x": { pid: 1, role: "analyst", worktree: fx.repo, startedAt: 100, status: "done", endedAt: 9000 },
+			"analyst-prd-md-tickets": { pid: 1, role: "analyst", worktree: fx.repo, startedAt: 2000, status: "done", endedAt: 3000, chainOf: "analyst-x" },
+		});
+		const s1 = textOf(await call(ctx, "devloop_status", {}));
+		assert.ok(!/- analyst-prd-md-tickets analyst/.test(s1), `the chain terminal is superseded by its TAG base's newer generation:\n${s1}`);
+		assert.match(s1, /- analyst-x analyst/, "the tag base surfaces");
+		const seen = JSON.parse(readFileSync(path.join(ctx.stateDir, "reconcile-seen.json"), "utf8"));
+		assert.equal(seen["analyst-prd-md-tickets"], 3000, "the superseded generation is acked");
+		// (2) LEGACY control: an untagged `-tickets` terminal under a newer suffix base is
+		// superseded exactly as today.
+		plantDispatch(ctx, {
+			"analyst-legacy": { pid: 1, role: "analyst", worktree: fx.repo, startedAt: 100, status: "done", endedAt: 5000 },
+			"analyst-legacy-tickets": { pid: 1, role: "analyst", worktree: fx.repo, startedAt: 2000, status: "done", endedAt: 3000 },
+		});
+		const s2 = textOf(await call(ctx, "devloop_status", {}));
+		assert.ok(!/- analyst-legacy-tickets analyst/.test(s2), `the legacy chain terminal reads as today — superseded:\n${s2}`);
+		// (3) CONTROL: a tagged chain terminal whose tag base is OLDER surfaces (mid-chain).
+		plantDispatch(ctx, {
+			"analyst-y": { pid: 1, role: "analyst", worktree: fx.repo, startedAt: 100, status: "done", endedAt: 1000 },
+			"analyst-z-tickets": { pid: 1, role: "analyst", worktree: fx.repo, startedAt: 2000, status: "done", endedAt: 3000, chainOf: "analyst-y" },
+		});
+		const s3 = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(s3, /- analyst-z-tickets analyst/, `the older tag base does not supersede — the chain terminal surfaces:\n${s3}`);
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(analyst): a foundation pass never chains onto a key a running entry holds — the checkpoint stands, the entry is untouched (#438)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	const modePrev = process.env.FAKE_PI_MODE;
+	const sleepPrev = process.env.FAKE_PI_SLEEP;
+	process.env.FAKE_PI_MODE = "slow";
+	process.env.FAKE_PI_SLEEP = "2";
+	try {
+		const ctx = ctxWithAgents(fx);
+		fakeReport(fx, "Planned the tickets.\n\nSTATUS: DONE\n");
+		// Spec A (prd-md) dispatches while the key is free; its foundation child runs.
+		const resA = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(resA.isError ?? false, false, textOf(resA));
+		// The skeleton lands: A's foundation will complete and reach the chain step.
+		const planFile = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(path.dirname(planFile), { recursive: true });
+		writeFileSync(planFile, SKELETON);
+		// Spec B's foundation child runs at A's chain key (the collision): a RUNNING entry
+		// holds it when A's foundation completes. The live pid keeps it past the reap.
+		const held = { pid: process.pid, role: "analyst", worktree: fx.repo, startedAt: 222, status: "running" };
+		plantDispatch(ctx, { ...readState(ctx.stateDir), "analyst-prd-md-tickets": held });
+		await waitTerminal(ctx, "analyst-prd-md");
+		await new Promise((r) => setTimeout(r, 600)); // any wrongly chained child would show now
+		// The running entry is untouched — never overwritten, never terminally rewritten.
+		assert.deepEqual(readState(ctx.stateDir)["analyst-prd-md-tickets"], held, "the held running entry stands");
+		// The checkpoint stands at the foundation phase: the next dispatch resumes the chain.
+		const rec = readPlanRecord(ctx.stateDir);
+		assert.ok(rec && rec.phase === "foundation", `the checkpoint stands:\n${JSON.stringify(rec)}`);
+		// The report names the skipped chain and the resume.
+		const report = readState(ctx.stateDir)["analyst-prd-md"].report ?? "";
+		assert.match(report, /NOT chained/, `the report names the skipped chain:\n${report}`);
+		assert.match(report, /resumes the tickets pass/, "the report names the resume");
+	} finally {
+		delete process.env.FAKE_PI_REPORT;
+		if (modePrev === undefined) delete process.env.FAKE_PI_MODE; else process.env.FAKE_PI_MODE = modePrev;
+		if (sleepPrev === undefined) delete process.env.FAKE_PI_SLEEP; else process.env.FAKE_PI_SLEEP = sleepPrev;
+		fx.cleanup();
+	}
+});
+
+// ---------------------------------------------------------------------------
 // Scenario-writer dispatch (dark-factory spec §4; ticket #11).
 // ---------------------------------------------------------------------------
 
