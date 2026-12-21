@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, planOwes, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, PROSE_FIX_LIMIT, proseFixStuck, PLAN_RECORD_FILE, type LintOptions, type Plan, type PlanRecord, type PlanStages } from "../../extension/src/plan.ts";
+import { dropPlanRecord, lintPlan, nextPlanStep, nextAnalystPass, foundationComplete, noProgress, owedStreak, planOwes, outstandingPlanFindings, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, PROSE_FIX_LIMIT, proseFixStuck, PLAN_RECORD_FILE, type LintOptions, type Plan, type PlanRecord, type PlanStages } from "../../extension/src/plan.ts";
 import { allStages, defaultProseConfig, loadConfig, parsePlanBlock, proseRules, resolveDocsPaths, BUILTIN_PLAN_STAGES } from "../../extension/src/config.ts";
 import { parseLedger } from "../../extension/src/ledger.ts";
 import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
@@ -753,4 +753,30 @@ test("#240 ledger mode later: a backticked base section is no heading surface �
 	const base = parseLedger(["# Progress — PRD.md", "<!-- multipi:ledger prd=PRD.md -->", "", "## `Auth`", "- [ ] Sessions expire", ""].join("\n"));
 	const plan = ["# Plan", "", ticket("Build auth", "Ledger: Sessions expire"), "## Out of scope", "- none"].join("\n");
 	assert.deepEqual(lintFlat(parsePlan(plan), { specHeadings: specHeadings(BT_PRD), ledger: { mode: "later", base } }), []);
+});
+
+// ---- ticket #435: the phase chain of the analyst dispatch --------------------
+
+const chainRec = (over: Partial<PlanRecord> = {}): PlanRecord => ({
+	key: "analyst-prd-md", sourceSha: "src", planPath: "/p.md", planSha: "", state: "drafted",
+	round: 1, lint: [], tickets: {}, plans: {}, at: 0, ...over,
+});
+
+test("#435 nextAnalystPass routes the chain: no record runs FOUNDATION, phase foundation resumes TICKETS, a legacy or recorded record runs the whole-plan brief", () => {
+	assert.equal(nextAnalystPass(null), "foundation", "a fresh source starts at the foundation pass");
+	assert.equal(nextAnalystPass(chainRec()), "full", "a record WITHOUT the phase field is legacy: today's single whole-plan brief");
+	assert.equal(nextAnalystPass(chainRec({ phase: "foundation" })), "tickets", "the skeleton is on disk: the chain resumes at the tickets pass");
+	assert.equal(nextAnalystPass(chainRec({ phase: "tickets" })), "full", "the round is recorded: the next dispatch is the whole-plan brief");
+});
+
+test("#435 foundationComplete: the pass is done when its marker content is on disk — the titles, plus the ledger section and the design direction as configured", () => {
+	const skeleton = parsePlan(["# Plan", "", "## Ticket: Alpha", "", "## Ticket: Beta", "", "## Out of scope", "- sync", ""].join("\n"));
+	assert.equal(foundationComplete(skeleton, { ledger: false, design: false }), true, "the title outline alone completes a plain round");
+	assert.equal(foundationComplete(parsePlan("# Plan\n"), { ledger: false, design: false }), false, "no titles: the pass left nothing");
+	const withLedger = parsePlan(["# Plan", "", "## Ticket: Alpha", "", "## Out of scope", "- sync", "", "## Ledger", "", "## Auth", "- [ ] it stores", ""].join("\n"));
+	assert.equal(foundationComplete(withLedger, { ledger: true, design: false }), true, "the ledger section present");
+	assert.equal(foundationComplete(skeleton, { ledger: true, design: false }), false, "a first slice without the ledger section is not done");
+	const withDesign = parsePlan(["# Plan", "", "## Ticket: Alpha", "", "## Out of scope", "- sync", "", "## Design direction", "the look", ""].join("\n"));
+	assert.equal(foundationComplete(withDesign, { ledger: false, design: true }), true, "the design direction present");
+	assert.equal(foundationComplete(skeleton, { ledger: false, design: true }), false, "a configured design direction absent is not done");
 });

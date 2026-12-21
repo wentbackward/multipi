@@ -215,6 +215,18 @@ export function parsePlan(text: string): Plan {
 	return plan;
 }
 
+/**
+ * The FOUNDATION pass's marker content on disk (ticket #435): the title outline (at least
+ * one `## Ticket:` heading) plus the `## Ledger` section when the slice is first and the
+ * `## Design direction` section when one is configured. True = the pass is done and the
+ * tickets pass may append the bodies to the same file.
+ */
+export function foundationComplete(plan: Plan, o: { ledger: boolean; design: boolean }): boolean {
+	if (o.ledger && plan.ledger === null) return false;
+	if (o.design && plan.designDirection === null) return false;
+	return plan.tickets.length > 0;
+}
+
 export interface LintOptions {
 	/** The spec's `##`/`###` headings (normalised by the shared `normHeading` rule: no
 	 * surrounding backticks, no leading `#` marker); undefined for a `focus` plan (no coverage classes). */
@@ -546,6 +558,17 @@ export interface ProseFixChain {
 	streak: number;
 }
 
+/**
+ * The analyst round's phase sub-state (ticket #435): where the two-pass chain of a first
+ * round stands. The FOUNDATION pass writes the skeleton (the ledger gap, the design
+ * direction, the out-of-scope list, the ticket titles — no bodies); the TICKETS pass
+ * appends the bodies under the existing headings. `"foundation"` — the skeleton is on disk
+ * and the tickets pass is pending; `"tickets"` — the round is recorded. ABSENT — a legacy
+ * record predating #435 — reads as legacy and behaves exactly as before (the #416 `prose?`
+ * precedent).
+ */
+export type PlanPhase = "foundation" | "tickets";
+
 export interface PlanRecord {
 	/** The analyst dispatch key (`analyst-<slug>`). */
 	key: string;
@@ -573,6 +596,10 @@ export interface PlanRecord {
 	 * loop stops on the BLOCKED analyst path (proseFixStuck). A full analyst round clears
 	 * it: the chain restarts with the next fix pass. */
 	proseFix?: ProseFixChain;
+	/** The analyst round's phase (ticket #435): the two-pass chain position. ABSENT — a
+	 * legacy record, or a round outside the chain — dispatches exactly as before #435
+	 * (the whole-plan brief); see `nextAnalystPass`. */
+	phase?: PlanPhase;
 	/** Per ticket stage, per normalised ticket title: the review of that ticket text. */
 	tickets: Record<string, Record<string, ReviewMark>>;
 	/** Per plan stage: the review of the whole plan. */
@@ -681,6 +708,25 @@ export function nextPlanStep(rec: PlanRecord, plan: Plan, stages: PlanStages): P
 		if (!m || m.sha !== rec.planSha) return { kind: "plan-stage", stage: st.name };
 	}
 	return { kind: "approved" };
+}
+
+/** What an analyst dispatch runs (ticket #435): the whole-plan brief (`"full"` — a fix
+ * round, a wording fix, a recorded round, or a legacy record), the FOUNDATION pass (a
+ * fresh source: the skeleton first, no bodies), or the TICKETS pass (a foundation
+ * checkpoint on disk: the chain resumes at the bodies). */
+export type AnalystDispatchPass = "full" | "foundation" | "tickets";
+
+/**
+ * The chain router of an analyst dispatch (ticket #435): with no record the round starts
+ * at the FOUNDATION pass; a record whose phase is `"foundation"` (the skeleton on disk,
+ * the tickets pass never recorded) resumes at the TICKETS pass; a legacy record (no phase)
+ * or a recorded round takes the whole-plan brief, exactly as before #435. A DEAD foundation
+ * pass writes no checkpoint: the next dispatch routes to the FOUNDATION pass again, never
+ * to the tickets pass.
+ */
+export function nextAnalystPass(rec: PlanRecord | null): AnalystDispatchPass {
+	if (!rec) return "foundation";
+	return rec.phase === "foundation" ? "tickets" : "full";
 }
 
 /** The no-progress key of a planned ticket: its title AND its text (case and white space ignored). */

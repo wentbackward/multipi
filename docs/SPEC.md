@@ -384,7 +384,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `stages[].max_rounds` | number | `3` | CHANGES rounds before a required stage blocks the ticket (a non-required one parks its findings) |
 | `plan` | object | `{}` | the plan loop (§8 "The plan loop") |
 | `plan.review` | bool | `true` | run the built-in `ticket-review` and `plan-review` stages (role `plan-reviewer`); `false` leaves the plan lint only |
-| `plan.max_rounds` | number | `15` | the BACKSTOP: analyst rounds of one plan before the loop stops and asks the user (a wording-fix pass, §8 "The plan loop", consumes a round). A non-positive integer DISABLES the backstop (the round stop never fires); a non-integer warns and falls back to the default. The no-progress stop (§8 "The plan loop") is the main control and never changes. Residual (#410): with the cap disabled, an oscillating plan runs unbounded in cost. Its owed set may change every round, and no automatic detector exists for it. The built-in stages `ticket-review` and `plan-review` carry the same default `max_rounds` |
+| `plan.max_rounds` | number | `15` | the BACKSTOP: analyst rounds of one plan before the loop stops and asks the user (a wording-fix pass, §8 "The plan loop", consumes a round; so does a two-pass foundation+tickets round, #435 — the chain spends ONE round). A non-positive integer DISABLES the backstop (the round stop never fires); a non-integer warns and falls back to the default. The no-progress stop (§8 "The plan loop") is the main control and never changes. Residual (#410): with the cap disabled, an oscillating plan runs unbounded in cost. Its owed set may change every round, and no automatic detector exists for it. The built-in stages `ticket-review` and `plan-review` carry the same default `max_rounds` |
 | `plan.design_direction` | string | unset | repo path of the design direction file; set = the design rules of the plan lint apply, and the briefs name the file once it is on the base branch; expands variables ("Variables" below) |
 | `docs` | object | `{}` | the spec-ledger feature (spec 2026-12-12 §1): the PRD file(s) and the ledger file |
 | `docs.prd` | path \| path[] | (unset) | the PRD or spec files — the intent; read-only to the loop; expands variables; unset leaves the whole feature dormant ("The docs keys" below) |
@@ -730,7 +730,7 @@ open-ticket lookup (default 1500 ms).
 | `implementer` | pi defaults | own worktree per ticket, consumes an implementer slot | one ticket end to end: tests first (each acceptance criterion a named test, failing for the right reason), small Conventional Commits ending `Refs #n`, targeted tests + fast check only, push when green, notes file, terminal `STATUS:` line |
 | `code-reviewer` | `read, grep, find, ls, bash` | the ticket's worktree | independent strict review of the branch diff vs base; must-fix / should-fix lists; terminal `VERDICT:` line; CHANGES REQUIRED re-dispatches until APPROVE |
 | `verifier` | `read, grep, find, ls, bash` | repo root, free-form task | read-only audit of real run outputs against expectations; one line-anchored `VERIFICATION: PASS\|FAIL` line before the terminal `STATUS:` line — the role file carries the contract (#273) |
-| `analyst` | `read, grep, find, ls, bash` (inspection only) | repo root, no slot | decompose a spec (`spec`) or operator feedback (`focus`) into an ordered ticket plan; the ORCHESTRATOR raises the issues — a child never creates scope |
+| `analyst` | `read, grep, find, ls, edit, bash` (inspects the repo; writes only the plan file, #435) | repo root, no slot | decompose a spec (`spec`) or operator feedback (`focus`) into an ordered ticket plan — the first round runs as two bounded passes (FOUNDATION skeleton, then TICKETS bodies, #435); the ORCHESTRATOR raises the issues — a child never creates scope |
 | `scenario-writer` | `read, write, edit, ls, bash` | repo root, no slot; reads the ticket + spec, NEVER the code | writes the ticket's holdout scenarios to the store; report lists the scenario titles and posts them as a review comment |
 | `scenario-judge` | `read, grep, find, ls, bash` (spawned by the stage script, never dispatched) | per-scenario headless run in the gate worktree | judges ONE scenario (`MULTIPI_SCENARIO_FILE/ID/TARGET`); the script decides green/red, never the agent |
 | `plan-reviewer` | `read, grep, find, ls, bash` | repo root, no slot; contract `score`; run by the built-in `ticket-review` and `plan-review` stages | scores ONE planned ticket (alone, as the implementer who gets it and nothing else) or the WHOLE plan against the stage rubric; the tool decides from the scores, never the role |
@@ -838,6 +838,19 @@ accept it (spec 2026-12-09 §4). The order is fixed and the dispatch tool enforc
    per `##`/`###` heading of the spec) and, with `plan.design_direction`, `## Design direction`.
    With `docs.prd` set, every ticket also carries `Ledger:` lines, and the first-slice plan
    carries a `## Ledger` section (below, ticket #192).
+
+   **The two-pass round** (ticket #435). The analyst's first round runs as two bounded
+   children. The FOUNDATION pass writes the skeleton only: the out-of-scope list, the design
+   direction when `plan.design_direction` is set, the ledger gap in first-slice mode, and
+   every ticket TITLE in dependency order as a bare heading — no ticket bodies. When the
+   markers are on disk the tool writes the round's checkpoint (`phase: "foundation"`) and
+   chains the TICKETS pass (`<key>-tickets`), which appends each body under its existing
+   heading and never rewrites the foundation except where a finding or a lint error names
+   it; that recording spends the round (`phase: "tickets"`). A pass is done when its marker
+   content is on disk; a DEAD foundation pass changes no record and spends no round — its
+   report names the re-dispatch, which runs the FOUNDATION pass only, never the tickets
+   pass. A legacy record without the field behaves exactly as before (one whole-plan child
+   per round), and fix rounds and wording fixes remain single whole-plan children.
 2. **Plan lint** (the machine, `plan.ts`, no model time) — on the analyst's `STATUS: DONE`.
    Errors, each naming the ticket or the heading: a ticket with no criterion / `Size:` /
    `Visual:`; a duplicate title; a `Depends on` that names no EARLIER ticket of the plan —
@@ -958,8 +971,11 @@ same rule. A backticked PRD heading therefore matches a plan line spelling the s
 text, under either arrow.
 
 The record is `<state>/plan.json`: the analyst key, the spec path and its sha256 (or the
-sha256 of the focus text), the plan path and sha256, `drafted|approved`, the round, the lint
-errors, and per stage the result marks (each bound to the sha of what was reviewed).
+sha256 of the focus text), the plan path and sha256, `drafted|approved`, the round, the
+optional phase sub-state of the two-pass round (ticket #435: `"foundation"` while the
+round's checkpoint stands, `"tickets"` once the round is recorded — absent on legacy
+records), the lint errors, and per stage the result marks (each bound to the sha of what
+was reviewed).
 **Enforcement:** while the record is `drafted`, `devloop_dispatch` of an implementer is
 refused with `plan-pending`, the stop gate withholds the "startable" clause and drives the
 next plan step, and `devloop_status` shows a `## Plan` section (state, round, lint, each

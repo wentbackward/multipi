@@ -1744,6 +1744,144 @@ test("dispatch(analyst) lints the plan with an opted-in prose block; the absent 
 });
 
 // ---------------------------------------------------------------------------
+// The analyst's two-pass round (ticket #435): the foundation pass, the chained
+// tickets pass, the dead-foundation route and the legacy-record exemption.
+// ---------------------------------------------------------------------------
+
+const ANALYST_CFG = { base_branch: "main", checks: [{ name: "unit", command: "true", heavy: false }], format: null, format_extensions: null, fast_check: "true" };
+const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
+
+const SKELETON = ["# Plan", "", "## Ticket: Alpha", "", "## Ticket: Beta", "", "## Out of scope", "- sync", ""].join("\n");
+
+test("dispatch(analyst): a legacy record (no phase sub-state) dispatches exactly one child with today's whole-plan brief (#435)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
+		const prd = "# PRD\n\n## Storage\n- it stores\n";
+		writeFileSync(path.join(fx.repo, "docs", "prd.md"), prd);
+		const planFile = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(path.dirname(planFile), { recursive: true });
+		const planText = ["# Plan", "", "## Ticket: Widget", "", "Why: it is needed.", "", "- [ ] it works", "Depends on: none", "Size: S", "Visual: no", "", "## Out of scope", "- sync", ""].join("\n");
+		writeFileSync(planFile, planText);
+		// A LEGACY plan record: the shape #434 and earlier wrote — no `phase` field.
+		const legacy = {
+			key: "analyst-prd-md", spec: "docs/prd.md", sourceSha: sha(prd), planPath: planFile, planSha: sha(planText),
+			state: "drafted", round: 1, lint: ["legacy debt: the plan lint is red"], prose: [], tickets: {}, plans: {}, at: Date.now(),
+		};
+		writeFileSync(path.join(ctx.stateDir, "plan.json"), JSON.stringify({ plan: legacy }));
+		const echo = path.join(fx.dir, "task.txt");
+		process.env.FAKE_PI_ECHO_TASK = echo;
+		// The echo seam makes the echo the child's LAST message (no STATUS line): drive the
+		// outcome with an explicit DONE report so the completion runs (the scenario-writer idiom).
+		fakeReport(fx, "Planned the tickets.\n\nSTATUS: DONE\n");
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, "analyst-prd-md");
+		// Exactly one child ran: no tickets-pass entry was ever created.
+		assert.deepEqual(Object.keys(readState(ctx.stateDir)).filter((k) => k.startsWith("analyst-prd-md")), ["analyst-prd-md"], "exactly one analyst child");
+		// The brief is TODAY's whole-plan brief: the round mission, no pass banner.
+		const task = readFileSync(echo, "utf8");
+		assert.match(task, /## Plan round 2\/15/, "the whole-plan round mission rides the brief");
+		assert.ok(!/FOUNDATION pass|TICKETS pass/i.test(task), "no pass banner in the legacy dispatch");
+		// The legacy round accounting is unchanged: the recording completion adds one.
+		const deadline = Date.now() + 20_000;
+		let rec = readPlanRecord(ctx.stateDir);
+		while ((!rec || rec.round !== 2) && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 100));
+			rec = readPlanRecord(ctx.stateDir);
+		}
+		assert.ok(rec && rec.round === 2, "the recorded round advanced by one, as before");
+	} finally { delete process.env.FAKE_PI_ECHO_TASK; delete process.env.FAKE_PI_REPORT; fx.cleanup(); }
+});
+
+test("dispatch(analyst): a dead foundation pass writes no record and chains no tickets child (#435)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, "analyst-prd-md");
+		// Give any wrongly chained child time to appear.
+		await new Promise((r) => setTimeout(r, 1500));
+		const state = readState(ctx.stateDir);
+		assert.deepEqual(Object.keys(state).filter((k) => k.startsWith("analyst-prd-md")), ["analyst-prd-md"], "no tickets child was chained");
+		assert.equal(readPlanRecord(ctx.stateDir), null, "a dead foundation pass changes no record");
+		assert.match(state["analyst-prd-md"].report ?? "", /FOUNDATION pass/, "the report names the dead foundation pass");
+		assert.match(state["analyst-prd-md"].report ?? "", /never the tickets pass/, "the re-dispatch routes to the foundation pass only");
+	} finally { fx.cleanup(); }
+});
+
+test("dispatch(analyst): the foundation pass chains the tickets pass; the chained pair spends ONE round (#435)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The skeleton a foundation pass would have written: two bare ticket headings.
+		const planFile = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(path.dirname(planFile), { recursive: true });
+		writeFileSync(planFile, SKELETON);
+		const echo = path.join(fx.dir, "task.txt");
+		process.env.FAKE_PI_ECHO_TASK = echo;
+		fakeReport(fx, "Planned the tickets.\n\nSTATUS: DONE\n");
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, "analyst-prd-md");
+		const tickets = await waitTerminal(ctx, "analyst-prd-md-tickets");
+		assert.equal(tickets.status, "done", "the chained tickets child ran to the end");
+		const rec = readPlanRecord(ctx.stateDir)!;
+		assert.equal(rec.phase, "tickets", "the round is recorded through the tickets pass");
+		assert.equal(rec.round, 1, "the chained passes spend ONE round");
+		assert.equal(rec.planSha, sha(SKELETON), "the recorder recorded the file as it stands");
+		// The echo file holds the LAST child's task: the tickets-pass brief.
+		const task = readFileSync(echo, "utf8");
+		assert.match(task, /this is the TICKETS pass/, "the chained child runs the tickets pass");
+		assert.match(task, /byte-for-byte/, "the tickets brief guards the foundation");
+		assert.ok(!/NO ticket bodies in this pass/.test(task), "the chained brief is not the foundation brief");
+	} finally { delete process.env.FAKE_PI_ECHO_TASK; delete process.env.FAKE_PI_REPORT; fx.cleanup(); }
+});
+
+test("dispatch(analyst): a foundation checkpoint on disk resumes at the tickets pass — one child, the round stands (#435)", async () => {
+	const fx = makeFixture(JSON.stringify(ANALYST_CFG));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		mkdirSync(path.join(fx.repo, "docs"), { recursive: true });
+		const prd = "# PRD\n";
+		writeFileSync(path.join(fx.repo, "docs", "prd.md"), prd);
+		const planFile = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(path.dirname(planFile), { recursive: true });
+		writeFileSync(planFile, SKELETON);
+		// The checkpoint a dead tickets child left behind: phase "foundation", the round unspent.
+		const checkpoint = {
+			key: "analyst-prd-md", spec: "docs/prd.md", sourceSha: sha(prd), planPath: planFile, planSha: sha(SKELETON),
+			state: "drafted", round: 1,
+			lint: ["ticket \"Alpha\": no acceptance criterion (`- [ ]` line)"], prose: [],
+			phase: "foundation", tickets: {}, plans: {}, at: Date.now(),
+		};
+		writeFileSync(path.join(ctx.stateDir, "plan.json"), JSON.stringify({ plan: checkpoint }));
+		// The status drives the resume before any dispatch.
+		const status = textOf(await call(ctx, "devloop_status", {}));
+		assert.match(status, /TICKETS pass/, "the status names the tickets-pass resume");
+		const echo = path.join(fx.dir, "task.txt");
+		process.env.FAKE_PI_ECHO_TASK = echo;
+		fakeReport(fx, "Added the ticket bodies.\n\nSTATUS: DONE\n");
+		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, "analyst-prd-md");
+		await new Promise((r) => setTimeout(r, 1200));
+		assert.deepEqual(Object.keys(readState(ctx.stateDir)).filter((k) => k.startsWith("analyst-prd-md")), ["analyst-prd-md"], "exactly one child: the tickets pass, no fresh foundation");
+		const task = readFileSync(echo, "utf8");
+		assert.match(task, /this is the TICKETS pass/, "the resume runs the tickets pass brief");
+		const rec = readPlanRecord(ctx.stateDir)!;
+		assert.equal(rec.round, 1, "the resumed tickets pass spends no extra round");
+		assert.equal(rec.phase, "tickets", "the round is recorded through the tickets pass");
+	} finally { delete process.env.FAKE_PI_ECHO_TASK; delete process.env.FAKE_PI_REPORT; fx.cleanup(); }
+});
+
+// ---------------------------------------------------------------------------
 // Scenario-writer dispatch (dark-factory spec §4; ticket #11).
 // ---------------------------------------------------------------------------
 
@@ -3373,13 +3511,21 @@ async function runAnalyst(fx: ReturnType<typeof makeFixture>, ctx: ReturnType<ty
 	const sleepSet = process.env.FAKE_PI_SLEEP !== undefined;
 	process.env.FAKE_PI_SLEEP ??= "0.4";
 	try {
+		// The chain (ticket #435): a FRESH dispatch with a plan on disk runs the FOUNDATION
+		// pass, which chains the TICKETS pass — the round records on the tickets entry.
+		// Any dispatch onto an existing record is a fix round: the single whole-plan child
+		// records. A fresh dispatch with no plan file is a dead foundation: it chains
+		// nothing, and its own report names the re-dispatch.
+		const chained = readPlanRecord(ctx.stateDir) === null && plan !== null;
 		const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
 		assert.equal(res.isError ?? false, false, textOf(res));
 		// The plan file stands in for the analyst's own write: it lands WHILE the child runs.
 		if (plan !== null) writeFileSync(planPath, plan);
 		await waitTerminal(ctx, "analyst-prd-md");
-		await waitReport(ctx, "analyst-prd-md");
-		return readFileSync(path.join(ctx.stateDir, "reports", "analyst-prd-md.md"), "utf8");
+		const key = chained ? "analyst-prd-md-tickets" : "analyst-prd-md";
+		await waitTerminal(ctx, key);
+		await waitReport(ctx, key);
+		return readFileSync(path.join(ctx.stateDir, "reports", `${key}.md`), "utf8");
 	} finally {
 		delete process.env.FAKE_PI_REPORT;
 		if (!sleepSet) delete process.env.FAKE_PI_SLEEP;
@@ -3702,11 +3848,17 @@ test("#191 plan loop: the dispatch wire hands the analyst brief the ledger block
 	assert.ok(!later.task.includes("FIRST slice"), "the detected mode is the only one stated");
 });
 
-test("plan loop: an analyst that leaves no plan file is plan-invalid", async () => {
+test("plan loop: a foundation pass that leaves no plan file is dead — no record, the report names the FOUNDATION re-dispatch", async () => {
 	const fx = planFixture();
 	try {
 		const ctx = ctxWithAgents(fx);
-		assert.match(await runAnalyst(fx, ctx, null), /the analyst left no plan file/);
+		// Ticket #435: the dead-foundation contract — a pass whose markers never land changes
+		// no record (the round is not spent), and the re-dispatch runs the FOUNDATION pass.
+		const report = await runAnalyst(fx, ctx, null);
+		assert.match(report, /FOUNDATION pass left no markers on disk/);
+		assert.match(report, /does not exist/);
+		assert.match(report, /the re-dispatch runs the FOUNDATION pass only/);
+		assert.equal(readPlanRecord(ctx.stateDir), null, "a dead foundation writes no record");
 	} finally { fx.cleanup(); }
 });
 
@@ -3877,8 +4029,28 @@ test("design direction: the analyst brief asks for it, the lint enforces it, and
 	const fx = planFixture({ plan: { design_direction: "docs/design-direction.md" } });
 	try {
 		const ctx = ctxWithAgents(fx);
-		const report = await runAnalyst(fx, ctx, PLAN_GOOD);
-		assert.match(report, /no `## Design direction` section/);
+		// The design direction is a FOUNDATION marker (ticket #435): a plan without the
+		// section is a dead foundation — the report names the missing marker, no record is
+		// written, and the re-dispatch runs the FOUNDATION pass (never the tickets pass).
+		const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(path.dirname(planPath), { recursive: true });
+		fakeReport(fx, "Planned.\n\nSTATUS: DONE\n");
+		const sleepSet = process.env.FAKE_PI_SLEEP !== undefined;
+		process.env.FAKE_PI_SLEEP ??= "0.4";
+		try {
+			const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
+			assert.equal(res.isError ?? false, false, textOf(res));
+			writeFileSync(planPath, PLAN_GOOD); // the skeleton lands while the child runs
+			await waitTerminal(ctx, "analyst-prd-md");
+			await waitReport(ctx, "analyst-prd-md");
+			const report = readFileSync(path.join(ctx.stateDir, "reports", "analyst-prd-md.md"), "utf8");
+			assert.match(report, /FOUNDATION pass left no markers on disk/);
+			assert.match(report, /the design direction/);
+			assert.equal(readPlanRecord(ctx.stateDir), null, "a dead foundation writes no record");
+		} finally {
+			delete process.env.FAKE_PI_REPORT;
+			if (!sleepSet) delete process.env.FAKE_PI_SLEEP;
+		}
 		const n = createIssue(fx, "Store notes");
 		unlinkSync(path.join(ctx.paths.notesDir, "tickets-prd-md.md"));
 		process.env.FAKE_PI_ECHO_TASK = "1";
@@ -3947,15 +4119,26 @@ test("variables: the analyst brief holds the exact stamp line and the RESOLVED d
 	const fx = varsFixture({ plan: { design_direction: "models/{{sandbox}}/docs/design/{{spec}}.md" } });
 	try {
 		const ctx = ctxWithAgents(fx);
+		const planPath = path.join(ctx.paths.notesDir, "tickets-prd-md.md");
+		mkdirSync(path.dirname(planPath), { recursive: true });
 		process.env.FAKE_PI_ECHO_TASK = "1";
+		const sleepSet = process.env.FAKE_PI_SLEEP !== undefined;
+		process.env.FAKE_PI_SLEEP ??= "0.4";
 		try {
 			const res = await call(ctx, "devloop_dispatch", { role: "analyst", spec: "docs/prd.md" });
 			assert.equal(res.isError ?? false, false, textOf(res));
+			// A valid skeleton lands while the child runs: the FOUNDATION pass completes and
+			// chains the TICKETS pass (ticket #435) — both briefs are echoed into their reports.
+			writeFileSync(planPath, "# Plan\n\n## Ticket: Store notes\n\n## Out of scope\n- sync\n\n## Coverage\n- Storage → Store notes\n\n## Design direction\nCalm.\n");
 			const e = await waitTerminal(ctx, "analyst-prd-md");
-			assert.ok((e.report ?? "").split("\n").includes(STAMP_A), `the brief holds the exact stamp line:\n${e.report}`);
 			assert.match(e.report ?? "", /models\/alpha\/docs\/design\/prd\.md/);
 			assert.ok(!/\{\{sandbox\}\}/.test(e.report ?? ""), "no raw placeholder reaches the brief");
-		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
+			const e2 = await waitTerminal(ctx, "analyst-prd-md-tickets");
+			assert.ok((e2.report ?? "").split("\n").includes(STAMP_A), `the tickets brief holds the exact stamp line:\n${e2.report}`);
+		} finally {
+			delete process.env.FAKE_PI_ECHO_TASK;
+			if (!sleepSet) delete process.env.FAKE_PI_SLEEP;
+		}
 		// one ticket lacks the stamp
 		const tail = "## Out of scope\n- sync\n\n## Coverage\n- Storage → Store notes\n- Listing → List notes\n\n## Design direction\nCalm.\n";
 		const plan = (second: string) => `# Plan\n\n${planTicket("Store notes", "none", STAMP_A)}\n${planTicket("List notes", "Store notes", second)}\n${tail}`;
