@@ -19,9 +19,9 @@ export interface HeavyConfig {
 	pollSeconds: number;
 }
 /** The implementer capacity (ticket #287): the in-flight implementers of `devloop_dispatch`,
- * the stop gate, the board census, the plan-loop ticket review and the ledger slice cap
- * (2 × it). `heavy.slots` stays the machine-wide heavy-JOB limit of `heavy.sh` and the gate;
- * the two limits have different costs and are configured apart. */
+ * the stop gate, the board census and the plan-loop ticket review. `heavy.slots` stays the
+ * machine-wide heavy-JOB limit of `heavy.sh` and the gate; the two limits have different
+ * costs and are configured apart. */
 export interface ImplementersConfig {
 	max: number;
 }

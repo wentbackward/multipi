@@ -304,7 +304,7 @@ test("analyst brief: a full round carries the prose findings beside the lint err
 const PASS_INPUT = { spec: "docs/prd.md", repoRoot: "/repo", planPath: "/p/plan.md" } as const;
 
 test("analyst brief: the FOUNDATION pass carries the ledger/design/title-outline directives and forbids ticket bodies (#435)", () => {
-	const brief = assembleAnalystBrief({ ...PASS_INPUT, pass: "foundation", ledger: { path: "/repo/docs/PROGRESS.md", mode: "first", slots: 4 }, designDirection: "/repo/docs/design.md" });
+	const brief = assembleAnalystBrief({ ...PASS_INPUT, pass: "foundation", ledger: { path: "/repo/docs/PROGRESS.md", mode: "first" }, designDirection: "/repo/docs/design.md" });
 	assert.ok(brief.includes("this is the FOUNDATION pass"), "the pass is announced");
 	// the skeleton material rides, verbatim from the shared blocks
 	assert.ok(brief.includes("/repo/docs/PROGRESS.md"), "the ledger path");
@@ -329,7 +329,7 @@ test("analyst brief: a focus FOUNDATION pass carries no ledger material (#435 �
 });
 
 test("analyst brief: the TICKETS pass appends the bodies under the existing headings and forbids rewriting the foundation (#435)", () => {
-	const brief = assembleAnalystBrief({ ...PASS_INPUT, pass: "tickets", ledger: { path: "/repo/docs/PROGRESS.md", mode: "first", slots: 4 } });
+	const brief = assembleAnalystBrief({ ...PASS_INPUT, pass: "tickets", ledger: { path: "/repo/docs/PROGRESS.md", mode: "first" } });
 	assert.ok(brief.includes("this is the TICKETS pass"), "the pass is announced");
 	assert.ok(brief.includes("/p/plan.md"), "the plan path (the skeleton is on disk there)");
 	assert.ok(/Do NOT rewrite the foundation/.test(brief), "the foundation is guarded");
@@ -351,11 +351,13 @@ test("analyst brief: the TICKETS pass appends the bodies under the existing head
 // later slice (its plan must not carry the section), the grammar missing from a slice (the
 // lint refuses every ticket without it), ledger material surviving into a focus dispatch or
 // an unresolved config (the lint and the gate own the fail-and-name surfaces, spec §1).
+// Ticket #440 inverted the cap pins: the briefs carry NO ticket-count ceiling; the #191
+// mode-isolation and format pins still hold.
 
 const LEDGER_BRIEF_INPUT = { repoRoot: "/repo", planPath: "/p.md", spec: "docs/PRD.md" } as const;
 
 test("analyst brief: the first-slice mode states ONLY the first-slice rule, with the ## Ledger section format and the Ledger: grammar", () => {
-	const brief = assembleAnalystBrief({ ...LEDGER_BRIEF_INPUT, ledger: { path: "/repo/docs/PROGRESS.md", mode: "first", slots: 4 } });
+	const brief = assembleAnalystBrief({ ...LEDGER_BRIEF_INPUT, ledger: { path: "/repo/docs/PROGRESS.md", mode: "first" } });
 	assert.ok(brief.includes("FIRST slice"), "the first-slice rule");
 	assert.ok(!brief.includes("LATER slice"), "the later-slice rule never appears");
 	assert.ok(brief.includes("/repo/docs/PROGRESS.md"), "the resolved ledger path");
@@ -363,19 +365,23 @@ test("analyst brief: the first-slice mode states ONLY the first-slice rule, with
 	assert.ok(brief.includes("out of scope: <reason>"), "the excluded-heading form");
 	assert.ok(brief.includes("one `Ledger:` line per named row"), "the Ledger: grammar");
 	assert.ok(brief.includes("Ledger: none"), "the exception form");
-	assert.ok(brief.includes("at most 8 tickets"), "the slice cap is 2 × implementers.max");
+	assert.ok(!/at most \d+ tickets/i.test(brief), "no ticket-count ceiling — the slice cap is removed (#440)");
+	assert.ok(!/slice cap/i.test(brief), "the cap language is gone (#440)");
+	assert.ok(brief.includes("the ones with no unmet dependency first"), "the dependency-order guidance survives the cap removal (#440)");
 	assert.ok(!/coverage/i.test(brief), "the coverage rule stepped aside for the ledger");
 });
 
 test("analyst brief: the later-slice mode states ONLY the later-slice rule, with the grammar but no section format", () => {
-	const brief = assembleAnalystBrief({ ...LEDGER_BRIEF_INPUT, ledger: { path: "/repo/docs/PROGRESS.md", mode: "next", slots: 2 } });
+	const brief = assembleAnalystBrief({ ...LEDGER_BRIEF_INPUT, ledger: { path: "/repo/docs/PROGRESS.md", mode: "next" } });
 	assert.ok(brief.includes("LATER slice"), "the later-slice rule");
 	assert.ok(!brief.includes("FIRST slice"), "the first-slice rule never appears");
 	assert.ok(brief.includes("/repo/docs/PROGRESS.md"), "the resolved ledger path");
 	assert.ok(!brief.includes("One entry per PRD heading"), "a later slice must not carry the section");
 	assert.ok(!brief.includes("out of scope: <reason>"), "no section format at all");
 	assert.ok(brief.includes("one `Ledger:` line per named row"), "the grammar is required on every slice");
-	assert.ok(/at most 4 tickets/i.test(brief), "the slice cap is 2 × implementers.max");
+	assert.ok(!/at most \d+ tickets/i.test(brief), "no ticket-count ceiling — the slice cap is removed (#440)");
+	assert.ok(!/slice cap/i.test(brief), "the cap language is gone (#440)");
+	assert.ok(brief.includes("Take the NEXT gap rows"), "the next-gap-rows rule survives the cap removal (#440)");
 });
 
 test("analyst brief: a focus dispatch carries no ledger material — no sentence, no slice rule, no format block", () => {

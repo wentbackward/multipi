@@ -342,7 +342,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `heavy.clean_temp_minutes` | number | `120` | stale-temp age threshold |
 | `heavy.poll_seconds` | number | `10` | slot poll interval |
 | `implementers` | object | — | implementer-capacity settings |
-| `implementers.max` | number | `heavy.slots` | The in-flight implementers of `devloop_dispatch`, the stop gate, the board census, the plan-loop review and the ledger slice cap (2 ×). Invalid values fall back to `heavy.slots` with a warning |
+| `implementers.max` | number | `heavy.slots` | The in-flight implementers of `devloop_dispatch`, the stop gate, the board census and the plan-loop review. Invalid values fall back to `heavy.slots` with a warning |
 | `compaction` | object | — | compaction-deferral timing (#408): when the `session_before_compact` hook cancels a mid-wave compaction |
 | `compaction.defer_mid_wave` | boolean | `true` | `false` makes the hook never cancel — compaction is pure threshold behaviour; `true` keeps the #405 mid-wave deferral |
 | `compaction.hard_reserve` | number | `32768` | the ceiling is `contextWindow − hard_reserve`; positive integer. An invalid value warns and falls back to 32768. A reserve at or beyond the window leaves no positive ceiling, and compaction proceeds (fail open) (#408) |
@@ -917,14 +917,17 @@ wording-fix pass instead. A ticket whose text did not change keeps its result; a
 file always gets a new plan review.
 
 **The ledger slice of the plan** (spec-ledger §4, tickets #191/#192). With `docs.prd` set,
-the plan is sliced against the spec ledger. The FIRST slice (no ledger on the base) carries
-a `## Ledger` section. One entry per PRD heading, in PRD order, carrying the PRD's own
-heading text. Markers and backticks are tolerated exactly as the coverage parser tolerates
-them.
+the plan is sliced against the spec ledger. The increment is UNCAPPED (ticket #440): the
+slice size is the analyst's judgment under the quality rules — the minimal-complete set for
+the Definition of Done, vertical slices, falsifiable criteria, dependency order. The FIRST
+slice (no ledger on the base) carries a `## Ledger` section. One entry per PRD heading, in
+PRD order, carrying the PRD's own heading text. Markers and backticks are tolerated exactly
+as the coverage parser tolerates them.
 
 Each entry carries its requirement rows as `- [ ] <requirement>` lines. An excluded
 heading appears as `<heading> → out of scope: <reason>` and carries no rows. Every LATER
-slice carries NO `## Ledger` section: its tickets name the base ledger's gap rows.
+slice carries NO `## Ledger` section: its tickets name the base ledger's gap rows. Each
+ticket stays a bounded unit: one implementer pass each.
 
 Every planned ticket carries `Ledger:` lines — one line per named row. The value is the
 row's requirement text verbatim: the exact string after the `- [ ] ` checkbox prefix,
