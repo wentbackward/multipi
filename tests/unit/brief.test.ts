@@ -294,53 +294,43 @@ test("analyst brief: a full round carries the prose findings beside the lint err
 	assert.ok(!/INCREMENTALLY|successive bash appends/i.test(section), "the ambiguous incremental-append directive is gone from the round block");
 });
 
-// ---- ticket #435: the two-pass round (foundation → tickets) ------------------
+// ---- ticket #445: direct incremental authoring (the #435 two-pass round is REMOVED) ------
 //
-// The analyst's one unit was the whole artifact; #435 phases the first round into two
-// bounded passes. These tests pin the two pass briefs: the foundation pass carries the
-// skeleton material and FORBIDS bodies; the tickets pass appends bodies and guards the
-// foundation. The legacy/fix-round brief keeps today's shape (pinned above, and in tools.test).
+// The FOUNDATION/TICKETS chaining is removed as over-engineered: the analyst brief
+// instructs DIRECT plan-file authoring — the opening sections first, then each ticket,
+// appended incrementally (heredoc) and refined across rounds. The #434 incremental-
+// authoring ordering and the rules block stay (the rules block is pinned in #442 below).
 
 const PASS_INPUT = { spec: "docs/prd.md", repoRoot: "/repo", planPath: "/p/plan.md" } as const;
 
-test("analyst brief: the FOUNDATION pass carries the ledger/design/title-outline directives and forbids ticket bodies (#435)", () => {
-	const brief = assembleAnalystBrief({ ...PASS_INPUT, pass: "foundation", ledger: { path: "/repo/docs/PROGRESS.md", mode: "first" }, designDirection: "/repo/docs/design.md" });
-	assert.ok(brief.includes("this is the FOUNDATION pass"), "the pass is announced");
-	// the skeleton material rides, verbatim from the shared blocks
-	assert.ok(brief.includes("/repo/docs/PROGRESS.md"), "the ledger path");
-	assert.ok(brief.includes("FIRST slice"), "the first-slice rule rides verbatim");
-	assert.ok(brief.includes("One entry per PRD heading"), "the ## Ledger section format");
-	assert.ok(brief.includes("/repo/docs/design.md"), "the design direction path");
-	assert.ok(brief.includes("Design foundation"), "the design rules");
-	// the title outline, in dependency order — and bodies are forbidden
-	assert.ok(brief.includes("every ticket TITLE, in dependency order"), "the title-outline directive");
-	assert.ok(/NO ticket bodies in this pass/.test(brief), "bodies are forbidden");
-	assert.ok(!brief.includes("Why: <one or two sentences"), "the body format is not stated");
-	assert.ok(!brief.includes("## Plan round") && !brief.includes("## Wording fix"), "a pass carries no round mission");
-	// the skeleton is authored incrementally, as in the whole-plan brief (#434 idiom)
-	assert.ok(/INCREMENTALLY/i.test(brief) && /verify each append landed/i.test(brief), "the skeleton is authored incrementally");
+test("analyst brief: no two-pass wording survives — the FOUNDATION/TICKETS passes are gone from every brief shape (#445)", () => {
+	const briefs = [
+		assembleAnalystBrief({ ...PASS_INPUT }),
+		assembleAnalystBrief({ focus: "the caves never appear", repoRoot: "/repo", planPath: "/p.md" }),
+		assembleAnalystBrief({ ...PASS_INPUT, round: { round: 2, maxRounds: 15, lint: ["x"], reports: [] } }),
+		assembleAnalystBrief({ ...PASS_INPUT, wordingFix: { round: 3, maxRounds: 15, findings: ["line 1 rule: quote"] } }),
+	];
+	for (const brief of briefs) {
+		assert.ok(!/FOUNDATION pass|TICKETS pass|two-pass|two passes/i.test(brief), "no pass wording in any brief shape");
+	}
 });
 
-test("analyst brief: a focus FOUNDATION pass carries no ledger material (#435 — the #191 exemption holds on the new surface)", () => {
-	const brief = assembleAnalystBrief({ focus: "the caves never appear", repoRoot: "/repo", planPath: "/p.md", pass: "foundation" });
-	assert.ok(!/ledger/i.test(brief), "no ledger sentence on a focus foundation pass");
-	assert.ok(brief.includes("every ticket TITLE, in dependency order"), "the title-outline directive stands");
-	assert.ok(/NO ticket bodies in this pass/.test(brief), "bodies are forbidden");
-});
-
-test("analyst brief: the TICKETS pass appends the bodies under the existing headings and forbids rewriting the foundation (#435)", () => {
-	const brief = assembleAnalystBrief({ ...PASS_INPUT, pass: "tickets", ledger: { path: "/repo/docs/PROGRESS.md", mode: "first" } });
-	assert.ok(brief.includes("this is the TICKETS pass"), "the pass is announced");
-	assert.ok(brief.includes("/p/plan.md"), "the plan path (the skeleton is on disk there)");
-	assert.ok(/Do NOT rewrite the foundation/.test(brief), "the foundation is guarded");
-	assert.ok(/byte-for-byte/.test(brief), "the foundation sections stay byte-for-byte");
-	assert.ok(/except where\s+a finding or a lint error names them/.test(brief), "the only exception: a finding or lint error that names them");
-	// the body format is stated — the bodies are this pass's deliverable
+test("analyst brief: direct incremental authoring — opening sections first, then each ticket, appends verified (#445)", () => {
+	const brief = assembleAnalystBrief({ ...PASS_INPUT });
+	assert.ok(brief.includes("/p/plan.md"), "the plan path is named");
+	assert.ok(/author it INCREMENTALLY/.test(brief), "the authoring is incremental");
+	assert.ok(/the opening sections first,\s*then each ticket/.test(brief.replace(/\n/g, " ")), "the #434 ordering: opening sections, then each ticket");
+	assert.ok(/Never one giant heredoc/.test(brief), "the giant-heredoc ban stays");
+	assert.ok(/verify each append landed/.test(brief), "each append is verified");
 	assert.ok(brief.includes("Why: <one or two sentences"), "the body format rides");
-	assert.ok(brief.includes("Acceptance criteria:"), "the criteria format rides");
-	assert.ok(brief.includes("one `Ledger:` line per named row"), "the Ledger: grammar rides");
-	assert.ok(/incrementally: one ticket at a time/.test(brief), "the bodies are inserted one ticket at a time");
-	assert.ok(!brief.includes("## Coverage"), "the coverage map is on disk — the tickets pass does not restate it");
+});
+
+test("analyst brief: a later round refines the file on disk — named units in place, new sections append via heredoc (#445)", () => {
+	const brief = assembleAnalystBrief({ ...PASS_INPUT, round: { round: 2, maxRounds: 15, lint: ["ticket \"X\": no criterion"], reports: [] } });
+	assert.ok(brief.includes("## Plan round 2/15"), "the round mission rides");
+	assert.ok(/previous plan IS the starting point/.test(brief), "the file on disk starts the round");
+	assert.ok(/Edit the named units IN PLACE/.test(brief), "named units are edited in place");
+	assert.ok(/a NEW\s*section appends via bash heredoc/.test(brief.replace(/\n/g, " ")), "new sections append via heredoc");
 });
 
 // ---- ticket #442: the canonical vertical-slice definition ---------------------------------
@@ -356,17 +346,12 @@ const CANONICAL_VERTICAL_SLICE =
 	"Each ticket delivers ONE capability. It ends in a demonstrable state: a person can see or use it, or a committed test proves the capability works end-to-end. It is not a scaffold pass.";
 
 test("analyst brief: the rules block carries the canonical vertical-slice definition, never the \"horizontal layer\" wording (#442)", () => {
-	const variants: ReadonlyArray<[string, string]> = [
-		["whole-plan", assembleAnalystBrief({ ...PASS_INPUT })],
-		["foundation", assembleAnalystBrief({ ...PASS_INPUT, pass: "foundation" })],
-	];
-	for (const [name, brief] of variants) {
-		assert.ok(
-			brief.replace(/\s+/g, " ").includes(CANONICAL_VERTICAL_SLICE),
-			`${name} brief carries the canonical vertical-slice text word-for-word`,
-		);
-		assert.ok(!/horizontal layer/i.test(brief), `${name} brief keeps no "horizontal layer" rendering`);
-	}
+	const brief = assembleAnalystBrief({ ...PASS_INPUT });
+	assert.ok(
+		brief.replace(/\s+/g, " ").includes(CANONICAL_VERTICAL_SLICE),
+		"the brief carries the canonical vertical-slice text word-for-word",
+	);
+	assert.ok(!/horizontal layer/i.test(brief), "the brief keeps no \"horizontal layer\" rendering");
 });
 
 // ---- ticket #191: the ledger slice in the analyst brief (spec 2026-12-12 §4) ------------

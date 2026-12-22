@@ -25,13 +25,6 @@ export interface DispatchEntry {
 	/** The role's terminal-line contract, recorded for a project role (spec 2026-12-09 §1.3);
 	 * absent = the contract the role NAME pins (the five bundled roles, legacy entries). */
 	contract?: "status" | "verdict" | "score";
-	/** The base key of the analyst chain this entry belongs to (ticket #438): the key of the
-	 * dispatch whose FOUNDATION pass chained it, under the `<base>-tickets` slot. Chain
-	 * membership is attributed by THIS tag, never by the key's `-tickets` suffix — a spec
-	 * slug ending in `-tickets` derives the same key as another plan's chain slot. Absent =
-	 * no chain tag: every base/stage entry, and every entry that predates #438 (the legacy
-	 * suffix read stays for those — the #416 back-compat precedent). */
-	chainOf?: string;
 	/** True when an `inputs: image` role ran on a model that cannot see (spec §1.7). */
 	textMode?: boolean;
 	/** sha256 (hex) of the operator preamble text in this child's brief (`children.preamble`,

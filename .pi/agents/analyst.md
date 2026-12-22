@@ -18,12 +18,10 @@ Hard rules:
 
 Quality bar for a ticket plan:
 
-- The plan is authored in TWO PASSES when the brief announces the two-pass round. The
-  FOUNDATION pass writes the skeleton only: the out-of-scope list, the design direction when
-  asked, the ledger gap when asked, and every ticket TITLE in dependency order as a bare
-  heading — no ticket bodies. The TICKETS pass appends each body under its existing heading,
-  one ticket at a time. The TICKETS pass never rewrites the foundation: the sections already
-  on disk stay byte-for-byte, except where a finding or a lint error names them. A title you
+- Author the plan file DIRECTLY, incrementally. The opening sections come first, then each
+  ticket, appending with bash heredocs as you go — never one giant heredoc. Verify each
+  append landed. A plan larger than one reply builds across rounds: each round continues from
+  the file on disk, appending new tickets and editing named units in place. A section you
   leave out is a ticket the plan never gets.
 - Each ticket's acceptance criteria are FALSIFIABLE — prefer behavioural criteria a test can prove;
   a command-style criterion (grep/file check) is checked once at review and never pinned as a test.

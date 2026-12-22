@@ -9,7 +9,7 @@ import { allStages, loadConfig, planRoundCounter, proseRules, resolveDecisionsPa
 import { decisionsCompact, journalEntries } from "./decision.ts";
 import { changedLine, changedVar, scopeMismatch, sessionPaths } from "./sessionpaths.ts";
 import { expand, expandAll, formatPairs, formatStamp, parseStamp, placeholders, resolveVars, specVar, varEnv, SPEC_VAR, type VarValues } from "./vars.ts";
-import { dropPlanRecord, foundationComplete, lintPlan, nextAnalystPass, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, proseFixStuck, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ProseFixChain, type ReviewMark } from "./plan.ts";
+import { dropPlanRecord, lintPlan, nextPlanStep, noProgress, owedStreak, outstandingPlanFindings, planOwes, parsePlan, readPlanRecord, sha256, specHeadings, ticketKey, ticketOwedKey, updatePlanRecord, proseFixStuck, type Plan, type PlanRecord, type PlanStages, type PlanStep, type ProseFixChain, type ReviewMark } from "./plan.ts";
 import { countGapRows, parseLedger, renderLedgerLines, type LedgerParse } from "./ledger.ts";
 import { TOOL_NAMES } from "./toolnames.ts";
 import { readState, updateState, updateJsonFile, pruneDead, reconcileState, runningCount, unseenTerminals, ackTerminals, readSeen, terminalTime, isFocusedEntry, type DispatchEntry, type DispatchState } from "./state.ts";
@@ -1200,11 +1200,6 @@ function planNext(ctx: ToolContext, rec: PlanRecord, plan: Plan): { step: PlanSt
 			return { step, stop: true, text: `${step.reason}, and plan.max_rounds (${max}) is reached — STOP: raise no ticket, tell the user what the plan still owes, and wait for a decision (the BLOCKED analyst path).` };
 		}
 		const again = rec.spec ? `devloop_dispatch {role: "analyst", spec: "${rec.spec}"}` : `devloop_dispatch {role: "analyst", focus: <the same feedback>}`;
-		// The chain resume (ticket #435): the foundation checkpoint is on disk, the tickets
-		// pass never recorded — the re-dispatch runs the TICKETS pass; the round stands.
-		if (rec.phase === "foundation") {
-			return { step, stop: false, text: `${step.reason} — the FOUNDATION pass is on disk (the round's skeleton): re-dispatch the analyst (${again}); it runs the TICKETS pass, inserting the bodies; round ${planRoundCounter(rec.round, max)} stands.` };
-		}
 		return { step, stop: false, text: `${step.reason} — re-dispatch the analyst (${again}); its brief carries the findings (round ${planRoundCounter(rec.round + 1, max)}).` };
 	}
 	if (step.kind === "prose-fix") {
@@ -1233,14 +1228,9 @@ function planNext(ctx: ToolContext, rec: PlanRecord, plan: Plan): { step: PlanSt
 /** Is a child of the plan loop (the analyst, or a ticket/plan stage) in flight? */
 function planChildRunning(ctx: ToolContext, state: DispatchState, rec: PlanRecord): boolean {
 	const names = allStages(ctx.cfg).filter((s) => s.at !== "review").map((s) => `stage-${s.name}`);
-	// The chained tickets pass (ticket #435) runs under `<analyst key>-tickets`. Ticket
-	// #438: a chain member is attributed by its `chainOf` tag — a foreign chain child
-	// squatting this record's key (a spec slug ending in `-tickets`) is NOT this
-	// record's child. An untagged entry reads by the legacy suffix rule, exactly as today.
 	return Object.entries(state).some(([k, e]) => {
 		if (e.status !== "running") return false;
-		if (e.chainOf !== undefined) return e.chainOf === rec.key;
-		return k === rec.key || k === `${rec.key}-tickets` || names.some((n) => k === n || k.startsWith(`${n}-t`));
+		return k === rec.key || names.some((n) => k === n || k.startsWith(`${n}-t`));
 	});
 }
 
@@ -1266,7 +1256,7 @@ function planStatusBlock(ctx: ToolContext, state: DispatchState): string[] {
 	const whole = stages.plan.map((st) => `${st.name}: ${show(rec.plans[st.name], rec.planSha)}`);
 	return [
 		"## Plan",
-		`${rec.planPath} · ${rec.state.toUpperCase()} · round ${planRoundCounter(rec.round, ctx.cfg.plan.maxRounds)}${rec.phase === "foundation" ? " · FOUNDATION pass on disk — tickets pending" : ""} · lint ${rec.lint.length === 0 ? "green" : `RED (${rec.lint.length})`}${prose.length > 0 ? ` · prose RED (${prose.length})` : ""}${whole.length > 0 ? ` · ${whole.join("; ")}` : ""}`,
+		`${rec.planPath} · ${rec.state.toUpperCase()} · round ${planRoundCounter(rec.round, ctx.cfg.plan.maxRounds)} · lint ${rec.lint.length === 0 ? "green" : `RED (${rec.lint.length})`}${prose.length > 0 ? ` · prose RED (${prose.length})` : ""}${whole.length > 0 ? ` · ${whole.join("; ")}` : ""}`,
 		...rec.lint.map((e) => `- ${e}`),
 		...(prose.length > 0 ? ["prose findings (a wording fix, not plan-invalid):", ...prose.map((p) => `- ${p}`)] : []),
 		...(rows.length > 0 ? ["| n | planned ticket | ticket stages |", "|---|---|---|", ...rows] : []),
@@ -1324,8 +1314,7 @@ function openIssueNumbers(repoSlug: string): Set<number> | null {
 
 /**
  * The plan lint at the analyst completion (spec §4.2): the docs surface, the covered
- * headings, the stamp and the open-issue set the lint needs — assembled ONCE for the
- * foundation checkpoint and the round recorder alike (ticket #435). `text` is the plan
+ * headings, the stamp and the open-issue set the lint needs. `text` is the plan
  * file as it stands; a null text (no file) is the CALLER's error, never the lint's.
  */
 function lintPlanText(ctx: ToolContext, text: string, spec: string | undefined, focus: string | undefined, values: VarValues): { lint: string[]; prose: string[] } {
@@ -1373,18 +1362,13 @@ function lintPlanText(ctx: ToolContext, text: string, spec: string | undefined, 
  * in this run is the round's result (`before` = the file's text at dispatch, null = no
  * file), and the lint decides the rest as for any round.
  *
- * The ROUND STAY (ticket #435): a foundation checkpoint (phase `"foundation"`) already
- * claimed the round — the chained tickets pass records the round WITHOUT advancing it;
- * every other recording advances the round, as before. Every recorded round carries the
- * phase `"tickets"`: the round is recorded through the tickets pass.
- *
- * `recordKey`: the record's identity. The chained tickets child completes under
- * `<base>-tickets`, but the record it writes is the ANALYST's record — the base key — so
- * the next dispatch finds its own record and routes the chain onward.
+ * One child per round (ticket #445 — the #435 FOUNDATION/TICKETS chaining is removed):
+ * every recording advances the round by one, and the record carries no phase sub-state.
+ * A legacy record on disk may still carry the retired `phase` field; it reads cleanly
+ * and is ignored (the #416 optional-field precedent).
  */
-function analystCompletion(planPath: string, spec: string | undefined, focus: string | undefined, values: VarValues = {}, before?: string | null, wordingFix?: string[], recordKey?: string): CompletionFn {
+function analystCompletion(planPath: string, spec: string | undefined, focus: string | undefined, values: VarValues = {}, before?: string | null, wordingFix?: string[]): CompletionFn {
 	return async (ctx, key, entry) => {
-		const recKey = recordKey ?? key;
 		const text = readText(planPath);
 		if (readState(ctx.stateDir)[key]?.status === "no-status" && before !== undefined && text !== null && text !== before) {
 			provedDone(ctx, key, entry, `the plan file ${planPath} changed in this run`);
@@ -1396,10 +1380,9 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 			: lintPlanText(ctx, text, spec, focus, values);
 		const sourceSha = planSourceSha(ctx, spec, focus);
 		updatePlanRecord(ctx.stateDir, (prev) => {
-			const same = prev && prev.key === recKey && prev.sourceSha === sourceSha;
-			// The round stay (ticket #435): a foundation checkpoint already claimed the
-			// round — the chained tickets pass records it without advancing.
-			const round = same ? (prev.phase === "foundation" ? prev.round : prev.round + 1) : 1;
+			const same = prev && prev.key === key && prev.sourceSha === sourceSha;
+			// One child per round (ticket #445): every recording advances the round.
+			const round = same ? prev.round + 1 : 1;
 			// The wording-fix chain (ticket #416): a pass that ran finalises the chain —
 			// findings equal to the ones it was given bump the streak, moved findings reset
 			// it. A FULL round (or a different plan) writes NO chain: the field drops off
@@ -1412,7 +1395,7 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 				proseFix = { round, findings: prose, streak: advanced ? 1 : (prev!.proseFix?.streak ?? 0) + 1 };
 			}
 			return {
-				key: recKey,
+				key,
 				spec,
 				sourceSha,
 				planPath,
@@ -1421,7 +1404,6 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 				round,
 				lint,
 				prose,
-				phase: "tickets",
 				...(proseFix ? { proseFix } : {}),
 				tickets: same ? prev.tickets : {},
 				plans: same ? prev.plans : {},
@@ -1439,109 +1421,6 @@ function analystCompletion(planPath: string, spec: string | undefined, focus: st
 			...lint.map((e) => `- ${e}`),
 			...prose.map((e) => `- ${e}`),
 			`Next: ${next.text}`,
-		].join("\n"));
-	};
-}
-
-/**
- * The FOUNDATION pass's completion (ticket #435): the pass is done when its marker content
- * is on disk (`foundationComplete`: the ledger section in first-slice mode, the design
- * direction when configured, the title outline). Done: write the round's checkpoint — the
- * record carries the phase, so the chain survives a dead tickets child — and CHAIN the
- * tickets child, which inserts the bodies and records the round. Dead: change no record
- * (the dead-analyst contract); the report names the re-dispatch, which runs the FOUNDATION
- * pass only, never the tickets pass.
- */
-function foundationCompletion(
-	planPath: string,
-	spec: string | undefined,
-	focus: string | undefined,
-	values: VarValues,
-	before: string | null | undefined,
-	markers: { ledger: boolean; design: boolean },
-	role: SpawnRole,
-	ticketsTask: string,
-	signal: AbortSignal | undefined,
-	onUpdate: AgentToolUpdateCallback<unknown> | undefined,
-): CompletionFn {
-	return async (ctx, key, entry) => {
-		const text = readText(planPath);
-		if (readState(ctx.stateDir)[key]?.status === "no-status" && before !== undefined && text !== null && text !== before) {
-			provedDone(ctx, key, entry, `the plan file ${planPath} changed in this run`);
-		}
-		if (readState(ctx.stateDir)[key]?.status !== "done") return;
-		const plan = parsePlan(text ?? "");
-		if (!foundationComplete(plan, markers)) {
-			// Name ONLY the markers actually missing — an outline without the design section
-			// is not the same failure as an empty file.
-			const missing = [
-				markers.ledger && plan.ledger === null ? "the ledger section" : null,
-				markers.design && plan.designDirection === null ? "the design direction" : null,
-				plan.tickets.length === 0 ? "the ticket-title outline" : null,
-			].filter((m): m is string => m !== null);
-			appendToReport(ctx, key, [
-				"",
-				"## Plan loop (decided by the tool)",
-				text === null
-					? `The FOUNDATION pass left no markers on disk — the plan file ${planPath} does not exist.`
-					: `The FOUNDATION pass left no markers on disk — the plan file is missing: ${missing.join(", ")}.`,
-				"No record is written; the round is not spent. Re-dispatch the analyst: the re-dispatch runs the FOUNDATION pass only, never the tickets pass.",
-			].join("\n"));
-			return;
-		}
-		// The checkpoint: the record keeps the chain position until the tickets pass records
-		// the round. The lint is the REAL lint of the skeleton — an outline-only file lints
-		// red (the loop stays on the analyst path), a complete skeleton lints honestly.
-		const sourceSha = planSourceSha(ctx, spec, focus);
-		const { lint, prose } = lintPlanText(ctx, text ?? "", spec, focus, values);
-		updatePlanRecord(ctx.stateDir, (prev) => {
-			const same = prev && prev.key === key && prev.sourceSha === sourceSha;
-			return {
-				key,
-				spec,
-				sourceSha,
-				planPath,
-				planSha: text === null ? "" : sha256(text),
-				state: "drafted",
-				round: same ? prev!.round : 1,
-				lint,
-				prose,
-				phase: "foundation",
-				tickets: same ? prev!.tickets : {},
-				plans: same ? prev!.plans : {},
-				...(Object.keys(values).length > 0 ? { vars: values } : {}),
-				...(same && prev!.owed ? { owed: prev!.owed } : {}),
-				at: Date.now(),
-			};
-		});
-		// Chain the tickets pass: it inserts the bodies under the headings and records the
-		// round — the round-stay rule of analystCompletion reads this checkpoint.
-		const ticketsKey = `${key}-tickets`;
-		// Ticket #438: never chain onto a key a running entry holds — a spec slug ending
-		// in `-tickets` makes this chain's slot another spec's base key. Overwriting it
-		// would trip the generation guard on the chained child's terminal write and its
-		// round record would never land. The checkpoint stands (phase "foundation"): the
-		// next dispatch resumes the tickets pass, and the running entry is untouched.
-		if (readState(ctx.stateDir)[ticketsKey]?.status === "running") {
-			appendToReport(ctx, key, [
-				"",
-				"## Plan loop (decided by the tool)",
-				"The FOUNDATION pass is on disk — the markers are there and the title outline stands.",
-				`The TICKETS pass was NOT chained: the key '${ticketsKey}' is held by a running entry (a spec slug ending in '-tickets' collides with a chain slot). The checkpoint stands — the next dispatch resumes the tickets pass.`,
-			].join("\n"));
-			return;
-		}
-		const ticketsEntry: DispatchEntry = { pid: 0, role: role.name, worktree: ctx.cfg.root, startedAt: Date.now(), status: "running", chainOf: key };
-		persistEntry(ctx, ticketsKey, ticketsEntry);
-		const ac = spawnAndTrack(ctx, ticketsKey, role, { task: ticketsTask, worktree: ctx.cfg.root, signal, onUpdate });
-		// The chained child records under the BASE key: the record is the analyst's, not the
-		// tickets child's — the next dispatch must find it and route the chain onward.
-		attachCompletion(ctx, ac.promise, ticketsKey, ticketsEntry, analystCompletion(planPath, spec, focus, values, text, undefined, key));
-		appendToReport(ctx, key, [
-			"",
-			"## Plan loop (decided by the tool)",
-			"The FOUNDATION pass is on disk — the markers are there and the title outline stands.",
-			`Chained the TICKETS pass (${ticketsKey}): it inserts the ticket bodies and records the round.`,
 		].join("\n"));
 	};
 }
@@ -1811,38 +1690,10 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		pruneDead(state);
 		const slug = branchSlug(params.spec ? path.basename(params.spec) : "operator-feedback") || "analysis";
 		const key = `analyst-${slug}`;
-		// Ticket #438: attribute a running entry by its chain tag before refusing. An
-		// entry is OWN when untagged (legacy reads as today) or tagged to THIS
-		// dispatch's key — a chain entry's tag names its BASE, so an own tagged chain
-		// child blocks the base's re-dispatch exactly as the legacy suffix rule does.
-		// An entry tagged to ANOTHER base is a foreign chain child squatting this
-		// analyst's key — a spec slug ending in `-tickets` collides with a chain slot —
-		// so the dispatch refuses instead of overwriting the running entry. When the
-		// foreign tag's base exists, the refusal names the holder; when the base has
-		// vanished (doctor repair, a hand-edit), the entry cannot be attributed, and
-		// the key stays held behind the plain refusal (fail closed).
-		const atKey = state[key];
-		const atChain = state[`${key}-tickets`];
-		const holds = (e: DispatchEntry | undefined): boolean =>
-			!!e && e.status === "running" && (e.chainOf === undefined || e.chainOf === key);
-		let squat: string | undefined;
-		let stranded = false;
-		// A foreign tag at the BASE slot: another spec's chain child squatting.
-		if (atKey?.status === "running" && atKey.chainOf !== undefined && atKey.chainOf !== key) {
-			if (state[atKey.chainOf] !== undefined) squat = atKey.chainOf;
-			else stranded = true;
-		}
-		// A foreign tag at the CHAIN slot: unreachable from system-written state — a
-		// chain entry at `<key>-tickets` always carries `chainOf === key` — so this
-		// branch only fires on hand-planted or corrupted state. Defence anyway.
-		if (squat === undefined && atChain?.status === "running" && atChain.chainOf !== undefined && atChain.chainOf !== key) {
-			if (state[atChain.chainOf] !== undefined) squat = atChain.chainOf;
-			else stranded = true;
-		}
-		if (squat !== undefined) {
-			return { ...text(`the key '${key}' is held by the running tickets chain of '${squat}' — a spec slug ending in '-tickets' collides with a chain slot: wait for that chain to finish, or rename one spec. In-flight: ${inFlightList(state)}`), isError: true };
-		}
-		if (stranded || holds(atKey) || holds(atChain)) {
+		// One child per round (ticket #445 — the #435 chain is removed): a running entry
+		// at the key blocks the re-dispatch, tagged or not. Legacy entries (untagged)
+		// read exactly as today; a retired `chainOf` tag on an old entry is ignored.
+		if (state[key]?.status === "running") {
 			return { ...text(`an analyst for '${slug}' is already running. In-flight: ${inFlightList(state)}`), isError: true };
 		}
 		const planPath = path.join(ctx.paths.notesDir, `tickets-${slug}.md`);
@@ -1862,12 +1713,6 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 			? { round: prevPlan!.round + 1, maxRounds: ctx.cfg.plan.maxRounds, lint: prevPlan!.lint, reports: outstandingPlanFindings(prevPlan!, planOf(prevPlan!)), prose: prevPlan!.prose ?? [] }
 			: undefined;
 		const wordingFix = fixMode ? prevPlan!.prose ?? [] : undefined;
-		// The pass this dispatch runs (ticket #435): a foundation checkpoint on disk resumes
-		// the chain at the tickets pass — the round mission never preempts it; a fix round or
-		// a wording fix is the whole-plan single child (spec §8: fix rounds remain whole-plan);
-		// otherwise the chain router decides (a fresh source starts at the foundation pass).
-		const routed = nextAnalystPass(sameSource ? prevPlan : null);
-		const pass = routed === "tickets" ? "tickets" : fixMode || round ? "full" : routed;
 		// The no-progress stop (ticket #181): record what the plan owes NOW, before the analyst
 		// rewrites the plan file; the next round is compared with it.
 		if (sameSource) {
@@ -1893,7 +1738,7 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 		const planBefore = readText(planPath);
 		const design = ctx.cfg.plan.designDirection ? expand(ctx.cfg.plan.designDirection, values) : undefined;
 		const designInBrief = !!(design && design.missing.length === 0);
-		// The common brief material: the two pass briefs share it with the whole-plan brief.
+		// The brief material of the single whole-plan child (ticket #445).
 		const commonAnalyst = {
 			spec: params.spec,
 			focus: params.focus,
@@ -1913,20 +1758,8 @@ async function dispatchImpl(ctx: ToolContext, params: DispatchParams, signal: Ab
 			status: "running",
 		};
 		persistEntry(ctx, key, analystEntry);
-		if (pass === "foundation") {
-			const ac = spawnAndTrack(ctx, key, role, {
-				task: assembleAnalystBrief({ ...commonAnalyst, pass: "foundation" }),
-				worktree: ctx.cfg.root,
-				signal,
-				onUpdate,
-			});
-			attachCompletion(ctx, ac.promise, key, analystEntry, foundationCompletion(planPath, params.spec, params.focus, values, planBefore, { ledger: ledgerSlice?.mode === "first", design: designInBrief }, role, assembleAnalystBrief({ ...commonAnalyst, pass: "tickets" }), signal, onUpdate));
-			return dispatchReceipt(ctx, role.name, key, undefined, analystEntry, { plan: planPath });
-		}
 		const ac = spawnAndTrack(ctx, key, role, {
-			task: pass === "tickets"
-				? assembleAnalystBrief({ ...commonAnalyst, pass: "tickets" })
-				: assembleAnalystBrief({ ...commonAnalyst, round, wordingFix: wordingFix ? { round: prevPlan!.round + 1, maxRounds: ctx.cfg.plan.maxRounds, findings: wordingFix } : undefined }),
+			task: assembleAnalystBrief({ ...commonAnalyst, round, wordingFix: wordingFix ? { round: prevPlan!.round + 1, maxRounds: ctx.cfg.plan.maxRounds, findings: wordingFix } : undefined }),
 			worktree: ctx.cfg.root,
 			signal,
 			onUpdate,
@@ -3178,28 +3011,10 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				// the slot is free. Late reports surface the terminals since the last status, then
 				// ack them (a re-terminal of the same child carries a new endedAt and resurfaces).
 				const { state } = reconcileState(ctx.stateDir, now);
-				// The superseded chain member (ticket #435): the tickets child of an analyst
-				// chain is an INTERMEDIATE terminal — when its base entry carries a strictly
-				// newer generation (a later round recorded on the base), the base's report
-				// supersedes the chain's interim verdict: the tickets entry leaves the late
-				// view without surfacing and is acked with the rest — its verdict lives in
-				// the plan record and in its own report file. Mid-chain (the base OLDER than
-				// the tickets child) both surface: the chain message and the round verdict.
-				const lateAll = unseenTerminals(state, readSeen(ctx.stateDir));
-				const superseded = lateAll.filter(([k, e]) => {
-					// Ticket #438: attribute the chain base by the entry's `chainOf` tag —
-					// the key's `-tickets` suffix proves nothing (a spec slug can end in
-					// `-tickets`). The tag must name a real base: the base entry below has
-					// to exist. An untagged entry reads by the suffix rule, exactly as today.
-					const baseKey = e.chainOf !== undefined
-						? e.chainOf
-						: k.endsWith("-tickets") ? k.slice(0, -"-tickets".length) : null;
-					if (baseKey === null) return false;
-					const base = state[baseKey];
-					return !!base && base.status !== "running" && terminalTime(base) > terminalTime(e);
-				});
-				const supKeys = new Set(superseded.map(([k]) => k));
-				const late = lateAll.filter(([k]) => !supKeys.has(k));
+				// The late view: every terminal since the last status, surfaced and acked.
+				// (The #435 superseded-chain filter is removed with the chain — ticket #445:
+				// no chained tickets child exists, and a legacy tagged entry surfaces once.)
+				const late = unseenTerminals(state, readSeen(ctx.stateDir));
 				// (#208) The per-role over-budget counts over the WHOLE dispatch history: every
 				// entry carrying a persisted count past its role's budget. Suppressed at zero;
 				// the board renders the same count from the same file.
@@ -3334,8 +3149,8 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 				// above can error the tool after the report is rendered — if the ledger were
 				// updated first, a gh blip would consume the late report and it would never
 				// surface again. Building the text first means an errored status re-lists it next.
-				if (late.length > 0 || superseded.length > 0) {
-					ackTerminals(ctx.stateDir, Object.fromEntries([...late, ...superseded].map(([k, e]) => [k, terminalTime(e)])));
+				if (late.length > 0) {
+					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
 					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.implementers.max}`, ...(fillLine ? [fillLine] : []), ...variablesLine(ctx), ...sessionFoldersLines(ctx), ...(compactNote ? [compactNote] : []), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), ...ledgerStatusBlock(ctx), `## Last green gate`, train, ""].join("\n"),
