@@ -352,6 +352,20 @@ function ledgerLineErrors(t: PlanTicket, rows: readonly PlanLedgerRow[], source:
 	return errors;
 }
 
+/** The requirement texts the plan's tickets claim (ticket #446): every `Ledger:` value
+ * but `none`. A value matching no row errors on its own line and can never satisfy a gap
+ * row here either (a value that matches a gap row IS a valid claim), so the raw set is
+ * sound as the claim answer. */
+function claimedRowTexts(tickets: readonly PlanTicket[]): Set<string> {
+	const claimed = new Set<string>();
+	for (const t of tickets) for (const v of t.ledgerLines) if (!isNoneForm(v)) claimed.add(v);
+	return claimed;
+}
+
+/** The unclaimed-row error of ticket #446: names the row, the rule and the consequence. */
+const unclaimedGapRowError = (text: string, source: string): string =>
+	`ledger gap row "${text}": no ticket names it — every GAP row of ${source} must be claimed by a ticket's \`Ledger:\` line (a row nobody claims is a requirement dropped with the lint green)`;
+
 /**
  * The ledger-mode lint (spec-ledger §4, ticket #191). Mode "first": the plan's own
  * `## Ledger` section must cover every heading (an out-of-scope entry counts), and the
@@ -359,6 +373,11 @@ function ledgerLineErrors(t: PlanTicket, rows: readonly PlanLedgerRow[], source:
  * against the base ledger and a `## Ledger` section is refused; a base that does not
  * parse yields the parse error ALONE — the row checks can never run, and a silent skip
  * would let every `Ledger:` line pass.
+ *
+ * Both modes then run the #446 second direction on the mode's own row set: every GAP row
+ * must be claimed by at least one ticket's `Ledger:` line; the error names the unclaimed
+ * row. Ticketed or merged rows are exempt — the check pairs rows with tickets, it does
+ * not re-ask what the ledger already answered.
  */
 function ledgerModeErrors(plan: Plan, led: NonNullable<LintOptions["ledger"]>, heads: string[] | undefined): string[] {
 	if (led.mode === "later") {
@@ -372,6 +391,8 @@ function ledgerModeErrors(plan: Plan, led: NonNullable<LintOptions["ledger"]>, h
 		// a plain "no row of the base ledger" reads as a bug when the file has no rows.
 		const source = rows.length === 0 ? "the base ledger (the file exists but holds no rows)" : "the base ledger";
 		for (const t of plan.tickets) errors.push(...ledgerLineErrors(t, rows, source));
+		const claimed = claimedRowTexts(plan.tickets);
+		for (const r of rows) if (r.state === "gap" && !claimed.has(r.text)) errors.push(unclaimedGapRowError(r.text, source));
 		return errors;
 	}
 	const errors: string[] = [];
@@ -390,6 +411,8 @@ function ledgerModeErrors(plan: Plan, led: NonNullable<LintOptions["ledger"]>, h
 	}
 	const rows = plan.ledger?.entries.flatMap((e) => e.rows) ?? [];
 	for (const t of plan.tickets) errors.push(...ledgerLineErrors(t, rows, "the plan's `## Ledger` section"));
+	const claimed = claimedRowTexts(plan.tickets);
+	for (const r of rows) if (r.state === "gap" && !claimed.has(r.text)) errors.push(unclaimedGapRowError(r.text, "the plan's `## Ledger` section"));
 	return errors;
 }
 
@@ -411,8 +434,10 @@ function ledgerModeErrors(plan: Plan, led: NonNullable<LintOptions["ledger"]>, h
  * `[hit i/m]`) — PROSE list;
  * (9) the ledger modes of spec-ledger §4 (ticket #191) — with `ledger`: the `## Ledger`
  * section and the tickets' `Ledger:` lines (mode "first"), or the base ledger's rows and
- * the refused section (mode "later"); `docsError` replaces classes 5, 6 and 9 and the
- * Coverage half of class 4 — the `## Out of scope` requirement stands even with it.
+ * the refused section (mode "later"); in both modes every GAP row of the row set must be
+ * claimed by some ticket's `Ledger:` line (ticket #446); `docsError` replaces classes 5,
+ * 6 and 9 and the Coverage half of class 4 — the `## Out of scope` requirement stands
+ * even with it.
  * Classes 5, 6 and the Coverage half of 4 apply only with `specHeadings`.
  */
 export interface PlanLint {

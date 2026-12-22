@@ -446,6 +446,7 @@ const FIRST_SLICE_PLAN = [
 	"",
 	ticket("Build caves", "Ledger: Caves appear below layer 10"),
 	ticket("Carve lakes", "Ledger: Lakes form in low terrain\nLedger: Items stack to 64"),
+	ticket("Raise the terrain", "Ledger: Terrain is generated from a seed"),
 	"## Out of scope",
 	"- sync",
 	"",
@@ -466,13 +467,14 @@ const BASE_LEDGER_TEXT = [
 	"",
 ].join("\n");
 const LATER = { specHeadings: PRD_HEADS, ledger: { mode: "later" as const, base: parseLedger(BASE_LEDGER_TEXT) } };
-/** A later slice: one ticket names a base gap row, one carries `Ledger: none`. */
+/** A later slice: the tickets name every base gap row; one carries `Ledger: none`. */
 const laterSlicePlan = (buildCaves = "Ledger: Caves appear below layer 10", extra = "") =>
 	[
 		"# Plan — a later slice",
 		"",
 		ticket("Build caves", buildCaves),
 		ticket("Stock shelves", "Ledger: none"),
+		ticket("Stack the items", "Ledger: Items stack to 64"),
 		"## Out of scope",
 		"- sync",
 		extra,
@@ -517,28 +519,39 @@ test("#191 lint mode 1: a PRD heading expressed ONLY as an out-of-scope line pas
 
 test("#191 lint mode 1: a ticket with neither a Ledger: line nor Ledger: none errors", () => {
 	const bare = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10\n", "");
-	assert.deepEqual(lintFlat(parsePlan(bare), FIRST), ['ticket "Build caves": no `Ledger:` line and no `Ledger: none` — every planned ticket names the ledger rows it covers (`Ledger: <requirement text>`, one line per row) or carries `Ledger: none`']);
+	assert.deepEqual(lintFlat(parsePlan(bare), FIRST), [
+		'ticket "Build caves": no `Ledger:` line and no `Ledger: none` — every planned ticket names the ledger rows it covers (`Ledger: <requirement text>`, one line per row) or carries `Ledger: none`',
+		'ledger gap row "Caves appear below layer 10": no ticket names it — every GAP row of the plan\'s `## Ledger` section must be claimed by a ticket\'s `Ledger:` line (a row nobody claims is a requirement dropped with the lint green)',
+	]);
 });
 
 test("#191 lint mode 1: a Ledger: line naming a row absent from the plan's ## Ledger section errors", () => {
 	const bad = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", "Ledger: No such row anywhere");
-	assert.deepEqual(lintFlat(parsePlan(bad), FIRST), ['ticket "Build caves": `Ledger:` names "No such row anywhere", which is no row of the plan\'s `## Ledger` section']);
+	assert.deepEqual(lintFlat(parsePlan(bad), FIRST), [
+		'ticket "Build caves": `Ledger:` names "No such row anywhere", which is no row of the plan\'s `## Ledger` section',
+		'ledger gap row "Caves appear below layer 10": no ticket names it — every GAP row of the plan\'s `## Ledger` section must be claimed by a ticket\'s `Ledger:` line (a row nobody claims is a requirement dropped with the lint green)',
+	]);
 });
 
 test("#191 lint mode 1: a Ledger: line naming a ticketed or merged row errors", () => {
-	const ticketed = FIRST_SLICE_PLAN.replace("- [ ] Terrain is generated from a seed", "- [ ] Terrain is generated from a seed — #12").replace("Ledger: Caves appear below layer 10", "Ledger: Terrain is generated from a seed");
-	assert.deepEqual(lintFlat(parsePlan(ticketed), FIRST), ['ticket "Build caves": `Ledger:` names "Terrain is generated from a seed", which is a ticketed or merged row — a planned ticket names a GAP row only (the plan\'s `## Ledger` section)']);
+	const ticketed = FIRST_SLICE_PLAN.replace("- [ ] Caves appear below layer 10", "- [ ] Caves appear below layer 10 — #12");
+	assert.deepEqual(lintFlat(parsePlan(ticketed), FIRST), ['ticket "Build caves": `Ledger:` names "Caves appear below layer 10", which is a ticketed or merged row — a planned ticket names a GAP row only (the plan\'s `## Ledger` section)']);
 	const merged = FIRST_SLICE_PLAN.replace("- [ ] Caves appear below layer 10", "- [x] The sky is blue — #99").replace("Ledger: Caves appear below layer 10", "Ledger: The sky is blue");
 	assert.deepEqual(lintFlat(parsePlan(merged), FIRST), ['ticket "Build caves": `Ledger:` names "The sky is blue", which is a ticketed or merged row — a planned ticket names a GAP row only (the plan\'s `## Ledger` section)']);
 });
 
 test("#191 lint mode 1: a ticket carrying only Ledger: none passes", () => {
-	const none = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", "Ledger: none");
+	// The none ticket passes its own grammar; the row it stopped naming moves to a sibling
+	// ticket so every gap row stays claimed (#446).
+	const none = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", "Ledger: none").replace("Ledger: Lakes form in low terrain", "Ledger: Caves appear below layer 10\nLedger: Lakes form in low terrain");
 	assert.deepEqual(lintFlat(parsePlan(none), FIRST), []);
 });
 
 test("#191 lint mode 1: the Ledger: grammar — no checkbox, no — #<n> suffix, no empty value, and none never shares a ticket", () => {
-	const grammar = (value: string) => lintFlat(parsePlan(FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", value)), FIRST);
+	// The Caves claim rides Carve lakes too, so a refused value on Build caves leaves the
+	// row claimed and each shape is its ONE grammar error (#446 keeps the count honest).
+	const grammarBase = FIRST_SLICE_PLAN.replace("Ledger: Lakes form in low terrain", "Ledger: Caves appear below layer 10\nLedger: Lakes form in low terrain");
+	const grammar = (value: string) => lintFlat(parsePlan(grammarBase.replace("Ledger: Caves appear below layer 10", value)), FIRST);
 	assert.match(grammar("Ledger: - [ ] Caves appear below layer 10").join("\n"), /ticket "Build caves": `Ledger:` value .* carries a checkbox/);
 	assert.match(grammar("Ledger: Caves appear below layer 10 — #12").join("\n"), /ticket "Build caves": `Ledger:` value .* carries a ticket suffix/);
 	assert.match(grammar("Ledger:").join("\n"), /ticket "Build caves": an empty `Ledger:` line/);
@@ -554,7 +567,7 @@ test("#191 lint mode 2 (later slice): Ledger: lines name base-ledger gap rows, L
 	assert.match(withSection[0], /the plan carries a `## Ledger` section/);
 	assert.match(lintFlat(parsePlan(laterSlicePlan("Ledger: Terrain is generated from a seed")), LATER).join("\n"), /names "Terrain is generated from a seed", which is a ticketed or merged row/);
 	assert.match(lintFlat(parsePlan(laterSlicePlan("Ledger: Ores are placed by depth")), LATER).join("\n"), /names "Ores are placed by depth", which is a ticketed or merged row/);
-	assert.deepEqual(lintFlat(parsePlan(laterSlicePlan("Ledger: No such row")), LATER), ['ticket "Build caves": `Ledger:` names "No such row", which is no row of the base ledger']);
+	assert.deepEqual(lintFlat(parsePlan(laterSlicePlan("Ledger: Caves appear below layer 10\nLedger: No such row")), LATER), ['ticket "Build caves": `Ledger:` names "No such row", which is no row of the base ledger']);
 	assert.match(lintFlat(parsePlan(laterSlicePlan("")), LATER).join("\n"), /ticket "Build caves": no `Ledger:` line and no `Ledger: none`/);
 });
 
@@ -570,11 +583,13 @@ test("#191 lint mode 2: a base ledger file that exists but holds ZERO rows names
 	const empty = parseLedger("");
 	assert.ok(empty.ok, "fixture: an empty file parses with zero rows");
 	const errs = lintFlat(parsePlan(laterSlicePlan()), { specHeadings: PRD_HEADS, ledger: { mode: "later", base: empty } });
-	// The `Ledger: none` ticket still passes; the one named row fails — and the error
-	// says WHY: the file is there but empty, not a mysterious "no row".
-	assert.equal(errs.length, 1);
+	// The `Ledger: none` ticket still passes; the two named rows fail — and the errors
+	// say WHY: the file is there but empty, not a mysterious "no row".
+	assert.equal(errs.length, 2);
 	assert.match(errs[0], /ticket "Build caves": `Ledger:` names "Caves appear below layer 10", which is no row of the base ledger/);
 	assert.match(errs[0], /holds no rows/);
+	assert.match(errs[1], /ticket "Stack the items": `Ledger:` names "Items stack to 64", which is no row of the base ledger/);
+	assert.match(errs[1], /holds no rows/);
 });
 
 test("#191 lint mode 1: a BACKTICKED out-of-scope entry covers its PRD heading — the heading part is normalized AFTER the arrow split, and the coverage parser agrees on the same shape", () => {
@@ -613,6 +628,75 @@ test("#191 lint: an unresolvable docs path REPLACES the mode checks — one erro
 		// the coverage and ledger checks never coexist with it.
 		assert.deepEqual(lintFlat(parsePlan(FIRST_SLICE_PLAN), { specHeadings: PRD_HEADS, docsError: docs.error }), [docs.error]);
 	} finally { fx.cleanup(); }
+});
+
+// ---- ticket #446: the second direction — every GAP row is claimed by a ticket ------------
+//
+// The lint already paired every ticket's `Ledger:` line with a real gap row of the row set.
+// The reverse pairing was missing: a gap row named by NO ticket sailed through with the lint
+// green — a requirement silently dropped. The check runs in BOTH ledger modes, on the mode's
+// own row set: the plan's `## Ledger` section (mode "first"), the base ledger (mode "later").
+// Ticketed or merged rows are exempt; a plan linted without the ledger option never sees it.
+
+const UNCLAIMED_ROW = "Rivers carve the valleys";
+const withUnclaimedRow = (text: string) => text.replace("- [ ] Items stack to 64", `- [ ] Items stack to 64\n- [ ] ${UNCLAIMED_ROW}`);
+
+test("#446 lint mode first: a gap row of the plan's ## Ledger section that no ticket names errors, naming the row", () => {
+	const errs = lintFlat(parsePlan(withUnclaimedRow(FIRST_SLICE_PLAN)), FIRST);
+	assert.deepEqual(errs, [
+		`ledger gap row "${UNCLAIMED_ROW}": no ticket names it — every GAP row of the plan's \`## Ledger\` section must be claimed by a ticket's \`Ledger:\` line (a row nobody claims is a requirement dropped with the lint green)`,
+	]);
+});
+
+test("#446 lint mode first: a plan whose tickets claim every gap row lints clean — a row two tickets claim still counts", () => {
+	assert.deepEqual(lintFlat(parsePlan(FIRST_SLICE_PLAN), FIRST), [], "the fixture claims every row");
+	const twice = FIRST_SLICE_PLAN.replace("Ledger: Caves appear below layer 10", "Ledger: Caves appear below layer 10\nLedger: Items stack to 64");
+	assert.deepEqual(lintFlat(parsePlan(twice), FIRST), [], "a second claim on the same row changes nothing");
+});
+
+test("#446 lint mode later: a base-ledger gap row that no ticket names errors, naming the row", () => {
+	const base = parseLedger(BASE_LEDGER_TEXT.replace("- [ ] Items stack to 64", `- [ ] Items stack to 64\n- [ ] ${UNCLAIMED_ROW}`));
+	const errs = lintFlat(parsePlan(laterSlicePlan()), { specHeadings: PRD_HEADS, ledger: { mode: "later", base } });
+	assert.deepEqual(errs, [
+		`ledger gap row "${UNCLAIMED_ROW}": no ticket names it — every GAP row of the base ledger must be claimed by a ticket's \`Ledger:\` line (a row nobody claims is a requirement dropped with the lint green)`,
+	]);
+});
+
+test("#446 lint: ticketed and merged rows are not required to be claimed — in either mode", () => {
+	// Mode "first": a ` — #<n>` row and an `- [x]` row of the plan's own section sit outside the check.
+	const firstPlan = [
+		"# Plan",
+		"",
+		ticket("Build auth", "Ledger: Sessions expire"),
+		"## Out of scope",
+		"- none",
+		"",
+		"## Ledger",
+		"",
+		"## Auth",
+		"- [ ] Sessions expire",
+		"- [ ] Legacy row — #12",
+		"- [x] Ancient work",
+		"",
+	].join("\n");
+	assert.deepEqual(lintFlat(parsePlan(firstPlan), { specHeadings: ["Auth"], ledger: { mode: "first" } }), []);
+	// Mode "later": the base ledger's ticketed and merged rows need no claim either.
+	const base = parseLedger([
+		"# Progress — PRD.md",
+		"<!-- multipi:ledger prd=PRD.md -->",
+		"",
+		"## Auth",
+		"- [ ] Sessions expire",
+		"- [ ] Legacy row — #7",
+		"- [x] Done row — #3",
+		"",
+	].join("\n"));
+	const laterPlan = ["# Plan", "", ticket("Build auth", "Ledger: Sessions expire"), "## Out of scope", "- none"].join("\n");
+	assert.deepEqual(lintFlat(parsePlan(laterPlan), { specHeadings: ["Auth"], ledger: { mode: "later", base } }), []);
+});
+
+test("#446 lint: the claim check never runs without the ledger option — a non-ledger plan keeps its old shape", () => {
+	assert.deepEqual(lintFlat(parsePlan(withUnclaimedRow(FIRST_SLICE_PLAN)), {}), []);
 });
 
 // ---- ticket #192: ONE `Ledger:` grammar on both parser sides ----------------------------
@@ -680,10 +764,12 @@ test("#192 the shared grammar excerpt: the lint names exactly the rows the seed 
 		"the per-string named values drifted — keep this excerpt quote-identical to tests/smoke-parts/11-ledger.sh",
 	);
 	// The two refused strings error and name no row; the trimmed-whitespace value is
-	// accepted — the smoke leg numbers "Terrain is generated from a seed" for it.
+	// accepted — the smoke leg numbers "Terrain is generated from a seed" for it. The
+	// Ores row stays a gap the whole excerpt names (#446: an unclaimed gap row errors).
 	assert.deepEqual(lintFlat(p, { specHeadings: GRAMMAR_HEADS, ledger: { mode: "first" } }), [
 		'ticket "Stock shelves": `Ledger:` names "No such row anywhere", which is no row of the plan\'s `## Ledger` section',
 		'ticket "Polish gems": `Ledger:` value "- [ ] Caves appear below layer 10" carries a checkbox — the value is the requirement text verbatim (the exact string after the `- [ ] ` prefix)',
+		'ledger gap row "Ores are placed by depth": no ticket names it — every GAP row of the plan\'s `## Ledger` section must be claimed by a ticket\'s `Ledger:` line (a row nobody claims is a requirement dropped with the lint green)',
 	]);
 });
 
