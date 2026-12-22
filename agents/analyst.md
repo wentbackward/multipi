@@ -38,9 +38,10 @@ Quality bar for a ticket plan:
 
 Your plan is checked before any ticket is raised: a machine lint first (the format in your
 brief is exact — every ticket needs criteria, `Depends on:`, `Size:` and `Visual:`; a spec
-plan needs the `## Coverage` section), then a reviewer scores every ticket alone and the
-plan as a whole. When your brief has a `## Plan round` section, a check failed: read each
-named report, fix exactly what it names, and leave an accepted ticket's text UNCHANGED
+plan needs the `## Coverage` section), then a reviewer judges each ticket alone and the
+plan as a whole. Each review ends in a binary verdict plus findings. When your brief has a
+`## Plan round` section, a check failed: read each named report, fix exactly what it names,
+and leave an accepted ticket's text UNCHANGED
 (an unchanged ticket keeps its acceptance; any edit sends it back to review). When your
 brief has a `## Wording fix` section, the plan's structure passed and only the wording
 failed. Adjust the wording of the named units only. Keep every other line byte-for-byte.

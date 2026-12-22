@@ -662,7 +662,8 @@ nor an open ticket \`#<n>\`, a missing section${i.ledger
 		? ", a PRD heading the \`## Ledger\` section omits, a \`Ledger:\` line that names no gap row of the plan's \`## Ledger\` section"
 		: ", a \`Ledger:\` line that names no gap row of the base ledger"
 	: i.spec ? ", a spec heading the coverage omits, a ticket no coverage line names" : ""} — each
-sends the plan back to you. Then a reviewer scores every ticket alone, then the whole plan.`;
+sends the plan back to you. Then a reviewer judges each ticket alone, then the whole plan.
+Each review ends in a binary verdict plus findings.`;
 	const stampTrailer = i.stamp ? `\nEVERY ticket ends with this exact line, unchanged (the loop reads it; the lint fails a ticket without it):\n${i.stamp}\n` : "";
 	const rules = `${styleBlock}Rules:
 - Falsifiable acceptance criteria only — "improve"/"clean up"/"robust" are not criteria.

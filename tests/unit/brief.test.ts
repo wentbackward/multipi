@@ -333,6 +333,30 @@ test("analyst brief: a later round refines the file on disk — named units in p
 	assert.ok(/a NEW\s*section appends via bash heredoc/.test(brief.replace(/\n/g, " ")), "new sections append via heredoc");
 });
 
+// ---- ticket #447: the plan-loop review is a binary verdict plus findings, never scores ----
+//
+// The #444 de-score left stale wording on the analyst surfaces: "a reviewer scores every
+// ticket alone". The analyst must be told the truth — the reviewer judges each ticket alone
+// and the whole plan, each ending in a binary verdict plus findings. The no-score pin is
+// the regression guard: ANY scoring wording returning to ANY brief shape reddens this test.
+
+test("analyst brief: no scoring wording survives in any shape — the review is a binary verdict plus findings (#444, swept by #447)", () => {
+	const briefs = [
+		assembleAnalystBrief({ ...PASS_INPUT }),
+		assembleAnalystBrief({ focus: "the caves never appear", repoRoot: "/repo", planPath: "/p.md" }),
+		assembleAnalystBrief({ ...PASS_INPUT, round: { round: 2, maxRounds: 15, lint: ["x"], reports: [] } }),
+		assembleAnalystBrief({ ...PASS_INPUT, wordingFix: { round: 3, maxRounds: 15, findings: ["line 1 rule: quote"] } }),
+	];
+	for (const brief of briefs) {
+		assert.ok(!/score/i.test(brief), "the analyst brief carries no scoring wording — the plan loop has no scores");
+		assert.ok(!/scores every ticket/i.test(brief), "the stale #444 wording is gone");
+		assert.ok(
+			/binary verdict plus findings/i.test(brief.replace(/\s+/g, " ")),
+			"the review is stated as a binary verdict plus findings",
+		);
+	}
+});
+
 // ---- ticket #442: the canonical vertical-slice definition ---------------------------------
 //
 // The rubric's vertical-slice concept carried THREE divergent renderings, the bare one
