@@ -668,7 +668,7 @@ ticket's stamp.
 **Report.** Every dispatched child's final message ends with exactly one terminal line — the
 LAST non-empty line, checked against the role's contract (mid-body marker quotes never decide):
 implementer / scenario-writer / analyst / verifier end `STATUS: DONE` or
-`STATUS: BLOCKED — <reason>`; code-reviewer ends `VERDICT: APPROVE` or
+`STATUS: BLOCKED — <reason>`; code-reviewer and plan-reviewer end `VERDICT: APPROVE` or
 `VERDICT: CHANGES [REQUIRED]`. A project role ends per its `contract` key (§8): `status` and
 `verdict` as above; `score` ends with ONE JSON line —
 `{"scores":{"<item>":<0..1>,…},"findings":[{"where","problem","fix"},…]}` — a valid line is a
@@ -683,8 +683,10 @@ first. A full read happens only for a CHANGES verdict, or when routing needs the
 attaches to tickets from disk (`verify-brief.sh report`); it is never re-typed into context. The
 digest never moves the terminal line — the STATUS/VERDICT contract above stands.
 
-The five prose roles carry the rule in their prompts. The two JSON-contract roles
-(plan-reviewer, scenario-judge) keep their pinned final line and carry no digest.
+The five prose roles carry the rule in their prompts. scenario-judge is the loop's only
+JSON-contract role: it keeps its pinned final line and carries no digest. plan-reviewer
+ends a binary verdict (#444) but carries no digest either — the tool appends the stage
+result to its report.
 
 **The STATUS line is a claim; the work decides.** The tool takes the LAST line of the report
 that is a whole STATUS line: exactly `STATUS: DONE`, or `STATUS: BLOCKED — <reason>` with a
@@ -733,7 +735,7 @@ open-ticket lookup (default 1500 ms).
 | `analyst` | `read, grep, find, ls, edit, bash` (inspects the repo; writes only the plan file, #435) | repo root, no slot | decompose a spec (`spec`) or operator feedback (`focus`) into an ordered ticket plan — the first round runs as two bounded passes (FOUNDATION skeleton, then TICKETS bodies, #435); the ORCHESTRATOR raises the issues — a child never creates scope |
 | `scenario-writer` | `read, write, edit, ls, bash` | repo root, no slot; reads the ticket + spec, NEVER the code | writes the ticket's holdout scenarios to the store; report lists the scenario titles and posts them as a review comment |
 | `scenario-judge` | `read, grep, find, ls, bash` (spawned by the stage script, never dispatched) | per-scenario headless run in the gate worktree | judges ONE scenario (`MULTIPI_SCENARIO_FILE/ID/TARGET`); the script decides green/red, never the agent |
-| `plan-reviewer` | `read, grep, find, ls, bash` | repo root, no slot; contract `score`; run by the built-in `ticket-review` and `plan-review` stages | scores ONE planned ticket (alone, as the implementer who gets it and nothing else) or the WHOLE plan against the stage rubric; the tool decides from the scores, never the role |
+| `plan-reviewer` | `read, grep, find, ls, bash` | repo root, no slot; contract `verdict`; run by the built-in `ticket-review` and `plan-review` stages | reviews ONE planned ticket (alone, as the implementer who gets it and nothing else) or the WHOLE plan against a findings checklist; ends `VERDICT: APPROVE` / `VERDICT: CHANGES REQUIRED`; the tool parses the verdict line, never a score (#444) |
 
 Guarded roles (the role guard, §4): every role but `analyst`, `scenario-writer` and
 `scenario-judge` — a project role is always guarded.
@@ -902,12 +904,16 @@ accept it (spec 2026-12-09 §4). The order is fixed and the dispatch tool enforc
 3. **Ticket review** — `devloop_dispatch {stage: "ticket-review"}`: one child per planned
    ticket with no result for its CURRENT text (sha256 of the ticket block). At most
    `implementers.max` run at a time; keys `stage-<name>-t<n>`. Each child gets that ticket and nothing
-   else. Rubric: grounded, falsifiable, self-contained, vertical-slice, right-size.
+   else. Findings checklist (ticket level): testable criteria, self-containment,
+   right-sizing, grounding.
 4. **Plan review** — `devloop_dispatch {stage: "plan-review"}`: one child for the whole plan,
-   key `stage-<name>`. Rubric: complete, consistent, ordered, minimal.
+   key `stage-<name>`. Findings checklist (plan level): real coverage, substantive
+   duplication, sound ordering, invented scope.
 5. **Approved** — the orchestrator raises the tickets, verbatim, in plan order.
 
-Stages 3 and 4 are the built-in stages (role `plan-reviewer`, required, pass mark 0.7). A
+Stages 3 and 4 are the built-in stages (role `plan-reviewer`, required, binary verdict — no
+rubric, no threshold, #444): the tool reads the reviewer's `VERDICT:` line; a report with no
+verdict line is no claim — the stage re-dispatches and spends no round. A
 `stages[]` entry with `at: "ticket"` or `at: "plan"` adds a stage at that point; one with a
 built-in's name replaces it; `plan.review: false` removes both built-ins. A stage is refused
 unless it is the next step. A failed required stage or a red STRUCTURAL lint sends the

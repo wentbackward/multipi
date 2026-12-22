@@ -91,9 +91,12 @@ test("the bundled roles keep their pinned contract and disposition whatever the 
 	const dir = mkdtempSync(path.join(tmpdir(), "roles-pin-"));
 	agentFile(dir, "code-reviewer", "contract: status\ncwd: root\n");
 	agentFile(dir, "implementer", "contract: verdict\n");
+	agentFile(dir, "plan-reviewer", "contract: score\ncwd: worktree\n");
 	const by = new Map(discoverRoles(dir).map((r) => [r.name, r]));
 	assert.deepEqual([by.get("code-reviewer")!.contract, by.get("code-reviewer")!.cwd], ["verdict", "worktree"]);
 	assert.deepEqual([by.get("implementer")!.contract, by.get("implementer")!.cwd], ["status", "worktree"]);
+	assert.deepEqual([by.get("plan-reviewer")!.contract, by.get("plan-reviewer")!.cwd], ["verdict", "root"], "the plan reviewer is pinned to the binary verdict (#444)");
+	assert.equal(contractOfName("plan-reviewer"), "verdict");
 	assert.equal(isPinnedRole("scenario-judge"), true);
 	assert.equal(isPinnedRole("design-reviewer"), false);
 	assert.equal(contractOfName("code-reviewer"), "verdict");
