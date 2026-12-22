@@ -154,6 +154,11 @@ test("config plan block: defaults, review off, a project stage replaces the buil
 	assert.equal(d.maxRounds, 15, "the default is the wide backstop (#181)");
 	assert.equal(parsePlanBlock({ max_rounds: 2 }).maxRounds, 2, "an explicit value wins");
 	assert.deepEqual(BUILTIN_PLAN_STAGES.map((s) => s.maxRounds), [15, 15], "the built-in plan stages share the backstop");
+	assert.deepEqual(
+		BUILTIN_PLAN_STAGES.map((s) => [s.name, s.rubric, s.threshold]),
+		[["ticket-review", undefined, undefined], ["plan-review", undefined, undefined]],
+		"the built-in plan stages are de-scored: no rubric, no threshold (#444)",
+	);
 	const names = (plan: ReturnType<typeof parsePlanBlock>, stages: unknown[] = []) => allStages({ plan, stages } as never).map((s) => s.name);
 	assert.deepEqual(names(d), BUILTIN_PLAN_STAGES.map((s) => s.name));
 	assert.deepEqual(names(parsePlanBlock({ review: false })), []);

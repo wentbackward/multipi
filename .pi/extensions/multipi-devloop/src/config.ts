@@ -623,8 +623,9 @@ export interface StageSpec {
 	labels?: string[];
 	/** The items a `score` role must score. */
 	rubric?: string[];
-	/** The pass mark of each rubric item, 0..1. Default 0.7. */
-	threshold: number;
+	/** The pass mark of each rubric item, 0..1. Default 0.7 (the parser fills it). The
+	 * built-in plan stages carry NO rubric and NO threshold: they are verdict stages (#444). */
+	threshold?: number;
 	/** Rubric items only an image can prove — not counted in text mode. */
 	needsImage?: string[];
 	/** `review`: shell command the TOOL runs before the child. */
@@ -724,10 +725,11 @@ export function planRoundCounter(round: number, maxRounds: number): string {
 /** The bundled role that reviews planned tickets and the plan (spec §4.3). */
 export const PLAN_REVIEWER_ROLE = "plan-reviewer";
 
-/** The two built-in plan-loop stages. A project stage of the same name replaces one. */
+/** The two built-in plan-loop stages — verdict stages of the `plan-reviewer` role (#444):
+ * no rubric, no threshold. A project stage of the same name replaces one. */
 export const BUILTIN_PLAN_STAGES: readonly StageSpec[] = [
-	{ name: "ticket-review", role: PLAN_REVIEWER_ROLE, at: "ticket", required: true, rubric: ["grounded", "falsifiable", "self-contained", "vertical-slice", "right-size"], threshold: 0.7, prepareSeconds: 300, prepareHeavy: false, maxRounds: PLAN_MAX_ROUNDS },
-	{ name: "plan-review", role: PLAN_REVIEWER_ROLE, at: "plan", required: true, rubric: ["complete", "consistent", "ordered", "minimal"], threshold: 0.7, prepareSeconds: 300, prepareHeavy: false, maxRounds: PLAN_MAX_ROUNDS },
+	{ name: "ticket-review", role: PLAN_REVIEWER_ROLE, at: "ticket", required: true, prepareSeconds: 300, prepareHeavy: false, maxRounds: PLAN_MAX_ROUNDS },
+	{ name: "plan-review", role: PLAN_REVIEWER_ROLE, at: "plan", required: true, prepareSeconds: 300, prepareHeavy: false, maxRounds: PLAN_MAX_ROUNDS },
 ];
 
 /** Every stage the loop runs: the project's, plus the built-in plan stages it does not

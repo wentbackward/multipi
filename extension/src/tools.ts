@@ -35,7 +35,7 @@ import {
 import * as childreg from "./childreg.ts";
 import { spawnPi, parentModelArg, type ChildResult } from "./child.ts";
 import { contractOfName, discoverRoles, findRole, type BaseRoleSource, type RoleContract, type RoleDef } from "./roles.ts";
-import { decideScore, parseScore } from "./score.ts";
+import { decideScore, parseScore, DEFAULT_SCORE_THRESHOLD } from "./score.ts";
 import { OVERRULE_REASON_MIN, putReviewOverrule, reportHash, reviewOverruled, baseRef, branchRef, labelsApply, putStageRecord, readStageRecords, stageEntryKey, stageFingerprint, stageKey, stageSatisfied, stageState, stagesAt, type Fingerprint, type StageRecord, type StageState } from "./stages.ts";
 import { freshDir, listFiles, materializeTrusted, runPrepare } from "./stageprep.ts";
 import { resolveRoleModel, selectRoleModel, TEXT_MODE_MARK, type RegistryModel } from "./modelselect.ts";
@@ -986,7 +986,7 @@ function judgeStageRun(stage: StageSpec, role: SpawnRole, res: ChildResult, stat
 		const report = parseScore(res.finalText);
 		if (!report && res.exitCode !== 0) return null;
 		const skip = role.textMode ? (stage.needsImage ?? []) : [];
-		const decision = decideScore(report, stage.rubric ?? [], stage.threshold, skip);
+		const decision = decideScore(report, stage.rubric ?? [], stage.threshold ?? DEFAULT_SCORE_THRESHOLD, skip);
 		if (!report) lines.push("The report did not end with a valid score line: a failed round.");
 		if (decision.failed.length > 0) lines.push(`Rubric items below the pass mark ${stage.threshold}: ${decision.failed.map((f) => `${f} (${report && Object.hasOwn(report.scores, f) ? report.scores[f] : "no score"})`).join(", ")}`);
 		if (skip.length > 0) lines.push(`Not scored (text mode): ${skip.join(", ")}`);

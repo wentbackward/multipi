@@ -45,7 +45,7 @@ function agentsDir(fx: ReturnType<typeof makeFixture>): string {
 	writeFileSync(path.join(d, "code-reviewer.md"), "---\nname: code-reviewer\ndescription: reviews\ntools: read, bash\n---\nReview. End with VERDICT: APPROVE.\n");
 	writeFileSync(path.join(d, "verifier.md"), "---\nname: verifier\ndescription: audits\ntools: read, bash\n---\nAudit. End with STATUS: DONE.\n");
 	writeFileSync(path.join(d, "analyst.md"), "---\nname: analyst\ndescription: plans tickets\ntools: read, bash\n---\nPlan. End with STATUS: DONE.\n");
-	writeFileSync(path.join(d, "plan-reviewer.md"), "---\nname: plan-reviewer\ndescription: reviews planned tickets and plans\ntools: read, bash\n---\nScore the rubric.\n");
+	writeFileSync(path.join(d, "plan-reviewer.md"), "---\nname: plan-reviewer\ndescription: reviews planned tickets and plans\ntools: read, bash\n---\nWork the checklist. End with VERDICT: APPROVE or VERDICT: CHANGES REQUIRED.\n");
 	writeFileSync(path.join(d, "scenario-writer.md"), "---\nname: scenario-writer\ndescription: writes holdout scenarios\ntools: read, write, bash\n---\nWrite scenarios. End with STATUS: DONE.\n");
 	return d;
 }
@@ -3696,10 +3696,12 @@ const planTicket = (title: string, deps = "none", extra = "", visual = "no") =>
 	`## Ticket: ${title}\n\nWhy: it is needed.\n\n- [ ] it works\n${extra}\nDepends on: ${deps}\nSize: S\nVisual: ${visual}\n`;
 const PLAN_SPEC = "# Notes app\n\n## Storage\nKeep notes.\n\n## Listing\nList notes.\n";
 const PLAN_GOOD = `# Plan\n\n${planTicket("Store notes")}\n${planTicket("List notes", "Store notes")}\n## Out of scope\n- sync\n\n## Coverage\n- Storage → Store notes\n- Listing → List notes\n`;
-const SCORE_OK = (keys: string[]) => `Fine.\n\n${JSON.stringify({ scores: Object.fromEntries(keys.map((k) => [k, 0.9])), findings: [] })}\n`;
-const SCORE_BAD = (keys: string[]) => `Weak.\n\n${JSON.stringify({ scores: Object.fromEntries(keys.map((k, i) => [k, i === 0 ? 0.2 : 0.9])), findings: [{ where: "criterion 1", problem: "not testable", fix: "name the command" }] })}\n`;
-const TICKET_RUBRIC = ["grounded", "falsifiable", "self-contained", "vertical-slice", "right-size"];
-const PLAN_RUBRIC = ["complete", "consistent", "ordered", "minimal"];
+/** The plan reviewer's two report shapes (#444): a clean pass, and a findings report. The
+ * tool reads the reviewer's VERDICT line — no scores, no thresholds. */
+const VERDICT_OK = "Checked every concern; nothing to change.\n\nVERDICT: APPROVE\n";
+const VERDICT_CHANGES = "Weak.\n\n## Findings\n- criterion 1: not testable — fix: name the command\n\nVERDICT: CHANGES REQUIRED\n";
+/** The OLD score contract's winning line — kept only to prove it no longer decides (#444). */
+const LEGACY_SCORE_WIN = `Fine.\n\n${JSON.stringify({ scores: { grounded: 0.9, falsifiable: 0.9, "self-contained": 0.9, "vertical-slice": 0.9, "right-size": 0.9 }, findings: [] })}\n`;
 
 function planFixture(extra: Record<string, unknown> = {}) {
 	const fx = makeFixture(JSON.stringify({ ...JSON.parse(CFG_JSON), ...extra }));
@@ -3907,7 +3909,7 @@ test("plan loop: a required stage's CHANGES outranks the prose red — the re-di
 	try {
 		const ctx = ctxWithAgents(fx);
 		await runAnalyst(fx, ctx, PLAN_GOOD); // round 1: green
-		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		await runPlanStage(fx, ctx, "ticket-review", VERDICT_CHANGES, ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
 		// round 2: the rewrite keeps the CHANGES-reviewed ticket byte-identical and adds
 		// a prose red on the OTHER ticket — the review debt and the prose debt coexist.
 		const redBlock = planTicket("List notes", "Store notes").replace("Why: it is needed.", LONG_WHY);
@@ -4094,7 +4096,7 @@ test("plan loop: ticket review per ticket, then plan review, then APPROVED; plan
 		assert.equal(early.isError, true);
 		assert.match(textOf(early), /not the next step/);
 		// ticket review: one child per ticket; each sees ONLY its own ticket
-		const receipt = await runPlanStage(fx, ctx, "ticket-review", SCORE_OK(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		const receipt = await runPlanStage(fx, ctx, "ticket-review", VERDICT_OK, ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
 		assert.match(receipt, /DISPATCHED stage ticket-review \(plan-reviewer\) -> 2 ticket review\(s\)/);
 		const t1 = readFileSync(path.join(ctx.stateDir, "reports", "stage-ticket-review-t1.md"), "utf8");
 		assert.match(t1, /VERDICT: APPROVE/);
@@ -4104,7 +4106,7 @@ test("plan loop: ticket review per ticket, then plan review, then APPROVED; plan
 		assert.match(status, /plan-review: pending/);
 		assert.equal(readPlanRecord(ctx.stateDir)!.state, "drafted");
 		// plan review: one child for the whole plan
-		await runPlanStage(fx, ctx, "plan-review", SCORE_OK(PLAN_RUBRIC), ["stage-plan-review"]);
+		await runPlanStage(fx, ctx, "plan-review", VERDICT_OK, ["stage-plan-review"]);
 		assert.equal(readPlanRecord(ctx.stateDir)!.state, "approved");
 		assert.match(readFileSync(path.join(ctx.stateDir, "reports", "stage-plan-review.md"), "utf8"), /Plan: approved/);
 		assert.match(textOf(await call(ctx, "devloop_status", {})), /APPROVED .*\n(.*\n)*Next: the plan is APPROVED — raise its tickets/);
@@ -4123,12 +4125,12 @@ test("plan loop: the ticket-review pool is sized by implementers.max, not heavy.
 		const ctx = ctxWithAgents(fx);
 		createIssue(fx, "Store notes");
 		await runAnalyst(fx, ctx, PLAN_GOOD);
-		const receipt = await runPlanStage(fx, ctx, "ticket-review", SCORE_OK(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		const receipt = await runPlanStage(fx, ctx, "ticket-review", VERDICT_OK, ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
 		assert.match(receipt, /2 ticket review\(s\), at most 3 at a time/);
 	} finally { fx.cleanup(); }
 });
 
-test("plan loop: a ticket reviewer gets ONE ticket and nothing else; a report without a score line is a failed round", async () => {
+test("plan loop: a ticket reviewer gets ONE ticket and nothing else; its brief renders the verdict contract, not a rubric (#444)", async () => {
 	const fx = planFixture();
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -4142,12 +4144,58 @@ test("plan loop: a ticket reviewer gets ONE ticket and nothing else; a report wi
 				await waitReport(ctx, k);
 			}
 		} finally { delete process.env.FAKE_PI_ECHO_TASK; }
+		// The echoed brief IS the report text here (fake-pi echoes the task): read t2's
+		// brief, not a judgement — the echo merely replays the contract lines.
 		const t2 = readFileSync(path.join(ctx.stateDir, "reports", "stage-ticket-review-t2.md"), "utf8");
 		assert.match(t2, /## Ticket: List notes/);
 		assert.ok(!t2.includes("## Ticket: Store notes"), "a ticket reviewer sees one ticket only");
-		assert.match(t2, /grounded/, "the brief carries the rubric");
-		assert.match(t2, /did not end with a valid score line: a failed round/);
-		assert.match(t2, /VERDICT: CHANGES REQUIRED/);
+		assert.match(t2, /End with EXACTLY one of these as the LAST line:\nVERDICT: APPROVE\nVERDICT: CHANGES REQUIRED/, "the brief states the verdict contract verbatim (#444)");
+		assert.ok(!t2.includes("## Rubric"), "the rubric section is gone (#444)");
+		assert.ok(!t2.includes("<0..1>") && !t2.includes('"scores"'), "the score contract is gone (#444)");
+	} finally { fx.cleanup(); }
+});
+
+test("plan stage: a clean report yielding VERDICT: APPROVE approves the plan — the verdict is the reviewer's own line (#444)", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_GOOD);
+		await runPlanStage(fx, ctx, "ticket-review", VERDICT_OK, ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		await runPlanStage(fx, ctx, "plan-review", VERDICT_OK, ["stage-plan-review"]);
+		assert.equal(readPlanRecord(ctx.stateDir)!.plans["plan-review"]!.result, "APPROVE");
+		assert.equal(readPlanRecord(ctx.stateDir)!.state, "approved");
+		assert.match(readFileSync(path.join(ctx.stateDir, "reports", "stage-plan-review.md"), "utf8"), /VERDICT: APPROVE/);
+	} finally { fx.cleanup(); }
+});
+
+test("plan stage: a report with must-fix findings yielding VERDICT: CHANGES REQUIRED marks the plan CHANGES and routes the analyst back (#444)", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_GOOD);
+		await runPlanStage(fx, ctx, "ticket-review", VERDICT_OK, ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		await runPlanStage(fx, ctx, "plan-review", VERDICT_CHANGES, ["stage-plan-review"]);
+		assert.equal(readPlanRecord(ctx.stateDir)!.plans["plan-review"]!.result, "CHANGES");
+		const pr = readFileSync(path.join(ctx.stateDir, "reports", "stage-plan-review.md"), "utf8");
+		assert.match(pr, /criterion 1: not testable — fix: name the command/, "the findings ride the stored report");
+		assert.match(pr, /VERDICT: CHANGES REQUIRED/);
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /Next: the plan stage plan-review asked for changes/);
+	} finally { fx.cleanup(); }
+});
+
+test("plan stage: a score JSON line no longer decides — the plan review is verdict-based, not score-based (#444)", async () => {
+	const fx = planFixture();
+	try {
+		const ctx = ctxWithAgents(fx);
+		await runAnalyst(fx, ctx, PLAN_GOOD);
+		// The OLD contract's winning report: every rubric item at 0.9. Under the verdict
+		// contract it is no claim at all: nothing is marked, no round is spent, and the
+		// loop still waits for the ticket stage.
+		await runPlanStage(fx, ctx, "ticket-review", LEGACY_SCORE_WIN, ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		const rec = readPlanRecord(ctx.stateDir)!;
+		assert.equal(rec.tickets["ticket-review"], undefined, "a score line marks nothing");
+		assert.equal(rec.state, "drafted");
+		assert.match(textOf(await call(ctx, "devloop_status", {})), /Next: 2 planned ticket\(s\) await the ticket stage ticket-review/);
 	} finally { fx.cleanup(); }
 });
 
@@ -4156,8 +4204,8 @@ test("plan loop: findings send the analyst back; only the CHANGED ticket is revi
 	try {
 		const ctx = ctxWithAgents(fx);
 		await runAnalyst(fx, ctx, PLAN_GOOD);
-		await runPlanStage(fx, ctx, "ticket-review", SCORE_OK(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
-		await runPlanStage(fx, ctx, "plan-review", SCORE_BAD(PLAN_RUBRIC), ["stage-plan-review"]);
+		await runPlanStage(fx, ctx, "ticket-review", VERDICT_OK, ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		await runPlanStage(fx, ctx, "plan-review", VERDICT_CHANGES, ["stage-plan-review"]);
 		const pr = readFileSync(path.join(ctx.stateDir, "reports", "stage-plan-review.md"), "utf8");
 		assert.match(pr, /VERDICT: CHANGES REQUIRED/);
 		assert.match(pr, /criterion 1: not testable — fix: name the command/);
@@ -4174,11 +4222,11 @@ test("plan loop: findings send the analyst back; only the CHANGED ticket is revi
 		const report = await runAnalyst(fx, ctx, second);
 		assert.equal(readPlanRecord(ctx.stateDir)!.round, 2);
 		assert.match(report, /Next: 1 planned ticket\(s\) await the ticket stage ticket-review/);
-		const receipt = await runPlanStage(fx, ctx, "ticket-review", SCORE_OK(TICKET_RUBRIC), ["stage-ticket-review-t1"]);
+		const receipt = await runPlanStage(fx, ctx, "ticket-review", VERDICT_OK, ["stage-ticket-review-t1"]);
 		assert.match(receipt, /-> 1 ticket review\(s\)/);
 		assert.ok(!receipt.includes("List notes"), "the unchanged, accepted ticket is not reviewed again");
 		// the changed plan gets a new plan review; it fails again, and round 3 changes nothing
-		await runPlanStage(fx, ctx, "plan-review", SCORE_BAD(PLAN_RUBRIC), ["stage-plan-review"]);
+		await runPlanStage(fx, ctx, "plan-review", VERDICT_CHANGES, ["stage-plan-review"]);
 		await runAnalyst(fx, ctx, second);
 		assert.equal(readPlanRecord(ctx.stateDir)!.round, 3);
 		// one repeat is not a stop (#181); a second one is
@@ -4218,7 +4266,7 @@ test("plan loop restart: an unchanged plan continues from the recorded step (a n
 	try {
 		const ctx = ctxWithAgents(fx);
 		await runAnalyst(fx, ctx, PLAN_GOOD);
-		await runPlanStage(fx, ctx, "ticket-review", SCORE_OK(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		await runPlanStage(fx, ctx, "ticket-review", VERDICT_OK, ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
 		const fresh = ctxWithAgents(fx);
 		assert.match(textOf(await call(fresh, "devloop_status", {})), /Next: every planned ticket is accepted; the whole plan awaits the plan stage plan-review/);
 	} finally { fx.cleanup(); }
@@ -4710,24 +4758,24 @@ test("plan loop (#181): rewritten tickets that get CHANGES again go on; tickets 
 	try {
 		const ctx = ctxWithAgents(fx);
 		await runAnalyst(fx, ctx, PLAN_GOOD);
-		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		await runPlanStage(fx, ctx, "ticket-review", VERDICT_CHANGES, ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
 		assert.match(textOf(await call(ctx, "devloop_status", {})), /re-dispatch the analyst .*round 2\/15/);
 		// round 2: both tickets are rewritten, and both get CHANGES again — iteration, not a loop
 		const round2 = PLAN_GOOD.replaceAll("- [ ] it works", "- [ ] it works well");
 		await runAnalyst(fx, ctx, round2);
-		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
+		await runPlanStage(fx, ctx, "ticket-review", VERDICT_CHANGES, ["stage-ticket-review-t1", "stage-ticket-review-t2"]);
 		let status = textOf(await call(ctx, "devloop_status", {}));
 		assert.match(status, /re-dispatch the analyst .*round 3\/15/);
 		assert.ok(!/STOP/.test(status), "the same titles with new text are progress");
 		// rounds 3 and 4: the analyst returns the same ticket text (white space only)
 		const bad = ["stage-ticket-review-t1", "stage-ticket-review-t2"];
 		await runAnalyst(fx, ctx, round2.replaceAll("- [ ] it works well", "- [ ]  it works well"));
-		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), bad);
+		await runPlanStage(fx, ctx, "ticket-review", VERDICT_CHANGES, bad);
 		status = textOf(await call(ctx, "devloop_status", {}));
 		assert.match(status, /re-dispatch the analyst .*round 4\/15/);
 		assert.ok(!/STOP/.test(status), "one repeat is not a stop");
 		await runAnalyst(fx, ctx, round2.replaceAll("- [ ] it works well", "- [ ]   it works well"));
-		await runPlanStage(fx, ctx, "ticket-review", SCORE_BAD(TICKET_RUBRIC), bad);
+		await runPlanStage(fx, ctx, "ticket-review", VERDICT_CHANGES, bad);
 		status = textOf(await call(ctx, "devloop_status", {}));
 		assert.match(status, /round 4 made NO PROGRESS — CHANGES on the same unchanged items 3 rounds in a row: ticket "Store notes" \(its text did not change\); ticket "List notes" \(its text did not change\) — STOP/);
 	} finally { fx.cleanup(); }
