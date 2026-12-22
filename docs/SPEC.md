@@ -947,7 +947,11 @@ read the same lines by the same rule, pinned on the same fixture strings in
 The plan lint enforces both shapes (ticket #191). Mode "first" demands the `## Ledger`
 section covering every spec heading, an out-of-scope entry counting. Mode "later"
 validates the tickets' `Ledger:` lines against the base ledger and refuses a `## Ledger`
-section. A focus dispatch is exempt from both modes.
+section. A focus dispatch is exempt from both modes. In both modes the lint runs the
+second direction too (ticket #446): every GAP row of the row set — the plan's `## Ledger`
+section in mode "first", the base ledger in mode "later" — must be named by at least one
+ticket's `Ledger:` line; the error names the unclaimed row. Ticketed or merged rows are
+exempt, and a plan linted without the ledger option never runs the check.
 
 **The slice flow after APPROVED** (ticket #192). Raise the tickets first — their titles
 are what the ledger writers resolve. Then `scripts/ledger.sh seed <plan-file>` on the
