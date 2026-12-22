@@ -2,7 +2,7 @@
 
 Notes for projects running a multipi install. Newest last.
 
-## Unreleased
+## 0.2.0 (2026-12-22)
 
 ### The engineering standard lands in the role briefs and the AGENTS.md template (#137)
 
@@ -249,3 +249,29 @@ exponentially (jq `1E-7`, python3 `1e-05`) — the old parser dropped such a bou
 - **If your project runs this loop:** nothing changes unless your config carries duplicate
   check names. Those configs were silently at risk. They are now refused with a named error.
   Re-run `scripts/install.sh <repo>` so the installed scripts gain the fix.
+
+### The plan loop converges: a binary verdict and findings replace the opaque score (#442, #444, #445, #446, #447)
+
+The plan loop no longer spins. Two causes of endless rounds are now gone: an ambiguous
+review rubric, and an opaque 0-1 score gated per item by a threshold that lived only in
+config.
+
+- **The built-in plan review ends in a binary verdict plus findings (#444).** APPROVE or
+  CHANGES REQUIRED, each finding naming a real defect. The per-ticket score and its
+  threshold gate are removed. A project-defined `score` stage is unaffected: the generic
+  score contract stays for custom roles and stages.
+- **Review criteria are canonical Simplified Technical English (#442).** One definition
+  serves all three rendering sites, so a finding cites a real gap, not an ambiguous cell.
+- **The structural lint checks coverage in both directions (#446).** Ledger mode now flags
+  a claimed-but-absent row and a gap row with no covering ticket. A dropped row is caught
+  the round it happens.
+- **A plan larger than one response builds across rounds (#445).** The analyst authors the
+  committed plan file directly and appends to it. The #435 FOUNDATION/TICKETS chaining is
+  removed as over-engineered. One child runs per round.
+
+Findings can now settle, so the no-progress stop (#181) fires instead of burning rounds to
+`plan.max_rounds`.
+
+- **If your project runs this loop:** re-run `scripts/install.sh <repo>` to pick up the new
+  `plan-reviewer.md`, `analyst.md` and extension. No config change is needed. `plan.review`,
+  `plan.max_rounds` and a custom `score` stage all behave as before.
