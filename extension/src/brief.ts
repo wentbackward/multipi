@@ -516,9 +516,6 @@ export function buildScenarioComment(ticket: number, lines: ScenarioLine[]): str
 }
 
 // ---- analyst --------------------------------------------------------------
-/** The two passes of a first analyst round (ticket #435): the foundation pass writes the
- * skeleton (no bodies); the tickets pass appends the bodies under the existing headings. */
-export type AnalystPass = "foundation" | "tickets";
 
 export interface AnalystBriefInput {
 	/** The exact `multipi:vars` line every ticket must carry (config-variables spec §4.2). */
@@ -549,12 +546,6 @@ export interface AnalystBriefInput {
 	 * prose findings are the WHOLE mission — adjust the named units only, keep everything
 	 * else byte-stable. Wins over `round` when both are set. */
 	wordingFix?: { round: number; maxRounds: number; findings: string[] };
-	/** The pass of a two-pass round (ticket #435): "foundation" writes the skeleton (the
-	 * ledger gap, the design direction, the out-of-scope list, the ticket titles — no
-	 * bodies); "tickets" appends the bodies under the existing headings. Absent: the
-	 * whole-plan brief (a first plan, a fix round, a wording fix). A pass never carries a
-	 * round mission: passes belong to the FIRST round only. */
-	pass?: AnalystPass;
 	/** The resolved plain-language style block (plain-language spec §5, #207); omitted only when the template is absent (#417: guidance rides every brief). */
 	style?: string;
 }
@@ -650,10 +641,9 @@ a changed one is reviewed again. Change a ticket only where a finding or a lint 
 `
 			: `
 `;
-	// The blocks every analyst brief shares (the whole-plan brief and the two passes alike):
-	// the research steps, the bounded report sentence, the per-ticket tail lines, the lint
-	// paragraph, the stamp trailer and the rules. Extracted so the pass briefs and the
-	// whole-plan brief can never drift apart on the shared surface.
+	// The blocks every analyst brief shares: the research steps, the bounded report
+	// sentence, the per-ticket tail lines, the lint paragraph, the stamp trailer and the
+	// rules — one copy, so the briefs can never drift apart on the shared surface.
 	const beforePlanning = `Before planning:
 1. Read the project's AGENTS.md and the material above in full.
 2. Skim the existing code enough to use its real vocabulary (module names, APIs, test layout).
@@ -687,76 +677,6 @@ sends the plan back to you. Then a reviewer scores every ticket alone, then the 
 STATUS: DONE
 STATUS: BLOCKED — <one-line reason>
 `;
-
-	// ---- the two-pass round (ticket #435): the skeleton first, the bodies second --------
-	if (i.pass === "foundation") {
-		return `Work at ${i.repoRoot}.
-
-## Assignment
-${assignment}
-
-## The two-pass round — this is the FOUNDATION pass
-The plan is authored in two bounded passes. THIS pass writes the skeleton only:
-${i.ledger ? "- the FULL ledger gap — the \`## Ledger\` section, per the slice rule below;\n" : ""}${i.designDirection ? "- the design direction — below;\n" : ""}- the out-of-scope list;
-- every ticket TITLE, in dependency order, as a bare \`## Ticket: <title>\` heading.
-
-NO ticket bodies in this pass: no Why, no acceptance criteria, no fields under a heading —
-the TICKETS pass appends the bodies to this same file afterwards. A title you leave out is
-a ticket the plan never gets.
-
-${beforePlanning}
-
-## Deliverable
-Write the skeleton to \`${i.planPath}\` (outside git — never commit it) and author it INCREMENTALLY:
-the file may hold a partial skeleton from an earlier attempt — start it with \`>\` (truncate),
-then build it section by section with successive appends (\`>>\`): the opening sections first,
-then the ticket headings, out of scope last. Never one giant heredoc; verify each append landed
-with \`tail\`/\`wc -c\`. ${reportBound}
-
-## Out of scope
-- <spec/feedback item deliberately not ticketed, and why>
-${coverage}${ledgerBlock}${design}
-A machine lints the finished plan after the TICKETS pass appends the bodies. Your skeleton's
-job is the outline: every heading, in dependency order, nothing under it yet.
-
-${rules}`;
-	}
-	if (i.pass === "tickets") {
-		return `Work at ${i.repoRoot}.
-
-## Assignment
-${assignment}
-
-## The two-pass round — this is the TICKETS pass
-The FOUNDATION pass already ran: the skeleton is on disk at \`${i.planPath}\` — the out-of-scope
-list and every ticket TITLE as a bare \`## Ticket: <title>\` heading, in dependency order (plus
-the sections the material below asks for). THIS pass adds the ticket BODIES: insert each body
-under its existing heading — edit in place with bash (sed/python), or rebuild the file (the
-first section \`>\`, the remainder \`>>\`); never blind-append a body past the file's end —
-one ticket at a time, in outline order.
-
-Do NOT rewrite the foundation: the sections already on disk stay byte-for-byte, except where
-a finding or a lint error names them. Add no ticket, drop no ticket, retitle none.
-
-${beforePlanning}
-
-## Deliverable
-Add each ticket's body under its heading in \`${i.planPath}\` (outside git — never commit it),
-incrementally: one ticket at a time; verify each landed with \`tail\`/\`wc -c\` before the next.
-Never one giant heredoc. ${reportBound} Exact body format, tickets in dependency order:
-
-## Ticket: <imperative title, <= 10 words, no \`,\` and no \`;\`>
-Why: <one or two sentences, anchored in the spec/feedback>
-Acceptance criteria:
-- [ ] <falsifiable: a test or a command proves it>
-Depends on: <earlier ticket title in this plan, an open ticket #<n>, or "none">
-Size: S|M   (S = one focused implementer pass)
-Visual: yes|no   (yes = the ticket changes what a user sees)
-${ledgerFieldLine}${stampFieldLine}${ledgerBlock}
-${lintParagraph}
-${stampTrailer}
-${rules}`;
-	}
 
 	return `Work at ${i.repoRoot}.
 
