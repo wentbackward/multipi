@@ -621,7 +621,7 @@ if (cfgErr) {
   [ -n "$(cfg policy "")" ] && policy_active_files=1   # explicit policy block in .devloop.json
   [ -f "$policy_perm_file" ] && policy_active_files=1
   if [ "$policy_active_files" -eq 0 ]; then
-    optional "policy not configured (no policy block, no permissions.json — inactive by design)"
+    optional "policy not configured (no policy block, no permissions.json — inactive by design) — arm it opt-in: scripts/policy.sh seed"
   elif ! command -v node >/dev/null 2>&1; then
     missing "node (the policy files are present but cannot be validated without it)"
   else

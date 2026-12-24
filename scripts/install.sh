@@ -5,6 +5,8 @@
 #   .pi/agents/               (role prompts; project layer, overrides the bundled copy)
 #   .pi/skills/devloop*/      (orchestrator skills)
 #   templates/style.md        (the plain-language style block every brief carries, #207)
+#   .pi/templates/permissions.json  (the guided-arming seed — shipped, never armed:
+#                              policy.sh seed is the opt-in path, #456)
 #   LOOP-RULES.md             (the process-rules file, seeded on FIRST install only —
 #                              an existing file is never overwritten; #452)
 #   .pi/MULTIPI-STAMP         (the provenance stamp: source oid, UTC time, installer
@@ -105,6 +107,9 @@ done
 # 5. templates for the setup skill to reference
 mkdir -p "$target/.pi/templates"
 cp -f "$plugin_root/templates/devloop.json" "$target/.pi/templates/devloop.json"
+# The guided-arming seed (#456): shipped beside devloop.json, NEVER armed — the installer
+# never writes the target's permissions.json. `scripts/policy.sh seed` is the opt-in path.
+cp -f "$plugin_root/templates/permissions.json" "$target/.pi/templates/permissions.json"
 # The plain-language style block (ticket #207): the brief builder resolves
 # <repo>/templates/style.md at every dispatch. It ships into the target's OWN templates/
 # dir; the same-file guard keeps a dogfood self-install (source == target) from failing

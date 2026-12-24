@@ -37,12 +37,28 @@
 #                              epoch (seconds or milliseconds); an UNPARSEABLE or
 #                              MISSING ts is KEPT — the reader never drops evidence.
 #                              Absent log: a named note, exit 0.
+#   policy.sh seed [--force]   OPT-IN arming (permissions-experience design §4.3):
+#                              write the seed template to the repo root's
+#                              permissions.json. The template resolves the installed
+#                              copy first (.pi/templates/permissions.json — where
+#                              install.sh lands it), then the plugin tree for a source
+#                              checkout (templates/permissions.json) — the
+#                              evaluator-source order above. Refuses to overwrite an
+#                              existing file without --force. Prints every rule class
+#                              present in the seed, each with a one-line reason. Then
+#                              runs the doctor's policy-validation leg — the SAME
+#                              loadPolicy the doctor imports (ONE EVALUATOR) — and
+#                              reports the loaded verdict, posture and rule counts, so
+#                              the operator sees it green.
 #
 # Exit codes (PINNED — parsers key off these):
-#   0  the command ran and rendered (any verdict, any policy state)
+#   0  the command ran and rendered (any verdict, any policy state); seed: the seed
+#      landed, the classes printed, the policy loaded green
 #   1  the evaluator is unreachable (no node, no evaluator source, node crashed)
 #   2  usage/config (bad invocation, or no usable dev-loop project — not a git
-#      repository or no config; the shared dl_die code, as in the sibling scripts)
+#      repository or no config; the shared dl_die code, as in the sibling scripts);
+#      seed: overwrite refused without --force, seed template missing, write failed,
+#      or the landed policy is UNUSABLE (the environment-error family)
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -52,7 +68,7 @@ scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 AUDIT_TAIL=50
 
 usage() {
-  echo "usage: policy.sh show | explain <command...> | audit [--since <seconds>]" >&2
+  echo "usage: policy.sh show | explain <command...> | audit [--since <seconds>] | seed [--force]" >&2
   exit 2
 }
 
@@ -259,6 +275,65 @@ cmd_audit() {
   done <"$log" | tail -n "$AUDIT_TAIL"
 }
 
+# cmd_seed — opt-in arming (design §4.3). The class reasons live HERE and in the
+# permissions skill — never inside the JSON (the ticket's split: the seed carries the
+# rules, the explainer carries the why).
+cmd_seed() {
+  local force="" cand tmpl dest tmp n total=0 cls
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --force) force=1; shift ;;
+      *) usage ;;
+    esac
+  done
+  tmpl=""
+  for cand in "$DL_ROOT/.pi/templates/permissions.json" "$scripts_dir/../templates/permissions.json"; do
+    if [ -f "$cand" ]; then tmpl=$cand; break; fi
+  done
+  [ -n "$tmpl" ] || { echo "policy.sh seed: seed template not found (looked in $DL_ROOT/.pi/templates/ and $scripts_dir/../templates/ — rerun scripts/install.sh)" >&2; exit 2; }
+  dest="$DL_ROOT/permissions.json"
+  if [ -e "$dest" ] && [ -z "$force" ]; then
+    echo "policy.sh seed: $dest already exists — refusing to overwrite; rerun with --force to replace it" >&2
+    exit 2
+  fi
+  # Land atomically: a half-written permissions.json is a broken policy, and a broken
+  # policy FAILS CLOSED at the hook — the seed must never leave that at the root.
+  tmp="$dest.seedtmp.$$"
+  if ! cp -f "$tmpl" "$tmp" || ! mv -f "$tmp" "$dest"; then
+    rm -f "$tmp"
+    echo "policy.sh seed: cannot write $dest" >&2
+    exit 2
+  fi
+  echo "seed: wrote $dest (template: $tmpl)"
+  # The explainer counts AND the validation leg ride ONE evaluator (the header's
+  # discipline): loadPolicy is the doctor's own loader, so the counts and the verdict
+  # below are what the hook decides. The doctor's report is not re-run — its rc carries
+  # whole-repo health this subcommand does not own; the policy leg IS this import.
+  run_eval show || { echo "seed: the policy landed but the evaluator leg could not run — validate it with scripts/doctor.sh" >&2; exit 1; }
+  if [ "$(json_get ok <<<"$EVAL_JSON")" != "true" ]; then
+    echo "seed: policy UNUSABLE — $(json_get error <<<"$EVAL_JSON")" >&2
+    echo "seed: the hook FAILS CLOSED until the policy files are repaired; fix or remove $dest" >&2
+    exit 2
+  fi
+  for cls in deny ask allow; do
+    n=$(json_len "rulesByClass.$cls" <<<"$EVAL_JSON")
+    total=$((total + n))
+  done
+  echo "seed: rule classes ($total rules total):"
+  for cls in deny ask allow; do
+    n=$(json_len "rulesByClass.$cls" <<<"$EVAL_JSON")
+    [ "$n" -gt 0 ] || continue # only the classes PRESENT in the seed are listed
+    case $cls in
+      deny) echo "  deny ($n rules) — absolute refusals; no approval token lifts a deny (sudo, force-push, repo delete, secret stores, .env files, self-mint)" ;;
+      ask) echo "  ask ($n rules) — mutations that wait for an operator mint (tag changes, tag pushes, PR merges, releases, base-branch pushes)" ;;
+      allow) echo "  allow ($n rules) — routine loop and git commands pass silently; no operator interruption" ;;
+    esac
+  done
+  # The doctor-leg report: the same verdict, posture and counts the doctor's policy
+  # section prints — the operator sees it green.
+  echo "seed: policy loaded (posture $(json_get config.posture <<<"$EVAL_JSON"); rules: $(json_len rulesByClass.deny <<<"$EVAL_JSON") deny, $(json_len rulesByClass.ask <<<"$EVAL_JSON") ask, $(json_len rulesByClass.allow <<<"$EVAL_JSON") allow)"
+}
+
 sub=${1-}
 [ $# -ge 1 ] || usage
 shift
@@ -266,5 +341,6 @@ case $sub in
   show) cmd_show "$@" ;;
   explain) cmd_explain "$@" ;;
   audit) cmd_audit "$@" ;;
+  seed) cmd_seed "$@" ;;
   *) usage ;;
 esac
