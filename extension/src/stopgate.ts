@@ -507,7 +507,7 @@ function driveFooter(now: number | undefined): string {
 	const at = now === undefined ? "" : ` Time now: ${new Date(now).toISOString().slice(0, 16).replace("T", " ")} UTC.`;
 	return (
 		`[n/${DRIVE_REPEAT_LIMIT}] = how many times the loop gave this same instruction; after ${DRIVE_REPEAT_LIMIT} it stops asking until the named tickets change.${at}\n` +
-		`If you cannot do an instruction now, do NOT act against your own judgement to satisfy it. Record a hold in the loop state's loop-holds.json (add "until": "closed" for a ticket that is past dispatch), or set dl/blocked with the question for the operator. Give the reason in a few lines, one time, and end the turn. Do not repeat an earlier answer.`
+		`If you cannot do an instruction now, do NOT act against your own judgement to satisfy it. Record a hold in the loop state's loop-holds.json (add "until": "closed" for a ticket that is past dispatch), or set dl/blocked with the question for the operator — cite a LOOP-RULES.md rule ID, or tag the question "ruleless — genuine uncertainty" (#452). Give the reason in a few lines, one time, and end the turn. Do not repeat an earlier answer.`
 	);
 }
 

@@ -12,7 +12,23 @@
   `scripts/decision.sh` (date, decision, reason, alternatives), and continue.
 - Never wait idle on a long job: run it in the background, verify the first output, continue.
 
-### Stop conditions (the only reasons to stop and ask)
+### Stop conditions and the absorb-or-block filter
+
+Read `LOOP-RULES.md` at the repo root before any stop or escalation — the process rules.
+Every escalation cites a rule ID from that file, or wears the tag "ruleless — genuine
+uncertainty". The ruleless tag is itself the trigger to ask.
+
+A finding, review verdict or open debt stops the loop ONLY IF continuing would fundamentally
+impact the system design or change the spec in a meaningful way (rule 1, absorb-or-block).
+Test, in order: BLOCKING — the remedy changes a pinned contract, breaks an invariant, or
+rewrites a subsystem: stop, package the trail, ask the operator. ABSORBABLE — the system
+copes for a next sprint through an existing abstraction: a config knob or seam, a
+`docs/DECISIONS.md` deviation with a named owner, an owning ticket, a documented limitation:
+proceed; record the debt with owner and failure scenario. NEITHER — proceed with the
+cheapest reversible step; record the uncertainty in the loop notes. Every absorbed debt
+names an owner and a failure scenario; debt without an owner is a phantom blocker and is
+forbidden. The filter refines the standing reasons below; it does not remove them. Stop and
+ask only for these:
 
 1. A required credential or key is missing or rejected ({{CREDENTIALS_EXAMPLE}}).
 2. A paid action would exceed the cost cap: {{COST_CAP_OR_NONE}}.

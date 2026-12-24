@@ -60,7 +60,7 @@ the journal by hand.
   `config.ts`, `state.ts`, `brief.ts`, `stopgate.ts`, `formatter.ts`, `gate.ts`,
   `merge.ts`, `issues.ts`, `policy.ts`, `approvals.ts`, `liveness.ts`,
   `polish.ts`, `score.ts`, `modelselect.ts`, `stages.ts`, `stageprep.ts`,
-  `plan.ts`, `vars.ts`, `sessionpaths.ts`, `vars-cli.ts`, `deps-cli.ts`.
+  `plan.ts`, `vars.ts`, `sessionpaths.ts`, `vars-cli.ts`, `deps-cli.ts`, `looprules.ts`.
   The prose and decisions modules join them: `extension/src/prose.ts`,
   `prose-cli.ts`, `prose-gate.ts`, `decision.ts`, `decision-cli.ts`.
   Only `tools.ts`, `roles.ts` and `index.ts` import pi types.
@@ -138,9 +138,27 @@ configured origin. This is the fork trap: a bare `gh` call in any loop script
 resolves against the fork's tracker, not the parent. A caller-exported
 `GH_REPO` always wins. The extension pins `--repo` the same way.
 
-## Stop conditions
+## Stop conditions and the absorb-or-block filter
 
-Stop and ask only for these reasons:
+Read `LOOP-RULES.md` at the repo root before any stop or escalation — the process rules.
+Every escalation cites a rule ID from that file, or wears the tag "ruleless — genuine
+uncertainty". The ruleless tag is itself the trigger to ask.
+
+A finding, review verdict or open debt stops the loop ONLY IF continuing would fundamentally
+impact the system design or change the spec in a meaningful way (rule 1, absorb-or-block).
+Test, in order:
+
+1. BLOCKING — the remedy changes a pinned contract, breaks an invariant, or rewrites a
+   subsystem. Stop, package the trail, ask the operator.
+2. ABSORBABLE — the system copes for a next sprint through an existing abstraction: a config
+   knob or seam, a `docs/DECISIONS.md` deviation with a named owner, an owning ticket, a
+   documented limitation. Proceed; record the debt with owner and failure scenario.
+3. NEITHER — proceed with the cheapest reversible step; record the uncertainty in the loop
+   notes.
+
+Every absorbed debt names an owner and a failure scenario. Debt without an owner is a
+phantom blocker and is forbidden. The filter refines the standing reasons; it does not
+remove them. Stop and ask only for these:
 
 1. A required credential or key is missing or rejected.
 2. A spec contradiction where both readings change pinned contracts.

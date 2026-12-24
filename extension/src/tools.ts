@@ -43,6 +43,7 @@ import { ticketDeps, listOpenIssues, listClosedIssues, setLifecycleLabel, closeI
 import { countShouldFixRounds, acceptTailDue } from "./polish.ts";
 import { scanStore, coveredTicketsFromScan } from "./scenarios.ts";
 import { isLaneBranch } from "./maint.ts";
+import { readLoopRules, escalationCitesRule } from "./looprules.ts";
 import {
 	evaluateStopGate,
 	runFastCheck,
@@ -320,6 +321,16 @@ function dispatchReceipt(ctx: ToolContext, role: string, key: string, ticket: nu
 /** Role-specific side effects that run when the child reaches a terminal state. */
 type CompletionFn = (ctx: ToolContext, key: string, entry: DispatchEntry, res: ChildResult, warns: string[]) => Promise<void>;
 
+/**
+ * The escalation citation warning (ticket #452; warn, never block): a BLOCKED report
+ * that cites neither a LOOP-RULES rule ID nor the ruleless tag. The warning rides the
+ * collected report (the late-report tail the orchestrator reads); the dl/blocked label
+ * still applies — a block would be another kind of stop, and this surface adds none.
+ * The tool-decided stage-budget block carries no warning: its comment is the tool's own
+ * and cannot cite (DECISIONS, ticket #452).
+ */
+const CITATION_WARNING = "escalation cites no LOOP-RULES rule and no ruleless tag — read LOOP-RULES.md before asking the operator (absorb-or-block is rule 1; every escalation cites a rule ID or wears the ruleless tag)";
+
 /** Wire the completion handler to the child's promise (fire-and-poll, #133): the terminal
  * state, the report file and the outcome-driven side effects land AFTER the receipt has
  * resolved — never inside the tool call. Failures are contained (a side effect that throws
@@ -428,6 +439,9 @@ async function implementerCompletion(ctx: ToolContext, key: string, entry: Dispa
 		} catch {
 			/* labelling is best-effort; the report carries the reason */
 		}
+		// (#452) The escalation citation check — warn, never block: the report cites
+		// neither a LOOP-RULES rule ID nor the ruleless tag.
+		if (!escalationCitesRule(res.finalText)) warns.push(CITATION_WARNING);
 	}
 }
 
@@ -453,6 +467,9 @@ async function scenarioWriterCompletion(ctx: ToolContext, key: string, entry: Di
 		} catch {
 			/* labelling is best-effort; the report carries the reason */
 		}
+		// (#452) The escalation citation check — warn, never block: the report cites
+		// neither a LOOP-RULES rule ID nor the ruleless tag.
+		if (!escalationCitesRule(res.finalText)) warns.push(CITATION_WARNING);
 	}
 }
 
@@ -678,6 +695,16 @@ function ticketValues(ctx: ToolContext, body: string | null | undefined): VarVal
 function varsInUse(ctx: ToolContext): boolean {
 	if (Object.keys(ctx.cfg.vars).length > 0) return true;
 	return [ctx.cfg.plan.designDirection ?? "", ...ctx.cfg.stages.flatMap((s) => [...(s.paths ?? []), ...(s.trustedPaths ?? [])])].some((t) => placeholders(t).length > 0);
+}
+
+/**
+ * The process-rules line (ticket #452): the LOOP-RULES.md path and its entry count.
+ * An absent file is named, never an error — the setup skill seeds it, and the status
+ * never fails on it.
+ */
+function loopRulesLine(ctx: ToolContext): string {
+	const r = readLoopRules(ctx.cfg.root);
+	return `Loop rules: ${r.file} (${r.present ? `${r.entries} ${r.entries === 1 ? "entry" : "entries"}` : "absent"})`;
 }
 
 /** The status line with the current project values ([] when the config defines no variable). */
@@ -2993,7 +3020,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 	const status = defineTool({
 		name: TOOL_NAMES.status,
 		label: "Dev-loop status",
-		description: "Show the loop's current state: in-flight children, open tickets with dl/ labels, capacity, and the last green gate record. Reclaims orphaned children (a dead pid reclassifies running -> crashed, freeing the slot and allowing a re-dispatch) and lists the children that reached a terminal state since the last status (late reports, with their report tail — an over-budget report swaps its tail for the contract lines, the section headings, the report path and the budget note). Counts the over-budget reports per role over the dispatch history, suppressed at zero. Retries pending merge follow-ups (ticket #186: a merged train's issue bookkeeping — dl/merged label and close — that failed at merge time; the section renders until each entry is closed and labelled). The open-tickets table marks a MERGED dependency with ✓ (done = closed + dl/merged). The children table defaults to scope 'focused' — in-flight children, anomalous terminals (crashed/interrupted/blocked) and terminals within the last 48 h; pass scope: 'full' for the complete children history. Whenever `docs.prd` is set a `## Ledger` section renders the spec ledger's per-section done/merged state, the gap count and the path; an absent, unreadable or unparseable ledger degrades to one warning line — the status never fails on it.",
+		description: "Show the loop's current state: in-flight children, open tickets with dl/ labels, capacity, and the last green gate record. Reclaims orphaned children (a dead pid reclassifies running -> crashed, freeing the slot and allowing a re-dispatch) and lists the children that reached a terminal state since the last status (late reports, with their report tail — an over-budget report swaps its tail for the contract lines, the section headings, the report path and the budget note). Counts the over-budget reports per role over the dispatch history, suppressed at zero. Retries pending merge follow-ups (ticket #186: a merged train's issue bookkeeping — dl/merged label and close — that failed at merge time; the section renders until each entry is closed and labelled). The open-tickets table marks a MERGED dependency with ✓ (done = closed + dl/merged). The children table defaults to scope 'focused' — in-flight children, anomalous terminals (crashed/interrupted/blocked) and terminals within the last 48 h; pass scope: 'full' for the complete children history. Whenever `docs.prd` is set a `## Ledger` section renders the spec ledger's per-section done/merged state, the gap count and the path; an absent, unreadable or unparseable ledger degrades to one warning line — the status never fails on it. The header prints the process-rules line `Loop rules: <path> (<n> entries)` — the LOOP-RULES.md path and its entry count; an absent file reads `(absent)` (ticket #452).",
 		parameters: Type.Object({
 			scope: Type.Optional(Type.String({ description: "'focused' (default): the children table keeps current work only (in-flight, anomalous and last-48h terminals; a note names the hidden count). 'full': the complete children history table. Every other section is identical." })),
 		}),
@@ -3153,7 +3180,7 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 					ackTerminals(ctx.stateDir, Object.fromEntries(late.map(([k, e]) => [k, terminalTime(e)])));
 				}
 				return text(
-					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.implementers.max}`, ...(fillLine ? [fillLine] : []), ...variablesLine(ctx), ...sessionFoldersLines(ctx), ...(compactNote ? [compactNote] : []), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), ...ledgerStatusBlock(ctx), `## Last green gate`, train, ""].join("\n"),
+					[`# devloop status`, "", `Implementers in flight: ${running}/${ctx.cfg.implementers.max}`, loopRulesLine(ctx), ...(fillLine ? [fillLine] : []), ...variablesLine(ctx), ...sessionFoldersLines(ctx), ...(compactNote ? [compactNote] : []), "", "## Children", "| ticket | role | branch | status | since |", "|---|---|---|---|---|", kids || "| - | - | - | (none) | - |", ...(hidden > 0 ? [`(${hidden} historical ${hidden === 1 ? "row" : "rows"} not shown — the focused view keeps in-flight, anomalous and last-48h terminals; call devloop_status with scope="full" for the complete children history)`] : []), "", "## Late reports (terminal since your last status)", ...lateReportsBlock(ctx, late), ...(overBudgetLine ? ["", `Over-budget reports: ${overBudgetLine}`] : []), ...(followupLines.length > 0 ? ["", "## Merge follow-ups (devloop_merge bookkeeping)", ...followupLines] : []), "", "## Open tickets", "| # | title | dl/ labels | depends | polish |", "|---|---|---|---|---|", issues || "| - | (none) | - | - | - |", "", ...stagesBlock, ...planStatusBlock(ctx, state), ...ledgerStatusBlock(ctx), `## Last green gate`, train, ""].join("\n"),
 				);
 		}),
 	});

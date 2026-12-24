@@ -2098,6 +2098,93 @@ test("dispatch(scenario-writer) BLOCKED labels the ticket dl/blocked and posts n
 	}
 });
 
+// --- #452 the absorb-or-block escalation filter: the status rules line and the
+// citation warning on the dl/blocked transition (warn, never block). ----------
+
+test("#452 devloop_status shows the LOOP-RULES.md path and its entry count", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const rulesPath = path.join(ctx.cfg.root, "LOOP-RULES.md");
+		// Absent: the line names the path and reads (absent) — the status never fails on it.
+		const absent = textOf(await call(ctx, "devloop_status", {}));
+		assert.ok(absent.includes(`Loop rules: ${rulesPath} (absent)`), `the absent line is missing:\n${absent.slice(0, 400)}`);
+		// Present: the path and the entry count; the header lines are not entries.
+		writeFileSync(rulesPath, [
+			"# LOOP-RULES.md — process rules",
+			"",
+			"## Rules",
+			"",
+			"1 | 2026-12-24 | loop-wide | ticket #452 | absorb-or-block | a style nit parks",
+			"2 | 2026-12-24 | loop-wide | ticket #452 | measurement settles verdicts | example",
+			"",
+		].join("\n"));
+		const present = textOf(await call(ctx, "devloop_status", {}));
+		assert.ok(present.includes(`Loop rules: ${rulesPath} (2 entries)`), `the entry count is missing:\n${present.slice(0, 400)}`);
+	} finally { fx.cleanup(); }
+});
+
+test("#452 a BLOCKED report without a rule citation warns visibly; dl/blocked still applies (warn, never block)", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	fakeReport(fx, [
+		"Blocked on the credential seam; cannot proceed offline.",
+		"",
+		"STATUS: BLOCKED — credential seam unfakeable",
+	].join("\n"));
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Citation warning ticket");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		const entry = await waitTerminal(ctx, String(n));
+		assert.equal(entry.status, "blocked", "the escalation still records blocked");
+		const labelFile = path.join(fx.dir, "gh", "labels", String(n));
+		assert.ok(readFileSync(labelFile, "utf8").trim().split("\n").includes("dl/blocked"), "dl/blocked applied — the warning never blocks");
+		// The warning rides the collected report (bounded poll: the append follows the label).
+		let report = entry.report ?? "";
+		for (let i = 0; i < 50 && !report.includes("WARNING:"); i++) {
+			await new Promise((r) => setTimeout(r, 100));
+			report = readState(ctx.stateDir)[String(n)]?.report ?? "";
+		}
+		assert.ok(report.includes("WARNING:"), `the collected report carries the visible warning:\n${report}`);
+		assert.match(report, /LOOP-RULES/, "the warning names the rules file");
+	} finally {
+		delete process.env.FAKE_PI_REPORT;
+		fx.cleanup();
+	}
+});
+
+test("#452 a BLOCKED report that cites a LOOP-RULES rule draws no citation warning", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main" }));
+	setupEnv(fx);
+	fakeReport(fx, [
+		"Blocked on the credential seam. LOOP-RULES rule 1 (absorb-or-block) does not absorb",
+		"it: the credential is a pinned stop condition.",
+		"",
+		"STATUS: BLOCKED — credential seam unfakeable",
+	].join("\n"));
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Citation honored ticket");
+		const res = await call(ctx, "devloop_dispatch", { role: "implementer", ticket: n });
+		assert.equal(res.isError ?? false, false, textOf(res));
+		await waitTerminal(ctx, String(n));
+		// Symmetric bounded poll: a citation warning appended late must still be caught.
+		let warned = false;
+		for (let i = 0; i < 20; i++) {
+			const r = readState(ctx.stateDir)[String(n)]?.report ?? "";
+			if (r.includes("WARNING:")) { warned = true; break; }
+			await new Promise((r2) => setTimeout(r2, 100));
+		}
+		assert.ok(!warned, `a cited escalation draws no warning:\n${readState(ctx.stateDir)[String(n)]?.report}`);
+	} finally {
+		delete process.env.FAKE_PI_REPORT;
+		fx.cleanup();
+	}
+});
+
 test("dispatch(scenario-writer) DONE with no scenario lines posts no comment", async () => {
 	const fx = scenarioWriterFx();
 	setupEnv(fx);
