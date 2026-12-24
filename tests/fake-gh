@@ -519,5 +519,9 @@ case "${1:-} ${2:-}" in
     mv "$dir/issues/$n" "$dir/issues-closed/$n"
     echo "closed #$n"
     ;;
+  "release create")
+    # Minimal stand-in (ticket #453 measurement): the global calls.log append above IS the
+    # record; no release semantics offline — exit 0 like the real CLI's success path.
+    ;;
   *) echo "fake gh: unsupported: $*" >&2; exit 1 ;;
 esac
