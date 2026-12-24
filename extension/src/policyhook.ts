@@ -52,18 +52,29 @@ export { formatPolicyDeny, formatPolicyAsk, formatAskAggregate, redactActionSumm
  * scripts/policy-shims/lib/classify.sh, the shims' own grammar — spawned through its
  * CLI. Only the CERTAIN lines come back: a "may ask" (possible) prediction is not a
  * rule the call WILL ask for, and the mint directive needs the will (explain carries
- * the may-asks). An absent or unusable classifier returns [] — no shims installed,
- * no second layer to predict (graceful: the directive stands alone, never a crash). */
-export function predictShimLayer(root: string, baseBranch: string, command: string): PredictedRule[] {
+ * the may-asks). An ABSENT classifier returns [] silently — no shims installed, no
+ * second layer to predict (graceful: the directive stands alone, never a crash). An
+ * installed-but-FAILING classifier reports the cause through onDegrade (the enforcer
+ * turns it into ONE diagnostic warning — silent corruption is indistinguishable from
+ * absence; review-454 fold-in). */
+export function predictShimLayer(root: string, baseBranch: string, command: string, onDegrade?: (why: string) => void): PredictedRule[] {
 	const lib = path.join(root, "scripts", "policy-shims", "lib", "classify.sh");
 	if (!existsSync(lib)) return [];
 	let r: SpawnSyncReturns<string>;
 	try {
 		r = spawnSync("bash", [lib, "predict", command, baseBranch], { encoding: "utf8", timeout: 5_000 });
-	} catch {
+	} catch (e) {
+		onDegrade?.(`spawn failed (${(e as Error).message})`);
 		return [];
 	}
-	if (r.error || r.status !== 0) return [];
+	if (r.error) {
+		onDegrade?.(`spawn failed (${r.error.message})`);
+		return [];
+	}
+	if (r.status !== 0) {
+		onDegrade?.(`exited with rc ${r.status}`);
+		return [];
+	}
 	const out: PredictedRule[] = [];
 	for (const line of (r.stdout ?? "").split("\n")) {
 		if (line === "") continue;
@@ -175,6 +186,9 @@ export function createPolicyEnforcer(opts: EnforcerOpts): PolicyEnforcer {
 		}
 	}
 	const warnedAppend = { once: false };
+	// The classifier-degradation warn fires ONCE per enforcer session: like every other
+	// load warning, one loud line — never per blocked call (review-454 fold-in).
+	const warnedClassifier = { once: false };
 	const append = (line: object): void => {
 		if (!logPath) return;
 		try {
@@ -329,7 +343,12 @@ export function createPolicyEnforcer(opts: EnforcerOpts): PolicyEnforcer {
 				? formatPolicyDeny(d)
 				: formatPolicyAsk(d, summary);
 			if (d.verdict === "ask" && typeof ctx.command === "string") {
-				const agg = formatAskAggregate("shim layer", predictShimLayer(opts.root, cfg?.baseBranch ?? "main", ctx.command));
+				const agg = formatAskAggregate("shim layer", predictShimLayer(opts.root, cfg?.baseBranch ?? "main", ctx.command, (why) => {
+					if (!warnedClassifier.once) {
+						warnedClassifier.once = true;
+						warn(`multipi policy: the shim-layer classifier (scripts/policy-shims/lib/classify.sh) ${why} — the aggregated block message degrades to the plain directive; the hook still enforces`);
+					}
+				}));
 				if (agg) reason += agg;
 			}
 			const text = drifted

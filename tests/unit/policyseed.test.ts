@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeFixture, BASE_CONFIG, type Fixture } from "../fixtures.ts";
@@ -72,6 +72,15 @@ function seededPolicy(f: Fixture) {
 	assert.equal(policy.ok, true, `the seeded policy must load green: ${policy.error ?? ""}`);
 	assert.equal(policy.rules.length, expected, "precondition: the fixture must carry the SEED rule set (count drift)");
 	return policy;
+}
+
+/** The stateful tests below need the fixture SEEDED. A filtered run may skip the
+ * seeding tests (review-456 fold-in), so each stateful test calls this first:
+ * `--force` re-lands the seed from the template — idempotent, and the precondition
+ * holds in any order or selective run. */
+function ensureSeeded(f: Fixture): void {
+	const r = runPolicy(f, "seed", "--force");
+	assert.equal(r.status, 0, `ensureSeeded: seeding the fixture failed: ${r.stdout}${r.stderr}`);
 }
 
 // --- 1. the installer ships the seed; it never arms ------------------------------------
@@ -160,10 +169,31 @@ test("policy.sh seed refuses an unknown flag with the usage family (rc 2)", () =
 	assert.match(r.stderr, /usage/i);
 });
 
+// --- 4b. review-456 fold-in SF1: a DIRECTORY at the destination must be refused ------
+// `mv -f tmp dir` moves the temp file INTO the directory — the seed then reads a
+// directory as the policy and fails as EISDIR, leaving stray .seedtmp residue. The
+// refusal names the shape; nothing lands inside; the directory survives.
+
+test("policy.sh seed refuses a DIRECTORY at the destination even with --force (rc 2; nothing lands inside it)", (t) => {
+	const built = makeFixture(BASE_CONFIG);
+	t.after(built.cleanup);
+	execFileSync(BASH, [path.join(ROOT, "scripts", "install.sh"), built.repo], { stdio: "pipe" });
+	const dest = path.join(built.repo, "permissions.json");
+	mkdirSync(dest);
+	writeFileSync(path.join(dest, "sentinel.txt"), "keep\n");
+	const r = runPolicy(built, "seed", "--force");
+	assert.equal(r.status, 2, `a directory destination is the usage/environment family; got ${r.status}: ${r.stdout}${r.stderr}`);
+	assert.match(r.stdout + r.stderr, /director/, "the refusal must name the directory shape");
+	assert.ok(existsSync(dest), "the refused directory must survive");
+	assert.deepEqual(readdirSync(dest), ["sentinel.txt"], "nothing may land inside the directory (the mv-into-directory failure mode)");
+});
+
 // --- 5. the #453 tag-rule choice: mutations ask, listings fall through -------------------
 
 test("the seed's tag rules ask the mutation verbs and let listings fall through to the default-allow posture", () => {
-	const policy = seededPolicy(fixture());
+	const f = fixture();
+	ensureSeeded(f);
+	const policy = seededPolicy(f);
 	// The measured choice (#453 §9.1): the broad `Bash(git tag *)` ask swallowed tag
 	// listings at the hook, so the seed enumerates mutation verbs and listings fall
 	// through to the default-allow posture. Reverting to the broad rule reddens this.
@@ -172,6 +202,7 @@ test("the seed's tag rules ask the mutation verbs and let listings fall through 
 		["git tag -l", "allow", undefined],
 		["git tag -n1", "allow", undefined],
 		["git tag --list", "allow", undefined],
+		["git tag v0.3.0", "ask", "Bash(git tag v*)"],
 		["git tag -a v0.3.0 -m rel", "ask", "Bash(git tag -a*)"],
 		["git tag -d v0.3.0", "ask", "Bash(git tag -d*)"],
 		["git tag -f v0.3.0", "ask", "Bash(git tag -f*)"],
@@ -190,7 +221,9 @@ test("the seed's tag rules ask the mutation verbs and let listings fall through 
 // --- 6. the deny set stays as-is (scope item 1) ------------------------------------------
 
 test("the seed keeps the battle-tested denies: self-mint, token store, secret and .env", () => {
-	const policy = seededPolicy(fixture());
+	const f = fixture();
+	ensureSeeded(f);
+	const policy = seededPolicy(f);
 	const bashProbes: Array<[string, string]> = [
 		["scripts/multipi-approve policy:git-tag", "Bash(*multipi-approve*)"],
 		["gh auth token", "Bash(gh auth token:*)"],

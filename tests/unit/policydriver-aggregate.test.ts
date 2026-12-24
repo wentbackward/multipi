@@ -85,8 +85,8 @@ test("a predicted hook-layer DENY is named as not grantable — no mint command"
 	try {
 		const out = runDriver(fx, "git tag -a v454-x -m rel", ["--tag-mutation"]);
 		assert.ok(out.startsWith("BLOCK\tASK policy:git-tag:"), `the structural ask still blocks: ${out}`);
-		assert.ok(out.includes("Static prediction: the hook layer also denies Bash(git tag *) — a structural deny; no token lifts it. This call still fails after the mint."),
-			`the deny prediction is named: ${out}`);
+		assert.ok(out.includes("Static prediction: the hook layer denies Bash(git tag *) — a structural deny; no token lifts it. This call still fails after the mint."),
+			`the deny prediction is named (the sentence stands alone — review-454 fold-in): ${out}`);
 		assert.ok(!out.includes("multipi-approve Bash(git tag *)"), "a predicted deny gets no mint command");
 	} finally { fx.cleanup(); }
 });

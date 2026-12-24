@@ -22,10 +22,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { makeFixture, type Fixture } from "../fixtures.ts";
+import { makeFixture, BASE_CONFIG, type Fixture } from "../fixtures.ts";
 import { MEASURED_ROWS, tagExists } from "../measured-command-set.ts";
 import { createPolicyEnforcer, type PolicyEnforcer } from "../../extension/src/policyhook.ts";
 import { loadPolicy, evaluate } from "../../extension/src/policy.ts";
@@ -228,4 +228,24 @@ test("token experiment — one mint per asking layer: a tag create that asks twi
 		[["Bash(git tag *)", "hook"], ["policy:git-tag", "shim"]],
 		"one mint per asking layer, in order, each audited",
 	);
+});
+
+// --- the execution-evidence matcher is order-proof (review-453 fold-in) ------------------
+
+test("the pr-merge execution evidence matches the FULL recorded line, not a substring another row's body carries", () => {
+	// The substring-capture row logs an issue BODY mentioning the merge verb. The
+	// pr-merge row's evidence must ignore it — a full-line match cannot be carried by
+	// another row's arguments, in any TABLE order. Both directions, one fixture.
+	const fx = makeFixture(BASE_CONFIG);
+	try {
+		mkdirSync(path.join(fx.dir, "gh"), { recursive: true });
+		const p = path.join(fx.dir, "gh", "calls.log");
+		writeFileSync(p, "gh repo=- issue create --title t --body \"before landing, run gh pr merge on the train\"\n");
+		const row = MEASURED_ROWS.find((r) => r.id === "pull-request merge verb");
+		assert.ok(row, "the pr-merge row exists");
+		const probe = { status: 126, stdout: "", stderr: "" };
+		assert.equal(row.executedBy?.(fx, probe), false, "a merge verb inside a logged BODY is not execution evidence");
+		writeFileSync(p, "gh repo=- pr merge feat/453-x --squash\n");
+		assert.equal(row.executedBy?.(fx, probe), true, "the full recorded merge line IS the evidence");
+	} finally { fx.cleanup(); }
 });

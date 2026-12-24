@@ -1096,9 +1096,10 @@ names the failed rule. The nothing-is-half-written contract covers batches (desi
 "policy not configured" line stays `optional` and points at `scripts/policy.sh seed`. The
 installer copies the seed into the target's `.pi/templates/permissions.json`; it NEVER writes
 the target's `permissions.json` — arming stays opt-in. `policy.sh seed` writes the seed to the
-repo root (refusing an overwrite without `--force`), prints every rule class present with its
-one-line reason, then runs the doctor's policy-validation leg — the same `loadPolicy` import —
-and reports the loaded verdict, posture and rule counts. The seed's tag rules ENUMERATE the
+repo root (refusing an overwrite without `--force`, or a DIRECTORY at the destination —
+`mv` into a directory would land the temp file inside it), prints every rule class present
+with its one-line reason, then runs the doctor's policy-validation leg — the same `loadPolicy`
+import — and reports the loaded verdict, posture and rule counts. The seed's tag rules ENUMERATE the
 mutation verbs (the claude-dev-loop form): the #453 measurement showed the broad
 `Bash(git tag *)` ask swallows tag listings at the hook, so listings fall through to the
 default-allow posture. The seed also asks the `gh release create/new/edit/upload/delete`
@@ -1129,11 +1130,14 @@ and the not-derivable note. A `may ask` prediction marks a class the string laye
 settle (a bare push name may resolve to a tag). When a call ASKS, the block message
 aggregates: the blocking layer's rule first (the §6 directive, unchanged), then every
 statically predictable rule of the other layer — each predicted ask with its own exact mint
-command (the minter takes one id per invocation), each predicted deny named as not grantable
-(no token lifts a deny). The hook predicts the shim layer through the classifier CLI (certain
-lines only); the driver predicts the hook layer with the evaluator's own algorithm over the
-command — no second classifier on that side. An absent classifier degrades to the plain
-directive (no shims installed, no layer to predict); the rc tables never move.
+command (one token per rule id; a batch invocation mints several ids — the aggregation keeps
+one command per predicted ask, each independently copy-pasteable), each predicted deny named
+as not grantable (no token lifts a deny). The hook predicts the shim layer through the
+classifier CLI (certain lines only; rc 0 rendered, 2 usage — §12); the driver predicts the
+hook layer with the evaluator's own algorithm over the command — no second classifier on
+that side. An absent classifier degrades to the plain directive (no shims installed, no
+layer to predict), silently; an installed-but-FAILING classifier degrades the same way and
+warns once per session (diagnosis, never silence). The rc tables never move.
 
 **The sanctioned carrier** (`scripts/push-rebased.sh`, ticket #199) is the trusted program
 that makes the standing rebase instruction executable: a lease-pinned feature-branch
@@ -1414,7 +1418,8 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red, over-bound child, or wake-inbox intent past grace · 4 bad usage / unreadable state |
 | `scripts/multipi-ack.sh` | 0 booked (or already booked — idempotent; write-only-on-change) · 2 usage or unbookable (no key, unknown key, still running, missing/unreadable dispatch state, corrupt seen ledger — nothing half-written) |
 | `scripts/policy-shims/{git,gh}` | 126 denied, asked without a live approval token, or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable). Anything else is the real binary's own exit — an ask WITH a live token execs it (ticket #225) |
-| `scripts/policy.sh` | 0 ran and rendered (any verdict, any policy state; seed success) · 1 the evaluator is unreachable (no node, no evaluator source, node crashed) · 2 usage/config (bad invocation, no usable dev-loop project; seed: overwrite refused without --force, template missing, write failed, or the landed policy unusable) |
+| `scripts/policy-shims/lib/classify.sh` | 0 rendered (an empty prediction is a valid render) · 2 usage (the CLI the hook's block-time aggregation spawns — ticket #454) |
+| `scripts/policy.sh` | 0 ran and rendered (any verdict, any policy state; seed success) · 1 the evaluator is unreachable (no node, no evaluator source, node crashed) · 2 usage/config (bad invocation, no usable dev-loop project; seed: overwrite refused without --force, destination is a directory, template missing, write failed, or the landed policy unusable) |
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or prose off — an absent block or `false`; the check runs nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
 | `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure. A stamped child (`MULTIPI_CHILD=1`) running from the main checkout lands in rc 2. The refusal names the checkout and the journal by absolute path, and nothing is written (ticket #281). rc 1 is exclusively a content refusal; an IO error never impersonates it. |

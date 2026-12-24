@@ -272,8 +272,10 @@ the installer-owned P3 shims on the real argv. The armed policy is THIS repo's l
 it gained a minimal `release create` stub (record in calls.log, exit 0 — no release semantics
 offline). The token experiment runs through the documented test seams: the `MULTIPI_APPROVE_NOW_MS`
 issuing clock and the `MULTIPI_HOME` state dir. No verdict semantics changed. The permanent pin:
-`tests/unit/policy-verdicts.test.ts` — 15 tests, one per table row plus the token experiment.
-The table below is that pin's expectation; the two move together or the gate reddens.
+`tests/unit/policy-verdicts.test.ts` — 16 tests: the fourteen rows below, the token
+experiment, the full-line matcher fold-in. The test pins the measured verdicts; this table
+mirrors the pin by hand — no test reads the doc, so the mirror is verified at review.
+Verdict drift in the code reddens the gate.
 
 ### 9.1 The table
 
@@ -347,9 +349,9 @@ token start. Consequences, measured:
 
 - A cd-prefixed command skips every anchored ask rule (`^git tag …` cannot match `cd … && git tag …`)
   and reaches the shim — the §3 observation, explained.
-- A bare `git tag` passes the hook: the pattern demands `git tag ` plus at least one more
-  character. A bare `git tag -l` DOES ask — §3's "bare listing passed" observation came from the
-  cd-prefixed session, not from the bare form.
+- A bare `git tag` passes the hook: the compiled pattern is `^git\ tag\ .*$` — it demands the
+  space after `git tag`, and `.*` admits zero further characters. A bare `git tag -l` DOES ask —
+  §3's "bare listing passed" observation came from the cd-prefixed session, not from the bare form.
 - A pattern with neither wildcard at the end is end-anchored: `Bash(*git*push* -f)` matches only
   a line ENDING in ` -f`, so the live force-push deny lands on its ` -f *` sibling (§9.1).
 - Matching scans the WHOLE command line with no argument-boundary awareness: a literal inside a
@@ -399,7 +401,7 @@ cut the false-capture surface. The same mechanism produced §3's "compound line 
 
 ### 9.5 Reproduction and drift sensitivity
 
-- `node --test tests/unit/policy-verdicts.test.ts` — 15 tests, offline (fake-gh only).
+- `node --test tests/unit/policy-verdicts.test.ts` — 16 tests, offline (fake-gh only).
 - Drift proof, performed 2026-12-24: removing `Bash(git tag *)` from the live `permissions.json`
   reddened the tag rows (hook verdict flipped ask → allow) and the token experiment; restoring
   the rule re-greened them. The pin keys on verdict AND rule id, so either drifting alone reddens.

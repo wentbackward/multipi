@@ -46,6 +46,27 @@ test("multipi-approve: a NON-empty --target passes the parse stage (fails later,
 	assert.match(String(err.stderr), /not inside a git repository|no config at/, "the failure is the config load, not the parse stage");
 });
 
+// --- review-457 fold-in: a blank rule id is a parse-time usage error -------------------
+
+test("multipi-approve: an EMPTY or whitespace-only rule id is rejected at parse time (exit 2, names the blank id)", (t) => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "multipi-approve-cli-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	// From an empty temp dir the parse guard fires BEFORE the config load: the error
+	// names the blank rule id. Previously a blank id reached node and failed there
+	// ("mintToken: ruleId must be a non-blank string") with no usage output — while
+	// the sibling empty-`--target` guard already rejects at parse time.
+	for (const blank of ["", " ", "\t "]) {
+		const err = fail(dir, [blank]);
+		assert.equal(err.status, 2, `blank rule id ${JSON.stringify(blank)}: exit code 2`);
+		assert.match(String(err.stderr), /must not be blank/, "the error names the blank rule id");
+		assert.doesNotMatch(String(err.stderr), /not inside a git repository|no config at|mintToken/, "the guard fires at parse time, before the config load and before node");
+	}
+	// A blank id anywhere in a batch rejects the WHOLE batch at parse time.
+	const err = fail(dir, [RULE, "  "]);
+	assert.equal(err.status, 2);
+	assert.match(String(err.stderr), /must not be blank/);
+});
+
 // --- #457: help shows both rule-id forms, the worked examples, and the notes -------
 
 test("multipi-approve: --help shows both rule-id forms, the two worked examples, and the per-layer/singleshot notes", (t) => {
@@ -137,7 +158,9 @@ test("multipi-approve: a mid-sequence failure removes the token files already wr
 	mkdirSync(path.join(s.tokDir, "policy_tag-push.tok"), { recursive: true });
 	const res = mintFail(s, ["Bash(git tag *)", "policy:tag-push", "Bash(*gh pr merge*)"]);
 	assert.equal(res.status, 2, "a usage/environment failure is exit code 2");
-	assert.match(res.stderr, /minting rule "policy:tag-push" failed/, "the error names the failed rule");
+	// The failure is a WRITE failure — the message must not mix "minting" and "writing"
+	// (review-457 fold-in nit): the write verb names the failed step.
+	assert.match(res.stderr, /writing the token for rule "policy:tag-push" failed/, "the error names the failed rule and the failed step");
 	assert.match(res.stderr, /removed 1 token file/, "the error says the earlier write was rolled back");
 	assert.deepEqual(tokenFiles(s.tokDir), [], "no token files from the invocation survive");
 	assert.doesNotMatch(res.stdout, /minted approval/, "a rolled-back mint is never claimed as minted");

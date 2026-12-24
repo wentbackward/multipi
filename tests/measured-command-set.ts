@@ -186,7 +186,10 @@ export const MEASURED_ROWS: MeasuredRow[] = [
 		hookVerdict: "ask", hookRule: "Bash(*gh pr merge*)",
 		shimVerdict: "ask", shimRule: "gh:pr-merge",
 		shimExit: 126, executed: false,
-		executedBy: (fx) => callsLogIncludes(fx, "pr merge"),
+		// FULL recorded line, not a substring: the substring-capture row below logs an
+		// issue BODY that mentions the merge verb, so a "pr merge" substring scan would
+		// false-positive-pass if TABLE were reordered (review-453 fold-in).
+		executedBy: (fx) => callsLogLineMatches(fx, /^gh repo=\S+ pr merge feat\/453-x --squash$/),
 	},
 	{
 		id: "gh release create",
@@ -228,4 +231,14 @@ export const MEASURED_ROWS: MeasuredRow[] = [
 function callsLogIncludes(fx: Fixture, needle: string): boolean {
 	const p = path.join(fx.dir, "gh", "calls.log");
 	return existsSync(p) ? readFileSync(p, "utf8").includes(needle) : false;
+}
+
+/** True when ANY recorded calls.log line matches the pattern (line-anchored). The
+ * full-line form survives TABLE reordering: a substring needle can be carried by a
+ * LATER row's logged arguments (the substring-capture row's body mentions the merge
+ * verb); a full line cannot (review-453 fold-in). */
+function callsLogLineMatches(fx: Fixture, re: RegExp): boolean {
+	const p = path.join(fx.dir, "gh", "calls.log");
+	if (!existsSync(p)) return false;
+	return readFileSync(p, "utf8").split("\n").some((l) => re.test(l));
 }

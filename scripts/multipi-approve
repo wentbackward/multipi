@@ -22,7 +22,9 @@
 # <state> is the project state dir: $MULTIPI_HOME/<repo>, default ~/.multipi/<repo>.
 #
 # <rule-id> is the raw ask rule (e.g. 'Bash(*gh pr merge*)' or 'oneshot:install-
-# secondary'). --target narrows the token to one scope (default '*': any scope);
+# secondary'). An EMPTY or whitespace-only id is rejected at PARSE time (the same
+# family as the empty --target guard — it must not reach node to fail there).
+# --target narrows the token to one scope (default '*': any scope);
 # an EXPLICIT EMPTY --target is rejected at parse time (it would widen silently to
 # '*'), the widest possible scope. --ttl overrides the policy default (token_ttl_minutes,
 # default 10). A re-mint supersedes the outstanding token for the rule.
@@ -80,7 +82,11 @@ while [ $# -gt 0 ]; do
     --target) [ $# -ge 2 ] || dl_die "--target needs a value"; [ -n "$2" ] || dl_die "--target must not be empty (omit --target for the default '*')"; TARGET=$2; shift 2 ;;
     --ttl) [ $# -ge 2 ] || dl_die "--ttl needs a value"; TTL=$2; shift 2 ;;
     -*) dl_die "unknown option: $1 (see --help)" ;;
-    *) RULE_IDS+=("$1"); shift ;;
+    *)
+      # A blank id is a usage error at parse time (review-457 fold-in): it must not
+      # slip through to node and fail there with no usage output.
+      [[ $1 == *[![:space:]]* ]] || dl_die "rule-id must not be blank (quote the raw pattern, e.g. 'Bash(git tag *)'; see --help)"
+      RULE_IDS+=("$1"); shift ;;
   esac
 done
 [ ${#RULE_IDS[@]} -gt 0 ] || { usage >&2; dl_die "missing <rule-id>"; }
@@ -162,12 +168,20 @@ const ttlMinutes = Number(env.APPR_TTL_MINUTES);
 // .mint-<hex> temp of a failed rename is crash residue — the module sweeps it at
 // the next consume attempt.
 const written = [];
-function rollback(ruleId, why) {
+// step names the failed verb ("minting" / "writing the token for"): a write failure
+// must not read as a mint failure (review-457 nit). The removal count is honest —
+// best-effort unlinks can fail silently, and the claim must match reality.
+function rollback(ruleId, step, why) {
+  let removed = 0;
   for (const f of written) {
-    try { unlinkSync(f); } catch { /* best effort */ }
+    try { unlinkSync(f); removed++; } catch { /* best effort */ }
   }
-  console.error("multipi-approve: minting rule \"" + ruleId + "\" failed: " + why);
-  console.error("multipi-approve: removed " + written.length + " token file(s) written before the failure — nothing is half-written");
+  console.error("multipi-approve: " + step + " rule \"" + ruleId + "\" failed: " + why);
+  if (removed === written.length) {
+    console.error("multipi-approve: removed " + removed + " token file(s) written before the failure — nothing is half-written");
+  } else {
+    console.error("multipi-approve: removed only " + removed + " of " + written.length + " token file(s) written before the failure — some files may remain; inspect the token dir");
+  }
   process.exit(2);
 }
 // The per-rule blocks are buffered and printed only when the WHOLE batch succeeds:
@@ -178,13 +192,13 @@ for (const ruleId of ruleIds) {
   try {
     token = mod.mintToken({ ruleId, ttlMinutes, targetScope, secret, now });
   } catch (e) {
-    rollback(ruleId, e.message);
+    rollback(ruleId, "minting", e.message);
   }
   let p;
   try {
     p = mod.writeTokenFile(tokenDir, token);
   } catch (e) {
-    rollback(ruleId, "cannot write the token: " + e.message);
+    rollback(ruleId, "writing the token for", e.message);
   }
   written.push(p);
   blocks.push(
