@@ -24,8 +24,8 @@ import path from "node:path";
 import { loadConfig, resolvePaths, scenariosOn, type DevloopConfig } from "./config.ts";
 import { consumeApproval } from "./approvals.ts";
 import {
-	evaluate, loadPolicy, hasTrustedAncestor, formatPolicyDeny, formatPolicyAsk, redactActionSummary, RULE_POSTURE_ASK, DEVLOAD_ERROR_MARKER,
-	type PolicyContext,
+	evaluate, loadPolicy, hasTrustedAncestor, formatPolicyDeny, formatPolicyAsk, formatAskAggregate, redactActionSummary, RULE_POSTURE_ASK, DEVLOAD_ERROR_MARKER,
+	type PolicyContext, type PredictedRule,
 } from "./policy.ts";
 
 const USAGE =
@@ -205,9 +205,28 @@ function main(): void {
 		console.log("ALLOW");
 		return;
 	}
-	const line = d.verdict === "deny"
+	let line = d.verdict === "deny"
 		? formatPolicyDeny(d)
 		: formatPolicyAsk(d, summary);
+	// Aggregating block message (design §4.4, ticket #454): an ask that blocks names every
+	// rule id the call will ask for — the blocking structural rule FIRST (the directive
+	// above), then the hook layer's statically predictable verdict on the SAME command
+	// string. The hook layer IS the string evaluator: the prediction reuses the evaluator's
+	// own algorithm over the command, with no ground-truth facts — exactly what the P2 hook
+	// would decide. No bash classifier lives on this side (the fixture carries no scripts/
+	// dir: the shim-side aggregation must not need one). A view that allows, or that names
+	// the SAME rule the shim blocks on, adds nothing.
+	if (d.verdict === "ask") {
+		const hookView = evaluate(policy, { actor: "shim", tool: "bash", command: a.command });
+		const preds: PredictedRule[] = [];
+		if (hookView.verdict !== "allow" && hookView.ruleId !== d.ruleId) {
+			preds.push({
+				verdict: hookView.verdict === "deny" ? "deny" : "ask",
+				ruleId: hookView.ruleId ?? RULE_POSTURE_ASK,
+			});
+		}
+		line += formatAskAggregate("hook layer", preds);
+	}
 	console.log(`BLOCK\t${line}`);
 }
 

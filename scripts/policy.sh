@@ -19,7 +19,14 @@
 #                              action). Honest limit: the string layer only —
 #                              no trusted-program ancestry, no resolved git
 #                              targets (say so in the render; a real call also
-#                              reaches the Layer-2 shims).
+#                              reaches the Layer-2 shims). A structural-
+#                              prediction section follows (ticket #454): the
+#                              shims' own grammar (scripts/policy-shims/lib/
+#                              classify.sh — the ONE classifier source) read off
+#                              the command string, labelled PREDICTIONS with the
+#                              trusted-lifting note. It degrades to a named note;
+#                              the exit code never changes (a report, not an
+#                              action).
 #   policy.sh audit [--since S]  tail the audit log (<state>/logs/policy-audit.jsonl):
 #                              the LAST $AUDIT_TAIL lines, in file order, printed
 #                              verbatim (the writer bounds and sanitizes each line,
@@ -178,6 +185,32 @@ cmd_explain() {
   if [ -n "$rid" ]; then echo "rule:    $rid"; else echo "rule:    (none — posture default)"; fi
   echo "reason:  $reason"
   echo "(string layer only — no trusted-program ancestry or resolved git targets; a real call also reaches the shims)"
+  # Structural prediction (ticket #454; design §4.2): the SAME grammar the shims judge
+  # from — lib/classify.sh, the ONE classifier source — read off the command string.
+  # Labelled PREDICTIONS, never verdicts. A missing classifier degrades to a named
+  # note; the rc contract never moves (a report, not an action).
+  local classify="$scripts_dir/policy-shims/lib/classify.sh"
+  echo "structural prediction (derived from the command string — PREDICTIONS, not a verdict):"
+  if [ ! -f "$classify" ]; then
+    echo "  (unavailable — scripts/policy-shims/lib/classify.sh not found)"
+  else
+    # shellcheck source=policy-shims/lib/classify.sh
+    . "$classify"
+    local base pred_v pred_r pred_c pred_n found=0
+    base=$(json_get base_branch <"$DL_CONFIG" 2>/dev/null)
+    [ -n "$base" ] || base=main
+    while IFS=$'\t' read -r pred_v pred_r pred_c pred_n; do
+      [ -n "$pred_v" ] || continue
+      found=1
+      [ "$pred_c" = "possible" ] && pred_c="may ask"
+      printf '  %s %s %s %s\n' "$pred_v" "$pred_r" "$pred_c" "$pred_n"
+    done < <(pc_predict "$command" "$base")
+    if [ "$found" = 0 ]; then
+      echo "  (nothing statically predictable in this command string)"
+    fi
+    echo "  trusted-program ancestry lifts the policy:base-branch and policy:force-push denials and the gh:pr-merge ask — never the tag asks. This context proves no ancestry: the predictions stand as untrusted."
+    echo "  not derivable from a string: trusted ancestry · resolved git targets · whether a bare push name is a tag or a branch · what quoting or wrapping hides"
+  fi
 }
 
 cmd_audit() {

@@ -1104,6 +1104,24 @@ dir (no secret, no keyring) skips the attempt and blocks as before. Each layer c
 its own rule id, through the shared `consumeApproval` entry; a command asking at both layers
 needs a token per layer.
 
+**Structural prediction and aggregated block messages** (ticket #454; design
+2026-12-23-permissions-experience-design.md §4.2/§4.4). ONE structural classifier lives at
+`scripts/policy-shims/lib/classify.sh` — the shims' own grammar for git mutation verbs (the
+tag listing/mutation split), push refspec shapes (tag refs, base-branch destinations,
+wildcards, `+refspec` force, the bare-name residual) and the gh action classes (repo delete,
+pr merge). The shims source it; `policy.sh explain` sources it and renders a `structural
+prediction` section from the command string — labelled PREDICTIONS, with the trusted-lifting
+note (ancestry lifts the base-branch/force denials and the pr-merge ask, never the tag asks)
+and the not-derivable note. A `may ask` prediction marks a class the string layer cannot
+settle (a bare push name may resolve to a tag). When a call ASKS, the block message
+aggregates: the blocking layer's rule first (the §6 directive, unchanged), then every
+statically predictable rule of the other layer — each predicted ask with its own exact mint
+command (the minter takes one id per invocation), each predicted deny named as not grantable
+(no token lifts a deny). The hook predicts the shim layer through the classifier CLI (certain
+lines only); the driver predicts the hook layer with the evaluator's own algorithm over the
+command — no second classifier on that side. An absent classifier degrades to the plain
+directive (no shims installed, no layer to predict); the rc tables never move.
+
 **The sanctioned carrier** (`scripts/push-rebased.sh`, ticket #199) is the trusted program
 that makes the standing rebase instruction executable: a lease-pinned feature-branch
 force-push. It rides the identity model above — install.sh ships it with the loop's

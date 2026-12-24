@@ -54,6 +54,7 @@ function armedHarness(opts: { driverSpy?: boolean } = {}): Harness {
 	mkdirSync(path.join(root, ".pi", "extensions", "multipi-devloop"), { recursive: true });
 	copyFileSync(path.join(REPO, "scripts", "policy-shims", "git"), path.join(shimDir, "git"));
 	copyFileSync(path.join(REPO, "scripts", "policy-shims", "lib", "policyshim.sh"), path.join(shimDir, "lib", "policyshim.sh"));
+	copyFileSync(path.join(REPO, "scripts", "policy-shims", "lib", "classify.sh"), path.join(shimDir, "lib", "classify.sh"));
 	copyFileSync(path.join(REPO, "scripts", "lib", "common.sh"), path.join(root, "scripts", "lib", "common.sh"));
 	cpSync(path.join(REPO, "extension", "src"), path.join(root, ".pi", "extensions", "multipi-devloop", "src"), { recursive: true });
 	// Armed policy: config present, permissions.json present, no rules → posture allow.
