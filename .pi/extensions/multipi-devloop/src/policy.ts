@@ -582,11 +582,14 @@ export interface PredictedRule {
 /** The aggregating suffix for an ask block (design §4.4): when a call asks, the
  * message lists every rule id the call will ask for — the blocking layer FIRST (the
  * §6 directive, unchanged), then every statically predictable layer. Each predicted
- * ASK carries its own exact mint command (the minter takes one id per invocation;
- * #456 introduces batch minting — whichever lands second conforms the shared
- * wording). A predicted DENY is named but NOT grantable: no token lifts a deny, and
- * offering a mint for one would send the operator minting into a wall. Empty in ⇒
- * empty out: the directive stays byte-stable when nothing is predicted. */
+ * ASK carries its own exact mint command (one token per rule id; batch minting
+ * accepts several ids in one invocation — the aggregation keeps one command per
+ * predicted ask, each independently copy-pasteable; DECISIONS #458). A predicted
+ * DENY is named but NOT grantable: no token lifts a deny, and offering a mint for
+ * one would send the operator minting into a wall. The deny sentence STANDS ALONE —
+ * no "also" — it fires whenever a deny is predicted, including when no ask is
+ * (review-454 fold-in: "also denies" read oddly with no "also asks" before it).
+ * Empty in ⇒ empty out: the directive stays byte-stable when nothing is predicted. */
 export function formatAskAggregate(layer: string, predictions: readonly PredictedRule[]): string {
 	const asks: string[] = [];
 	const denies: string[] = [];
@@ -603,7 +606,7 @@ export function formatAskAggregate(layer: string, predictions: readonly Predicte
 		parts.push(`Static prediction: the ${layer} also asks ${asks.join(", ")}. Mint ${asks.length > 1 ? "them" : "it"} too: run ${cmds} in your own shell.`);
 	}
 	if (denies.length > 0) {
-		parts.push(`Static prediction: the ${layer} also denies ${denies.join(", ")} — ${denies.length > 1 ? "structural denies; no token lifts them" : "a structural deny; no token lifts it"}. This call still fails after the mint.`);
+		parts.push(`Static prediction: the ${layer} denies ${denies.join(", ")} — ${denies.length > 1 ? "structural denies; no token lifts them" : "a structural deny; no token lifts it"}. This call still fails after the mint.`);
 	}
 	return parts.length > 0 ? ` ${parts.join(" ")}` : "";
 }

@@ -131,6 +131,7 @@ const EXIT_CONTRACTS: { script: string; codes: [number, string][] }[] = [
 	{ script: "docs-archive.sh", codes: [[0, "done"], [2, "usage"], [3, "verification"]] },
 	{ script: "maint-branch.sh", codes: [[0, "written"], [1, "no change"], [2, "usage"]] },
 	{ script: "policy.sh", codes: [[0, "rendered"], [1, "evaluator"], [2, "usage"]] },
+	{ script: "policy-shims/lib/classify.sh", codes: [[0, "rendered"], [2, "usage"]] },
 ];
 
 test("SPEC.md's exit-code table carries every pinned per-script rc contract", () => {

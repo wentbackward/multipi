@@ -52,6 +52,7 @@ Granting belongs to the OPERATOR. The agent never mints.
 - Quote the rule id: `scripts/multipi-approve 'Bash(git tag *)'`.
 - The first run creates the keyring `~/.multipi/<project>/policy-secret` (file 0600).
 - Tokens live in `~/.multipi/<project>/dev-loop-tokens/` (dir 0700, file 0600).
+- Two rule ids that sanitize identically share one token file name. The payload check fails a foreign consumption closed — a deny, never a wrong grant. Separate invocations do NOT avoid the collision: the token write is keyed on the sanitized file name. The later mint supersedes the earlier token. The earlier rule then fails foreign-rule.
 - The TTL defaults to 10 minutes (`policy.token_ttl_minutes`). `--ttl <minutes>` overrides it.
 - A token is SINGESHOT. One passing call consumes it.
 - One mint satisfies one asking LAYER. A call that asks at both layers needs two mints.
@@ -76,7 +77,7 @@ Before any ask-class or release action:
 
 Source: the #453 measurement, measured 2026-12-24.
 Full table: `docs/superpowers/specs/2026-12-23-permissions-experience-design.md` §9.
-Permanent pin: `tests/unit/policy-verdicts.test.ts` — 15 tests: the rows below plus the token experiment. Verdict drift reddens the gate.
+Permanent pin: `tests/unit/policy-verdicts.test.ts`. It drives the measured command set through both layers — 16 tests: the measured rows, the token experiment, the full-line matcher fold-in. The mapping is not one row per test: the pin lists the tag spellings apart, and the unmeasured gh-release row below has no pin. Verdict drift in the code reddens the gate.
 The measurement ran against this repo's live armed `permissions.json` (the reference policy).
 `(posture)` means the default posture decided: no rule matched, no rule id.
 
@@ -154,4 +155,4 @@ and points at `policy.sh seed`.
 - The permission-policy spec §9 holds the honest limits: `docs/superpowers/specs/2026-11-09-multipi-permission-policy.md`.
 - The measured verdicts and their reproduction: `docs/superpowers/specs/2026-12-23-permissions-experience-design.md` §9.
 - `scripts/multipi-approve --help` carries the rule-id forms.
-- The regression pin: `tests/unit/policy-verdicts.test.ts`. The two move together or the gate reddens.
+- The regression pin: `tests/unit/policy-verdicts.test.ts`. The test pins the measured verdicts; the table above mirrors them by hand, verified at review.

@@ -57,8 +57,9 @@
 #   1  the evaluator is unreachable (no node, no evaluator source, node crashed)
 #   2  usage/config (bad invocation, or no usable dev-loop project — not a git
 #      repository or no config; the shared dl_die code, as in the sibling scripts);
-#      seed: overwrite refused without --force, seed template missing, write failed,
-#      or the landed policy is UNUSABLE (the environment-error family)
+#      seed: overwrite refused without --force, destination is a DIRECTORY, seed
+#      template missing, write failed, or the landed policy is UNUSABLE
+#      (the environment-error family)
 set -u
 scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
@@ -294,6 +295,13 @@ cmd_seed() {
   dest="$DL_ROOT/permissions.json"
   if [ -e "$dest" ] && [ -z "$force" ]; then
     echo "policy.sh seed: $dest already exists — refusing to overwrite; rerun with --force to replace it" >&2
+    exit 2
+  fi
+  # A DIRECTORY at the destination must be refused, not moved into: `mv -f tmp dir`
+  # lands the temp file INSIDE the directory (stray .seedtmp residue, then EISDIR
+  # when the evaluator reads the directory as the policy). review-456 fold-in.
+  if [ -d "$dest" ]; then
+    echo "policy.sh seed: $dest is a directory — refusing to seed over it (remove or move it aside, then rerun)" >&2
     exit 2
   fi
   # Land atomically: a half-written permissions.json is a broken policy, and a broken
