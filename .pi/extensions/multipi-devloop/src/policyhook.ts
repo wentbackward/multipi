@@ -32,11 +32,12 @@
 // skip is the documented tripwire-only limit (the secret-minting design does not rely on the
 // Read denies, §9) and is test-pinned in both directions.
 import { createHash } from "node:crypto";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { loadConfig, resolvePaths, scenariosOn, DEFAULT_POLICY, type DevloopConfig } from "./config.ts";
 import { consumeApproval } from "./approvals.ts";
-import { evaluate, loadPolicy, formatPolicyDeny, formatPolicyAsk, redactActionSummary, RULE_POSTURE_ASK, type Policy, type PolicyContext, type PolicyDecision } from "./policy.ts";
+import { evaluate, loadPolicy, formatPolicyDeny, formatPolicyAsk, formatAskAggregate, redactActionSummary, RULE_POSTURE_ASK, type Policy, type PolicyContext, type PolicyDecision, type PredictedRule } from "./policy.ts";
 
 export const AUDIT_LOG_NAME = "policy-audit.jsonl";
 // The redaction contract — the bound, the token-dir regex, the posture-ask id, the deny/ask
@@ -44,7 +45,36 @@ export const AUDIT_LOG_NAME = "policy-audit.jsonl";
 // reuses it directly and re-exports the shared bindings, so every layer (hook, driver, shim
 // fallback) redacts with the same code and a one-line drift is impossible.
 export { ACTION_SUMMARY_MAX, RULE_POSTURE_ASK, TOKEN_DIR_RE } from "./policy.ts";
-export { formatPolicyDeny, formatPolicyAsk, redactActionSummary } from "./policy.ts";
+export { formatPolicyDeny, formatPolicyAsk, formatAskAggregate, redactActionSummary } from "./policy.ts";
+
+/** The static structural prediction of the SHIM layer for one command string (design
+ * §4.4 block-time aggregation, ticket #454): the ONE classifier source —
+ * scripts/policy-shims/lib/classify.sh, the shims' own grammar — spawned through its
+ * CLI. Only the CERTAIN lines come back: a "may ask" (possible) prediction is not a
+ * rule the call WILL ask for, and the mint directive needs the will (explain carries
+ * the may-asks). An absent or unusable classifier returns [] — no shims installed,
+ * no second layer to predict (graceful: the directive stands alone, never a crash). */
+export function predictShimLayer(root: string, baseBranch: string, command: string): PredictedRule[] {
+	const lib = path.join(root, "scripts", "policy-shims", "lib", "classify.sh");
+	if (!existsSync(lib)) return [];
+	let r: SpawnSyncReturns<string>;
+	try {
+		r = spawnSync("bash", [lib, "predict", command, baseBranch], { encoding: "utf8", timeout: 5_000 });
+	} catch {
+		return [];
+	}
+	if (r.error || r.status !== 0) return [];
+	const out: PredictedRule[] = [];
+	for (const line of (r.stdout ?? "").split("\n")) {
+		if (line === "") continue;
+		const f = line.split("\t");
+		if (f.length !== 4) continue;
+		if (f[2] !== "certain") continue;
+		if (f[0] !== "ask" && f[0] !== "deny") continue;
+		out.push({ verdict: f[0] as PredictedRule["verdict"], ruleId: f[1] });
+	}
+	return out;
+}
 
 /**
  * The session-start hash of the EFFECTIVE policy (spec §8): sha256 over the canonical
@@ -271,12 +301,6 @@ export function createPolicyEnforcer(opts: EnforcerOpts): PolicyEnforcer {
 			// "unreadable" = a transient disk failure on the RE-READ, not a policy change: it must
 			// not masquerade as drift (spurious warnings are noise the operator stops trusting).
 			const drifted = dh !== "unreadable" && dh !== hash;
-			const reason = d.verdict === "deny"
-				? formatPolicyDeny(d)
-				: formatPolicyAsk(d, summary);
-			const text = drifted
-				? `POLICY DRIFT: on-disk policy hash ${dh} != session-loaded hash ${hash} — enforcing the session-loaded policy (no hot reload). ${reason}`
-				: reason;
 			append(verdictLine(args, d, summary, drifted ? true : null, drifted ? dh : null));
 			// Ticket #225 (spec §6 consumption): an ask consults the approval machinery BEFORE
 			// blocking. A live token for the asking rule spends itself (singleshot) and passes the
@@ -297,6 +321,20 @@ export function createPolicyEnforcer(opts: EnforcerOpts): PolicyEnforcer {
 					if (approval.verdict === "pass") return undefined;
 				}
 			}
+			// The block reason: the §6 line, unchanged in shape. An ASK that actually blocks
+			// ALSO carries the aggregating prediction (design §4.4, ticket #454): the blocking
+			// rule first (the directive), then every statically predictable rule of the other
+			// layer. Computed ONLY when the block lands — a consumed token pays no prediction.
+			let reason = d.verdict === "deny"
+				? formatPolicyDeny(d)
+				: formatPolicyAsk(d, summary);
+			if (d.verdict === "ask" && typeof ctx.command === "string") {
+				const agg = formatAskAggregate("shim layer", predictShimLayer(opts.root, cfg?.baseBranch ?? "main", ctx.command));
+				if (agg) reason += agg;
+			}
+			const text = drifted
+				? `POLICY DRIFT: on-disk policy hash ${dh} != session-loaded hash ${hash} — enforcing the session-loaded policy (no hot reload). ${reason}`
+				: reason;
 			return { block: true, reason: text };
 		},
 		noteSession: (sid) => append(sessionLine(sid, "loaded", hash)),

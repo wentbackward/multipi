@@ -572,6 +572,42 @@ export function formatPolicyAsk(d: PolicyDecision, actionSummary: string): strin
 	return `ASK ${ruleId}: ${actionSummary}. Operator approval required: run 'multipi-approve ${ruleId}' in your own shell, then retry.`;
 }
 
+/** One statically predicted rule of the OTHER layer (the aggregating block message,
+ * design §4.4 / ticket #454). */
+export interface PredictedRule {
+	verdict: "ask" | "deny";
+	ruleId: string;
+}
+
+/** The aggregating suffix for an ask block (design §4.4): when a call asks, the
+ * message lists every rule id the call will ask for — the blocking layer FIRST (the
+ * §6 directive, unchanged), then every statically predictable layer. Each predicted
+ * ASK carries its own exact mint command (the minter takes one id per invocation;
+ * #456 introduces batch minting — whichever lands second conforms the shared
+ * wording). A predicted DENY is named but NOT grantable: no token lifts a deny, and
+ * offering a mint for one would send the operator minting into a wall. Empty in ⇒
+ * empty out: the directive stays byte-stable when nothing is predicted. */
+export function formatAskAggregate(layer: string, predictions: readonly PredictedRule[]): string {
+	const asks: string[] = [];
+	const denies: string[] = [];
+	const seen = new Set<string>();
+	for (const p of predictions) {
+		if (p.ruleId === "" || seen.has(p.ruleId)) continue;
+		seen.add(p.ruleId);
+		if (p.verdict === "deny") denies.push(p.ruleId);
+		else if (p.verdict === "ask") asks.push(p.ruleId);
+	}
+	const parts: string[] = [];
+	if (asks.length > 0) {
+		const cmds = asks.map((id) => `'multipi-approve ${id}'`).join(" and ");
+		parts.push(`Static prediction: the ${layer} also asks ${asks.join(", ")}. Mint ${asks.length > 1 ? "them" : "it"} too: run ${cmds} in your own shell.`);
+	}
+	if (denies.length > 0) {
+		parts.push(`Static prediction: the ${layer} also denies ${denies.join(", ")} — ${denies.length > 1 ? "structural denies; no token lifts them" : "a structural deny; no token lifts it"}. This call still fails after the mint.`);
+	}
+	return parts.length > 0 ? ` ${parts.join(" ")}` : "";
+}
+
 /** Log hygiene (spec §8): scrub token-dir paths (every home spelling); substitute the
  * scenario-store dir with `<store>` when the caller supplies one (no store paths in action
  * summaries — the hook and the driver both funnel through THIS function); then bound the
