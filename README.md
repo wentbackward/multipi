@@ -97,7 +97,7 @@ clean worktrees whose branch is already gone from the remote.
   `child`, `roles`, `stopgate`, `formatter`, `gate`, `merge`, `issues`) and a thin
   registration layer (`tools`, `index`). No build step (Node 24 type stripping).
 - `agents/` — role prompts (analyst, implementer, code-reviewer, verifier).
-- `skills/` — `devloop` (orchestrator workflow) and `devloop-setup` (project bootstrap).
+- `skills/` — `devloop` (orchestrator workflow), `devloop-setup` (project bootstrap) and `permissions` (the permission-policy playbook).
 - `templates/` — `.devloop.json`, AGENTS.md and DECISIONS.md skeletons.
 - `tests/` — offline suites: `smoke.sh` (bash, local bare origin, `fake-gh`) and
   `tests/unit/*.test.ts` (node:test, `fake-pi`). No network, no real GitHub.
@@ -121,7 +121,7 @@ What that does (idempotent — re-run after a `git pull` in multipi to update):
   on session start, so the five `devloop_*` tools and both hooks are simply present.
 - `agents/*.md` → `.pi/agents/` (role prompts, analyst/implementer/code-reviewer/verifier) **and** a copy
   bundled inside the extension (fallback when the project layer is absent).
-- `skills/` → `.pi/skills/devloop` + `.pi/skills/devloop-setup` (visible via pi's skill picker).
+- `skills/` → `.pi/skills/devloop` + `.pi/skills/devloop-setup` + `.pi/skills/permissions` (visible via pi's skill picker).
 
 So: yes — after running the script, open pi in the target folder and the extension, roles and
 skills are already there (pi loads the project layer on session start; on first open it will ask
