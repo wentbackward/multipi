@@ -37,7 +37,10 @@ The plugin (scripts, extension, agents, skills, templates) lives in the multipi 
 `<plugin>/scripts/install.sh <target-repo>`
 
 It copies: `scripts/` (versioned in the target), `.pi/extensions/multipi-devloop/`,
-`.pi/agents/`, `.pi/skills/devloop*/`. Re-runnable; it syncs from the plugin. Commit the copied
+`.pi/agents/`, `.pi/skills/devloop*/`. Re-runnable; it syncs from the plugin. On a fresh install
+it also seeds `LOOP-RULES.md` at the target root from the plugin's `templates/LOOP-RULES.md`
+(rule #1 = absorb-or-block); an existing rules file is never overwritten — project policy, like
+`.devloop.json`. Commit the copied
 `scripts/` (they are part of the project now); `.pi/` follows the repo's existing policy for it.
 The run ends by writing `.pi/MULTIPI-STAMP` in the target — the source commit oid, the UTC
 install time and the installer version. It is the provenance record `doctor.sh` reads; see
@@ -78,6 +81,11 @@ installed repo" below).
   the procedure.
 - `docs/DECISIONS.md`: create from the plugin's template when absent; seed it with the setup
   decisions that matter later (chosen fast check and why, slots, ports, memory cap).
+- `LOOP-RULES.md`: the installer seeds it on the first install (rule #1 = absorb-or-block). It
+  carries the PROCESS policy: the orchestrator reads it at session start and BEFORE any stop, and
+  every escalation cites a rule ID or wears the ruleless tag. The operator commits entries
+  directly; agents propose entries through a ticket comment or a PR. Product decisions and debt
+  stay in `docs/DECISIONS.md` and the tickets.
 
 ## 6. Verify
 

@@ -20,7 +20,8 @@ and act on them.
    The labels, `dispatch.json` and `HANDOFF.md` then describe only the work IN FLIGHT.
    No ledger on the base means no seed yet — run the Phase 0 self-seeding (step 8),
    then drive the next slice per §1.1's ledger slicing.
-2. Read `AGENTS.md`, the spec it names, `.devloop.json`, `docs/DECISIONS.md` and the repo's spec docs.
+2. Read `AGENTS.md`, the spec it names, `.devloop.json`, `LOOP-RULES.md` (the process rules),
+   `docs/DECISIONS.md` and the repo's spec docs.
 3. **Loop-state repair:** run `scripts/doctor.sh --fix --apply` once (ticket #282). It repairs the
    loop state outside git: stale lifecycle labels on closed tickets, dead dispatch entries, handoff
    rows for closed tickets, detached scratch worktrees. It refuses while another live session holds
@@ -200,6 +201,19 @@ Then dispatch implementers per the normal rules. If the analyst came back `STATU
   with the question for the operator. Give the reason one time, in a few lines, and end the turn.
   Do not repeat an earlier answer. The gate nudge names an approved ticket only when each of its
   dependencies is closed, approved or gated; if not, the ticket waits and no nudge names it.
+- **Absorb-or-block before every stop (LOOP-RULES.md rule 1):** read `LOOP-RULES.md` (repo
+  root) at session start, after every handoff, and BEFORE any stop or escalation. A finding,
+  review verdict or open debt stops the loop ONLY IF continuing would fundamentally impact the
+  system design or change the spec in a meaningful way. Test, in order: BLOCKING — the remedy
+  changes a pinned contract, breaks an invariant, or rewrites a subsystem: stop, package the
+  trail, ask. ABSORBABLE — an existing abstraction absorbs the debt for a next sprint (a config
+  knob or seam, a `docs/DECISIONS.md` deviation with a named owner, an owning ticket, a
+  documented limitation): proceed, and record the debt with owner and failure scenario.
+  NEITHER — the cheapest reversible step, with the uncertainty recorded in the loop notes.
+  Every escalation cites a `LOOP-RULES.md` rule ID, or wears the tag "ruleless — genuine
+  uncertainty"; the ruleless tag is itself the trigger to ask. The loop warns — never blocks —
+  when a BLOCKED report cites neither; the warning rides the late report. The AGENTS.md stop
+  conditions stand; the filter informs WHICH questions deserve the operator.
 - After every report, gate or merge, dispatch the next startable ticket in the SAME turn. Continuous
   work is the norm; stopping to narrate is not.
 - **Cycle cleanup (only when `.devloop.json` sets `"factory": "dark"`):** once per loop cycle —

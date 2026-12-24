@@ -5,6 +5,8 @@
 #   .pi/agents/               (role prompts; project layer, overrides the bundled copy)
 #   .pi/skills/devloop*/      (orchestrator skills)
 #   templates/style.md        (the plain-language style block every brief carries, #207)
+#   LOOP-RULES.md             (the process-rules file, seeded on FIRST install only —
+#                              an existing file is never overwritten; #452)
 #   .pi/MULTIPI-STAMP         (the provenance stamp: source oid, UTC time, installer
 #                              version — the record that makes a stale install
 #                              discoverable, ticket #428; a re-run overwrites it)
@@ -110,6 +112,16 @@ cp -f "$plugin_root/templates/devloop.json" "$target/.pi/templates/devloop.json"
 if [ "$(realpath "$plugin_root/templates/style.md")" != "$(realpath "$target/templates/style.md" 2>/dev/null || true)" ]; then
 	mkdir -p "$target/templates"
 	cp -f "$plugin_root/templates/style.md" "$target/templates/style.md"
+fi
+
+# LOOP-RULES.md (ticket #452): the process-rules file at the target root, beside
+# .devloop.json. Seeded on FIRST install only — the installer never overwrites an
+# existing rules file: the rules are project policy, like .devloop.json. The seed
+# carries rule #1 (absorb-or-block); the operator and the loop append entries to the
+# target's own copy afterwards.
+if [ ! -e "$target/LOOP-RULES.md" ]; then
+	cp "$plugin_root/templates/LOOP-RULES.md" "$target/LOOP-RULES.md"
+	echo "install: seeded $target/LOOP-RULES.md (process rules; rule #1 = absorb-or-block)"
 fi
 
 # 6. The provenance stamp (ticket #428): the record that makes a stale installed loop

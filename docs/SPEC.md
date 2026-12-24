@@ -40,6 +40,16 @@ deterministic scripts and structured tools; the LLM schedules, interprets and re
 conditions (credentials, spec contradictions that change pinned contracts, unsafe/irreversible
 actions).
 
+Before a stop, the orchestrator applies the **absorb-or-block filter** — rule #1 of the repo's
+`LOOP-RULES.md`, the committed process-rules file at the repo root (beside `.devloop.json`): a
+finding, review verdict or open debt stops the loop ONLY IF continuing would fundamentally
+impact the system design or change the spec in a meaningful way; otherwise the debt is absorbed
+through an existing abstraction (a config knob or seam, a `docs/DECISIONS.md` deviation with a
+named owner, an owning ticket, a documented limitation) or taken as the cheapest reversible
+step. Every escalation cites a `LOOP-RULES.md` rule ID or wears the tag "ruleless — genuine
+uncertainty"; the ruleless tag is itself the trigger to ask (§4 carries the check). The filter
+refines the stop conditions; it does not remove them.
+
 Operating modes: `"factory": "collaborative"` (default — a human reviews outcomes) and
 `"dark"` (dark factory — holdout scenario gates plus a role guard stand in for human diff
 review; spec `2026-11-01-multipi-dark-factory.md`). This repository is its own first installed
@@ -51,7 +61,7 @@ Three layers, each independently testable, plus the operator console:
 
 | Layer | Where | Job |
 |---|---|---|
-| Skills | `skills/` (installed to `.pi/skills/`) | `devloop` — the orchestrator workflow (ticketing, scheduling, review, gate, merge, verify, stop conditions); `devloop-setup` — bootstrap a project. |
+| Skills | `skills/` (installed to `.pi/skills/`) | `devloop` — the orchestrator workflow (ticketing, scheduling, review, gate, merge, verify, stop conditions under the absorb-or-block filter); `devloop-setup` — bootstrap a project. |
 | Extension | `extension/` (installed to `.pi/extensions/multipi-devloop/`) | TypeScript, erasable-only syntax, `tsc --noEmit`, no build step (Node 24 type stripping). Registers the seven control-plane tools and the hooks (§3, §4). Only `tools.ts` and `index.ts` import pi types; every `src/` module they delegate to is pure node (testable without pi). |
 | Scripts | `scripts/` (bash 4+, `set -u`, shellcheck-clean) | The deterministic hands: heavy queue, gate/merge trains, cleanup, scenario stage, spec ledger, maintenance branch writer, doctor, install, operator console, policy shims. Exit codes are pinned contracts (§12). |
 | Roles | `agents/` (installed to `.pi/agents/`) | System-prompt files per role (frontmatter: `name`, `description`, `tools`, optional `model`, and for project roles `contract` / `cwd` / `inputs`, §8); the project layer shadows the bundled copy and may add roles. |
@@ -111,7 +121,7 @@ registration, the bounded-run labels, the provider grammar probe and the pins be
 | `devloop_pause` | — | Operator checkpoint: terminates every running child (bounded 15 s kill-wait, laggards reported), writes `HANDOFF.md` to the notes dir (per-child positions + open-board snapshot), comments each interrupted ticket. Resume = fresh session reading the handoff. |
 | `devloop_gate` | `{branches: string[]}` (merge order) | Local refusal first — `stage-pending`: a branch whose REQUIRED review stage is not satisfied for its current content (§8) is named with its stages, and nothing runs (no script, no check, no remote call of the gate). Then wraps `scripts/gate-train.sh`: stacks the branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`) — plus, whenever `docs.prd` is set, the built-in `ledger` check on the stacked train (§6: a red ledger is a red check like any other, `ledger` in the failing list; unset ⇒ one skip line in the gate output and its log) — then the scenario stage (store on). Result: green / red (failing tail) / conflict (branch named) / error. |
 | `devloop_merge` | `{branches: string[]}` (same order as the gate) | Wraps `scripts/merge-train.sh`: replays each branch on the current base, asserts the replayed tree is exactly the gated tree, opens the PR from the notes file, squash-merges, deletes branches and worktrees (clean ones). The squash subject is chosen by merge-train (ticket #430): the PR title — the branch's Conventional subject by the child protocol — or the branch's own first (oldest) non-synthesis commit subject when the title is absent or wears the gate's `stack:` synthesis, or the notes file's first line when a resumed run's remote head is already the synthesis; the PR-number suffix is composed, so the synthesized `stack:` subject never reaches the base. Refusals: replay-conflict / tree-differs / notes-missing / branch-changed / pr-not-merged / not-gated-green. On success the tool books the merge itself (ticket #186): every merged branch's ticket is labelled `dl/merged` and closed (the result names it); a label/close failure is reported as `MERGE FOLLOW-UP #<n>` and ledgred in `<state>/merge-followups.json` — the merge outcome never changes; `devloop_status` retries the ledger. |
-| `devloop_status` | `{scope?: "focused"|"full"}` (default `"focused"`) | Derived snapshot for recovery and reporting: in-flight children, late reports (terminals since the last status, acked into the ledger), open tickets with `dl/` labels, dependencies, polish depth, last green gate record. Reclaims orphaned children (dead pid → `crashed`, slot freed) as it runs. Retries pending merge follow-ups (ticket #186) before rendering — each ledgred ticket is re-read from the tracker first (an operator's manual label/close completes it too), the missing bookkeeping is attempted, completed entries leave the ledger; the `## Merge follow-ups` section renders until the ledger is empty. The open-tickets table marks a merged dependency with `✓` (done = closed + `dl/merged`). The children TABLE renders per `scope` (ticket #167): `focused` (default) keeps current work only — in-flight children, anomalous terminals (`crashed`/`interrupted`/`blocked`, any age) and terminals within the last 48 h (legacy entries measure from `startedAt`) — with a note naming the hidden count; `full` renders the complete children history. An unknown scope is an error result (never a silent guess); every other section is identical, and the `dispatch.json` read path is untouched by either. |
+| `devloop_status` | `{scope?: "focused"|"full"}` (default `"focused"`) | Derived snapshot for recovery and reporting: in-flight children, late reports (terminals since the last status, acked into the ledger), open tickets with `dl/` labels, dependencies, polish depth, last green gate record. Reclaims orphaned children (dead pid → `crashed`, slot freed) as it runs. Retries pending merge follow-ups (ticket #186) before rendering — each ledgred ticket is re-read from the tracker first (an operator's manual label/close completes it too), the missing bookkeeping is attempted, completed entries leave the ledger; the `## Merge follow-ups` section renders until the ledger is empty. The open-tickets table marks a merged dependency with `✓` (done = closed + `dl/merged`). The children TABLE renders per `scope` (ticket #167): `focused` (default) keeps current work only — in-flight children, anomalous terminals (`crashed`/`interrupted`/`blocked`, any age) and terminals within the last 48 h (legacy entries measure from `startedAt`) — with a note naming the hidden count; `full` renders the complete children history. An unknown scope is an error result (never a silent guess); every other section is identical, and the `dispatch.json` read path is untouched by either. The header prints the process-rules line `Loop rules: <path> (<n> entries)` — the `LOOP-RULES.md` path and its entry count; an absent file reads `(absent)` and never fails the status (ticket #452). |
 | `devloop_overrule` | `{ticket, stage?, reason}` | The orchestrator sets aside a `CHANGES REQUIRED` verdict of a reviewer (ticket #185): the code review (no `stage`) or one `review` stage. Refusals (error results, nothing changes): a reason under 20 characters; a running implementer, code review or stage child of the ticket; no stored review, a review with no verdict, an `APPROVE`; an unknown stage; a stage whose state is not `changes` for the current content (so a verdict that does not exist cannot be overruled); a ticket comment that cannot be written. Effect: one ticket comment (`devloop: OVERRULED — …` with the reason and the path of the report that was set aside), then the record — a stage record gets the result `OVERRULED` and the reason (same fingerprint: a content change makes the stage `pending` again); a code review gets an entry in `<state>/review-overrules.json` bound to the sha256 of the stored report (a new review report ends it; a `VERDICT: OVERRULED` line that a child writes in its own report is no verdict). An overruled review counts as passed wherever the stored verdict is read (the implementer mission, the stop gate, the gate pipeline); an overruled stage is satisfied (§8). The tool sets no label, and it cannot overrule the batch gate, the scenario stage or the plan loop. |
 
 **The dispatch tool in detail (ticket #287).** `role` is a plain string validated in the handler, never a per-session enum (the provider grammar). Any discovered role (§8) is accepted; an unknown name is an error result listing the known names. `scenario-judge` is refused — the stage spawns it. A project role takes the generic path: `ticket`, `task`, `spec` or `focus`, the generic brief, and no implementer slot. Its key is `<role>-<ticket>`, or `<role>-<timestamp>` without a ticket.
@@ -191,6 +201,19 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   missing/corrupt artifacts contribute nothing to the pipeline set (a broken file may not
   suppress a nudge). A broken gate never wedges the session: it
   fails open, reporting the error.
+- **Escalation citation check (ticket #452): warn, never block.** Where the loop observes an
+  escalation — a child's `STATUS: BLOCKED` report transitioning its ticket to `dl/blocked`
+  (the implementer and scenario-writer completions) — a report that cites neither a
+  `LOOP-RULES.md` rule ID nor the "ruleless" tag draws ONE visible warning appended to the
+  collected report (the late-report tail the orchestrator reads). The label still applies: no
+  block class is added, and the stop gate gains no block class. The citation grammar is small:
+  "rule"/"rules" plus a number (an optional `#` in between), or the word "ruleless". The
+  tool-decided stage-budget block carries no warning — its comment is the tool's own and cannot
+  cite. The stop-gate drive footer states the same citation duty on its way out. `LOOP-RULES.md`
+  entries are append-only (`ID | date | scope | source | statement | examples`); supersession is
+  by reference to the old ID. The operator commits entries directly; agents propose them through
+  a ticket comment or a PR; `devloop-setup` (via the installer) seeds the file on first install
+  with rule #1 = absorb-or-block, and never overwrites an existing rules file.
 - **Train fill** (ticket #286, #317): a ticket is related when it shares a NAMED `dl/area/*`
   label or a dependency edge with another ticket. A bare `dl/area/` label with no area name
   relates nothing. While a related ticket is `dl/in-review`, the gate clause holds the
@@ -269,7 +292,9 @@ One lifecycle label at a time: `dl/blocked` and `dl/area/*` aside, a ticket carr
 ONE of the five lifecycle labels — every transition retires the previous one (the loop's own
 transitions go through `setLifecycleLabel`, which adds the new label and removes every other
 lifecycle label present; skill §1.2 states the same rule for manual edits, and
-`scripts/doctor.sh` notes any issue still carrying a stale pile).
+`scripts/doctor.sh` notes any issue still carrying a stale pile). `dl/blocked` keeps its
+meaning — a human decision is needed — and the absorb-or-block filter (§1, §4) informs WHICH
+questions deserve the label: a finding the architecture can absorb is not a stop.
 
 Closing is MANUAL: once the squash merge is confirmed the orchestrator runs
 `gh issue close <n> --comment …`. The PR's `Closes #n` body is not the close mechanism (the
@@ -278,7 +303,8 @@ branch with an open, unmerged PR closes that PR without merging** — an already
 unaffected by branch deletion. A PR closed that way must be reopened (or re-created) and
 re-merged before its issue is closed (observed on #55; `docs/LEARNINGS.md`).
 
-Restart-recovery: every session start reads AGENTS.md, the spec, `.devloop.json` and `docs/DECISIONS.md`.
+Restart-recovery: every session start reads AGENTS.md, the spec, `.devloop.json`,
+`LOOP-RULES.md` (the process rules) and `docs/DECISIONS.md`.
 Then it calls `devloop_status` — labels, worktrees and the dispatch state say where every
 ticket stands; interrupted children re-dispatch into the same worktree. With `docs.prd` set,
 the FIRST restart read is the ledger on the base (skill §0 step 1, ticket #193). It says what
