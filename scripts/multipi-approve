@@ -7,7 +7,7 @@
 # visible event — not a quiet pass).
 #
 # Usage:
-#   multipi-approve <rule-id> [--target <scope>] [--ttl <minutes>]
+#   multipi-approve <rule-id>... [--target <scope>] [--ttl <minutes>]
 #
 # Writes <state>/dev-loop-tokens/<rule-id>.tok (dir 0700, file 0600) — the spec §6
 # layout `~/.multipi/<project>/dev-loop-tokens/` — carrying
@@ -27,6 +27,12 @@
 # '*'), the widest possible scope. --ttl overrides the policy default (token_ttl_minutes,
 # default 10). A re-mint supersedes the outstanding token for the rule.
 #
+# Several rule ids may be given in one invocation: one token file per rule, minted
+# sequentially; --target/--ttl apply to every rule. A mid-sequence failure removes the
+# token files this invocation already wrote and names the failed rule (design spec
+# 2026-12-23 §4.4 — the nothing-is-half-written contract covers batches). A repeated
+# rule id mints once (the first occurrence wins).
+#
 # MULTIPI_APPROVE_NOW_MS — documented TEST SEAM: override the issuing clock (integer
 # ms epoch) so tests drive TTL/expiry without sleeping. Never set in production.
 #
@@ -39,29 +45,45 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 usage() {
   cat <<'EOF'
-multipi-approve <rule-id> [--target <scope>] [--ttl <minutes>]
+multipi-approve <rule-id>... [--target <scope>] [--ttl <minutes>]
 
-Mints the operator's approval token for one ask rule (permission-policy spec §6).
-Run in the OPERATOR'S shell, from anywhere inside the project. <rule-id> is the raw
-ask rule ('Bash(*gh pr merge*)', 'oneshot:install-secondary', ...); --target narrows
-the token to one scope (default '*'); --ttl overrides token_ttl_minutes (default 10).
+Mints the operator's approval tokens for one or more ask rules (permission-policy
+spec §6). Run in the OPERATOR'S shell, from anywhere inside the project.
+
+<rule-id> takes two forms:
+  - a named structural id: policy:git-tag
+  - a raw pattern:         Bash(*gh pr merge*) — the ask rule verbatim from permissions.json
+
+Worked examples:
+  multipi-approve policy:git-tag
+  multipi-approve 'Bash(*gh pr merge*)' 'Bash(git tag *)'
+
+Several rule ids mint one token file per rule, sequentially; --target and --ttl
+apply to every rule. If a mint fails, the token files this invocation already
+wrote are removed and the failed rule is named (nothing is half-written).
+
+A command that asks at both layers needs one token per layer: mint each asking
+layer's rule id. Every token is singleshot — it passes the action once, then it
+is consumed and the next ask blocks again.
+
+--target narrows the token to one scope (default '*'); --ttl overrides
+token_ttl_minutes (default 10).
 Exit: 0 minted, 2 usage/environment error.
 EOF
 }
 
-RULE_ID="" TARGET="" TTL=""
+RULE_IDS=()
+TARGET="" TTL=""
 while [ $# -gt 0 ]; do
   case $1 in
     -h|--help) usage; exit 0 ;;
     --target) [ $# -ge 2 ] || dl_die "--target needs a value"; [ -n "$2" ] || dl_die "--target must not be empty (omit --target for the default '*')"; TARGET=$2; shift 2 ;;
     --ttl) [ $# -ge 2 ] || dl_die "--ttl needs a value"; TTL=$2; shift 2 ;;
     -*) dl_die "unknown option: $1 (see --help)" ;;
-    *)
-      [ -z "$RULE_ID" ] || dl_die "unexpected argument: $1"
-      RULE_ID=$1; shift ;;
+    *) RULE_IDS+=("$1"); shift ;;
   esac
 done
-[ -n "$RULE_ID" ] || { usage >&2; dl_die "missing <rule-id>"; }
+[ ${#RULE_IDS[@]} -gt 0 ] || { usage >&2; dl_die "missing <rule-id>"; }
 
 # The project: run from anywhere inside it (any worktree). DL_STATE/DL_CONFIG come
 # from .devloop.json; the token dir and keyring live OUTSIDE the repo.
@@ -88,13 +110,21 @@ do
 done
 [ -n "$APPROVALS" ] || dl_die "approvals module not found (run scripts/install.sh to sync the installed extension)"
 
-export APPROVALS_MODULE="$APPROVALS" APPR_STATE_DIR="$DL_STATE" APPR_RULE_ID="$RULE_ID" APPR_TARGET_SCOPE="$TARGET" APPR_TTL_MINUTES="$TTL"
+export APPROVALS_MODULE="$APPROVALS" APPR_STATE_DIR="$DL_STATE" APPR_TARGET_SCOPE="$TARGET" APPR_TTL_MINUTES="$TTL"
 # POLICY_SIGNING_SECRET / MULTIPI_APPROVE_NOW_MS are INHERITED, never echoed.
+# The rule ids travel as argv (exact, any characters), never through the environment.
 
 node --input-type=module -e '
 const env = process.env;
-if (!env.APPROVALS_MODULE || !env.APPR_STATE_DIR || !env.APPR_RULE_ID || !(Number(env.APPR_TTL_MINUTES) > 0)) {
+if (!env.APPROVALS_MODULE || !env.APPR_STATE_DIR || !(Number(env.APPR_TTL_MINUTES) > 0)) {
   console.error("multipi-approve: internal error: incomplete environment");
+  process.exit(2);
+}
+// A repeated rule id mints once (the first occurrence wins): one batch mints one
+// token per DISTINCT rule.
+const ruleIds = [...new Set(process.argv.slice(1))];
+if (ruleIds.length === 0) {
+  console.error("multipi-approve: internal error: no rule ids");
   process.exit(2);
 }
 let mod;
@@ -123,24 +153,48 @@ if (nowSeam !== undefined && nowSeam !== "") {
   }
   now = Number(nowSeam);
 }
-let token;
-try {
-  token = mod.mintToken({ ruleId: env.APPR_RULE_ID, ttlMinutes: Number(env.APPR_TTL_MINUTES), targetScope: env.APPR_TARGET_SCOPE || "*", secret, now });
-} catch (e) {
-  console.error("multipi-approve: " + e.message);
+const { unlinkSync } = await import("node:fs");
+const tokenDir = mod.tokenDirFor(env.APPR_STATE_DIR);
+const targetScope = env.APPR_TARGET_SCOPE || "*";
+const ttlMinutes = Number(env.APPR_TTL_MINUTES);
+// All-or-nothing (design spec 2026-12-23 §4.4): a mid-sequence failure removes the
+// token files THIS invocation already wrote and names the failed rule. A hidden
+// .mint-<hex> temp of a failed rename is crash residue — the module sweeps it at
+// the next consume attempt.
+const written = [];
+function rollback(ruleId, why) {
+  for (const f of written) {
+    try { unlinkSync(f); } catch { /* best effort */ }
+  }
+  console.error("multipi-approve: minting rule \"" + ruleId + "\" failed: " + why);
+  console.error("multipi-approve: removed " + written.length + " token file(s) written before the failure — nothing is half-written");
   process.exit(2);
 }
-let p;
-try {
-  p = mod.writeTokenFile(mod.tokenDirFor(env.APPR_STATE_DIR), token);
-} catch (e) {
-  console.error("multipi-approve: cannot write the token: " + e.message);
-  process.exit(2);
+// The per-rule blocks are buffered and printed only when the WHOLE batch succeeds:
+// a rolled-back mint is never claimed as minted.
+const blocks = [];
+for (const ruleId of ruleIds) {
+  let token;
+  try {
+    token = mod.mintToken({ ruleId, ttlMinutes, targetScope, secret, now });
+  } catch (e) {
+    rollback(ruleId, e.message);
+  }
+  let p;
+  try {
+    p = mod.writeTokenFile(tokenDir, token);
+  } catch (e) {
+    rollback(ruleId, "cannot write the token: " + e.message);
+  }
+  written.push(p);
+  blocks.push(
+    "multipi-approve: minted approval for rule " + ruleId,
+    "  token:   " + p,
+    "  scope:   " + token.targetScope,
+    "  ttl:     " + env.APPR_TTL_MINUTES + " minute(s) (expires " + new Date(token.expiresAt).toISOString() + ")",
+  );
 }
-console.log("multipi-approve: minted approval for rule " + env.APPR_RULE_ID);
-console.log("  token:   " + p);
-console.log("  scope:   " + token.targetScope);
-console.log("  ttl:     " + env.APPR_TTL_MINUTES + " minute(s) (expires " + new Date(token.expiresAt).toISOString() + ")");
+for (const line of blocks) console.log(line);
 console.log("  " + note);
 console.log("the policy-controlled session may retry the action ONCE before expiry (singleshot).");
-'; rc=$?; [ "$rc" -eq 0 ] || exit "$rc"
+' -- "${RULE_IDS[@]}"; rc=$?; [ "$rc" -eq 0 ] || exit "$rc"
