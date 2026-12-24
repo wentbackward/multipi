@@ -142,9 +142,11 @@ Arm a fresh repo:
 ./scripts/policy.sh seed
 ```
 
-Status of `seed`: PENDING. It ships with the guided-arming ticket (#456).
-Until it lands, `policy.sh` rejects `seed` with a usage error (exit 2).
-An unarmed repo runs the default posture. The doctor reports the policy "inactive by design".
+Status of `seed`: SHIPPED with the guided-arming ticket (#456). It writes `permissions.json`
+at the repo root, refuses an overwrite without `--force`, prints every rule class with its
+one-line reason, then validates the policy and reports the verdict, posture and rule counts.
+An unarmed repo runs the default posture. The doctor reports the policy "inactive by design"
+and points at `policy.sh seed`.
 
 ## 7. Pointers
 

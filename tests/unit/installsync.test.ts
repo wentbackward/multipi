@@ -51,8 +51,10 @@ test("the installed skills mirror skills/*/SKILL.md", () => {
 	}
 });
 
-test("the installed template tracks templates/devloop.json", () => {
-	assert.deepEqual(read(rel(".pi/templates", "devloop.json")), read(rel("templates", "devloop.json")), ".pi/templates/devloop.json diverges");
+test("the installed templates track their sources (devloop.json, permissions.json)", () => {
+	for (const f of ["devloop.json", "permissions.json"]) {
+		assert.deepEqual(read(rel(".pi/templates", f)), read(rel("templates", f)), `.pi/templates/${f} diverges`);
+	}
 });
 
 // #37: the extension's package.json is WRITTEN by scripts/install.sh (not copied from a

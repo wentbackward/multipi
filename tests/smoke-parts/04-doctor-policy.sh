@@ -570,6 +570,8 @@ out=$(doct); rc=$?
 expect "doctor stays ready with the policy absent by design" "0" "$rc"
 echo "$out" | grep -qF "note    policy not configured (no policy block, no permissions.json — inactive by design)" &&
   pass "absent policy is noted as inactive by design" || fail "no absent-by-design note"
+echo "$out" | grep -qF "scripts/policy.sh seed" &&
+  pass "the absent-policy note points at the seed command" || fail "no seed pointer in the absent-policy note"
 echo "$out" | grep -q "doctor: ready" && pass "the absent-policy note is not a problem" ||
   fail "the absent-policy note was counted as a problem"
 

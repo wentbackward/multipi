@@ -1092,6 +1092,19 @@ whole batch. A mid-sequence failure removes the token files the invocation alrea
 names the failed rule. The nothing-is-half-written contract covers batches (design spec
 2026-12-23 §4.4). Honest limits are documented in the permission-policy spec §9.
 
+**Guided arming (opt-in, ticket #456).** A fresh install carries no armed policy: the doctor's
+"policy not configured" line stays `optional` and points at `scripts/policy.sh seed`. The
+installer copies the seed into the target's `.pi/templates/permissions.json`; it NEVER writes
+the target's `permissions.json` — arming stays opt-in. `policy.sh seed` writes the seed to the
+repo root (refusing an overwrite without `--force`), prints every rule class present with its
+one-line reason, then runs the doctor's policy-validation leg — the same `loadPolicy` import —
+and reports the loaded verdict, posture and rule counts. The seed's tag rules ENUMERATE the
+mutation verbs (the claude-dev-loop form): the #453 measurement showed the broad
+`Bash(git tag *)` ask swallows tag listings at the hook, so listings fall through to the
+default-allow posture. The seed also asks the `gh release create/new/edit/upload/delete`
+family. Rule rationales live in the seed explainer output and the permissions skill, not in
+the JSON.
+
 **Ask consumption** (ticket #225): both layers consult the token store on every ask verdict,
 before blocking. A live token for the asking rule passes the call and is consumed, singleshot.
 The audit line carries `kind: consumed`. Every deny reason (`no-token`, `malformed`, `bad-hmac`,
@@ -1401,6 +1414,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red, over-bound child, or wake-inbox intent past grace · 4 bad usage / unreadable state |
 | `scripts/multipi-ack.sh` | 0 booked (or already booked — idempotent; write-only-on-change) · 2 usage or unbookable (no key, unknown key, still running, missing/unreadable dispatch state, corrupt seen ledger — nothing half-written) |
 | `scripts/policy-shims/{git,gh}` | 126 denied, asked without a live approval token, or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable). Anything else is the real binary's own exit — an ask WITH a live token execs it (ticket #225) |
+| `scripts/policy.sh` | 0 ran and rendered (any verdict, any policy state; seed success) · 1 the evaluator is unreachable (no node, no evaluator source, node crashed) · 2 usage/config (bad invocation, no usable dev-loop project; seed: overwrite refused without --force, template missing, write failed, or the landed policy unusable) |
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or prose off — an absent block or `false`; the check runs nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
 | `scripts/decision.sh` | 0 appended · 1 refused (findings printed; file byte-unchanged) · 2 usage, config or write failure. A stamped child (`MULTIPI_CHILD=1`) running from the main checkout lands in rc 2. The refusal names the checkout and the journal by absolute path, and nothing is written (ticket #281). rc 1 is exclusively a content refusal; an IO error never impersonates it. |
@@ -1453,7 +1467,8 @@ is the authoritative inventory; AGENTS.md points here for the seam detail instea
 | `MULTIPI_PROVIDER` / `MULTIPI_PROBE_TOOL_NAMES` | operator | provider tool-name grammar probe (what-if rename without shipping) |
 | `MULTIPI_SOURCE` | doctor | the installed loop's upstream source tree: a git checkout the provenance note compares the stamp's oid against; unset or unusable falls back to a sibling `multipi` clone beside the target (ticket #428) |
 
-`_POLICYSHIM_DEPTH` is internal plumbing, not a `MULTIPI_*` operator seam. The fake stand-ins
+`_POLICYSHIM_DEPTH` is internal plumbing, not a `MULTIPI_*` operator seam. The `policy.sh`
+subcommands (`show`, `explain`, `audit`, `seed`) are operator verbs, not seams. The fake stand-ins
 carry their own seams (`FAKE_PI_*`, `FAKE_GH_*`) — test infrastructure, not loop contracts.
 The smoke launcher's own seams are test-only, not operator contracts: `MULTIPI_TRUSTED` (the
 trusted-programs forgery probe — answered with rc 126), `MULTIPI_PLUGIN_DIR` (the module-path
