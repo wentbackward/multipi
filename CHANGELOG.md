@@ -275,3 +275,47 @@ Findings can now settle, so the no-progress stop (#181) fires instead of burning
 - **If your project runs this loop:** re-run `scripts/install.sh <repo>` to pick up the new
   `plan-reviewer.md`, `analyst.md` and extension. No config change is needed. `plan.review`,
   `plan.max_rounds` and a custom `score` stage all behave as before.
+
+## 0.3.0 (2026-12-24)
+
+### The permissions experience: measured, predictable, armable, grantable (#453–#458)
+
+The permission model is now discoverable and operable end to end. Two policy
+layers judge every privileged command. The system now measures, predicts and
+documents those judgments.
+
+- **Measured verdict table.** Probed both layers over 14 command shapes.
+  One mint per asking layer. An annotated tag create needs two mints.
+  The table is embedded in the design spec and the permissions skill.
+  A 16-test regression pin guards verdicts and rule ids.
+- **Prediction.** `scripts/policy.sh explain` renders a labelled prediction
+  section. Block messages aggregate the rule ids of both layers. One
+  classifier (`scripts/policy-shims/lib/classify.sh`) serves hook, shim and
+  explain. Predictions drift-pin to the measured verdicts.
+- **The permissions skill** (`skills/permissions/SKILL.md`): the taxonomy of
+  named ids and raw patterns, the mint protocol, recipes, the measured table.
+  Block messages print the exact id to mint.
+- **Guided arming.** `templates/permissions.json` ships with the installer.
+  `scripts/policy.sh seed [--force]` lays it down as one reviewed step.
+  Arming stays opt-in. `scripts/doctor.sh` hints at it when the policy is
+  inactive.
+- **Minter ergonomics.** `scripts/multipi-approve` mints several rule ids in
+  one invocation. Rule-id help lists both id forms. Rollback names the failed
+  rule. Empty rule ids fail at parse time.
+
+### Escalation rules: the absorb-or-block filter (#452)
+
+`LOOP-RULES.md` at the repo root holds the process rules with rule ids. Every
+escalation cites a rule, or wears the "ruleless — genuine uncertainty" tag.
+The absorb-or-block filter in `AGENTS.md` tests each finding in order:
+BLOCKING, ABSORBABLE, NEITHER. Absorbed debt names an owner and a failure
+scenario.
+
+**If your project runs this loop, after updating the extension:**
+
+1. Arming is opt-in. Run `scripts/policy.sh seed` to lay down the template
+   policy. Review the generated `permissions.json` diff, then commit it.
+2. Adopt the process rules. Merge the root `LOOP-RULES.md` into your project's
+   rules. `templates/LOOP-RULES.md` is the installer source.
+3. Read `skills/permissions/SKILL.md` before any ask-class action. The skill
+   installs with the loop and mirrors to `.pi/skills/`.
