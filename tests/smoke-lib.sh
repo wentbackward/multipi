@@ -78,14 +78,12 @@ smoke_part_init() { # smoke_part_init PART-NAME — this part's scratch root + e
   export MULTIPI_HOME="$work/home" MULTIPI_LOCK_DIR="$work/locks" MULTIPI_GH_SETTLE_SECONDS=0
   export FAKE_GH_DIR="$work/gh" GIT_CONFIG_GLOBAL="$work/gitconfig"
 
-  # Authority separation (ticket #70, enforced for this suite by #151): a gate-driven run
+  # Migration hygiene (ticket #70/#151, kept after #468 removed the shims): a gate-driven run
   # arrives already scrubbed by gate-train (MULTIPI_GATE_SCRUB_POLICY_SHIMS=1 default), but
-  # an ad-hoc run inherited from a dogfood loop session arrives ARMED — its PATH carries
-  # the policy-shims dir, and every fixture mutation died `DENIED oneshot:foreign-repo`
-  # (185+ pins, before the first section finished). Apply the SAME scrub rule as the gate
-  # here, before the first git call: the shims never adjudicate the loop's own
-  # verification. $work/bin (fake-gh) is prepended AFTERWARD, so it is never on PATH when
-  # the scrub runs; the shims' P3 area opts back in per invocation.
+  # an ad-hoc run inherited from a dogfood loop session can arrive with a PATH that carries a
+  # STALE installation's policy-shims dir — an old wrapper would adjudicate fixture mutations.
+  # Apply the SAME scrub rule as the gate here, before the first git call. $work/bin
+  # (fake-gh) is prepended AFTERWARD, so it is never on PATH when the scrub runs.
   . "$plugin/scripts/lib/common.sh"
   PATH="$(dl_scrub_policy_shims "$PATH")"
   export PATH
@@ -96,22 +94,11 @@ smoke_part_init() { # smoke_part_init PART-NAME — this part's scratch root + e
   mkdir -p "$work/bin" && ln -s "$plugin/tests/fake-gh" "$work/bin/gh"
   export PATH="$work/bin:$PATH"
 
-  # Shared resolution rule from the policy shims (#68): the git fixtures resolve the real
-  # git the same wrapper-agnostic way the shims do — never `command -v`. By the time we
-  # reach here the PATH has been self-scrubbed (ticket #151) — no interpreted git/gh
-  # wrapper stands on it — but the resolution is kept as the belt: it still refuses any
-  # wrapper that slipped in, and names the broken-environment case (no compiled git at
-  # all). Sourcing the library is side-effect free.
-  shim_dir="$plugin/scripts/policy-shims"
-  . "$shim_dir/lib/policyshim.sh"
-  # Consumed across the file boundary: the sourced shim_find_real reads SIM_SHIM_DIR to
-  # anchor its own-dir exclusion (shellcheck cannot see the use, cf. the shims' suppression).
-  # shellcheck disable=SC2034
-  SIM_SHIM_DIR="$shim_dir"
-  # Resolve ONCE: every git fixture in this part execs the SAME real git the shims resolve
-  # to (a fixture that captures the wrapper it sits next to is the bug #68 fixed).
-  smoke_real_git=$(shim_find_real git)
-  [ -n "$smoke_real_git" ] || { echo "smoke: no compiled git on PATH — broken test environment" >&2; exit 1; }
+  # Resolve the compiled git ONCE (every git fixture in this part execs the SAME binary).
+  # The #68-era wrapper-resolution dance died with the shims (#468): no interpreted git
+  # wrapper stands on any PATH this suite controls anymore.
+  smoke_real_git=$(command -v git)
+  [ -n "$smoke_real_git" ] || { echo "smoke: no git on PATH — broken test environment" >&2; exit 1; }
 
   passed=0
   failed=0

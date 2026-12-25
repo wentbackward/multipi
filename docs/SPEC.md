@@ -63,7 +63,7 @@ Three layers, each independently testable, plus the operator console:
 |---|---|---|
 | Skills | `skills/` (installed to `.pi/skills/`) | `devloop` — the orchestrator workflow (ticketing, scheduling, review, gate, merge, verify, stop conditions under the absorb-or-block filter); `devloop-setup` — bootstrap a project. |
 | Extension | `extension/` (installed to `.pi/extensions/multipi-devloop/`) | TypeScript, erasable-only syntax, `tsc --noEmit`, no build step (Node 24 type stripping). Registers the seven control-plane tools and the hooks (§3, §4). Only `tools.ts` and `index.ts` import pi types; every `src/` module they delegate to is pure node (testable without pi). |
-| Scripts | `scripts/` (bash 4+, `set -u`, shellcheck-clean) | The deterministic hands: heavy queue, gate/merge trains, cleanup, scenario stage, spec ledger, maintenance branch writer, doctor, install, operator console, policy shims. Exit codes are pinned contracts (§12). |
+| Scripts | `scripts/` (bash 4+, `set -u`, shellcheck-clean) | The deterministic hands: heavy queue, gate/merge trains, cleanup, scenario stage, spec ledger, maintenance branch writer, doctor, install, operator console, permission classifier. Exit codes are pinned contracts (§12). |
 | Roles | `agents/` (installed to `.pi/agents/`) | System-prompt files per role (frontmatter: `name`, `description`, `tools`, optional `model`, and for project roles `contract` / `cwd` / `inputs`, §8); the project layer shadows the bundled copy and may add roles. |
 | Console | `scripts/multipi` (dispatcher) + `scripts/multipi-*.sh` | Operator surfaces: status, board, interrupt, watch daemon, doctor (§11). |
 
@@ -378,11 +378,8 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `merge` | object | — | merge-train behaviour |
 | `merge.method` | string | `squash` | merge style |
 | `merge.delete_branch` | boolean | `true` | delete merged branches (note the §5 PR-close nuance: it closes an open, unmerged PR — a merged PR is unaffected) |
-| `policy` | object | — | permission-policy posture; the rule ARRAYS live in the sibling `permissions.json` |
-| `policy.posture` | `"allow"` \| `"ask"` | `allow` | what an unmatched call does |
-| `policy.repos` | string[] | `["self"]` | repo allowlist: `self` or absolute MAIN-repo roots; one untrusted entry invalidates the list to `["self"]` |
-| `policy.secondaries` | string[] | `[]` | foreign main roots where a mutation ASKS instead of denying |
-| `policy.token_ttl_minutes` | number | `10` | ask-token lifetime |
+| `policy` | object | — | the permission-policy knob: the posture is the ONLY key; the allow/deny/ask rule ARRAYS live in the sibling `permissions.json`. The retired keys (`repos`, `secondaries`, `token_ttl_minutes`) parse as inert data in existing configs |
+| `policy.posture` | `"allow"` \| `"ask"` | `allow` | the verdict the classifier reports for an unmatched command — `allow` lets routine work pass, `ask` makes every unmatched command a question |
 | `orchestrator` | object | — | orchestrator-side bounds |
 | `orchestrator.tool_timeout_minutes` | number | `45` | devloop_* tool-call bound (preflight safety net after #133) |
 | `review` | object | — | review-loop budget |
@@ -1051,106 +1048,51 @@ unsatisfied scenarios travels back.
 
 ## 10. Permission model
 
-Policy: default-ALLOW with curated deny/ask classes (the `"ask"` posture is the strict flip;
-confirmed operator default: `allow`, self-only, 10-min TTL). Actions are classified along
-three dimensions (transport/program, class, direction); verdicts are allow / deny / ask with
-an audit record for every non-default verdict. Two enforcement layers:
+The agent is a trusted partner inside the sandbox. The permission model is an advisor, not
+a wall. Nothing mechanically blocks a command. The classifier reports a posture; the agent
+honours it by judgment.
 
-1. **The extension hook** (pi `tool_call`): judges the session's own tool calls, redacts
-   action summaries, appends audit lines.
-2. **The policy shims** (`scripts/policy-shims/git`, `…/gh`, PATH-prepended at session start):
-   the child's shell-level escape hatch. A shim never accepts an interpreted SCRIPT as the real
-   binary: `shim_find_real` requires a compiled artifact outside the shim dir. It consults
-   `MULTIPI_SHIM_REAL_GH` / `MULTIPI_SHIM_REAL_GIT` first; a SET-but-unusable target fails
-   closed with exit 127, never falling back. It also refuses mutual-exec with itself
-   (`_POLICYSHIM_DEPTH` > 3 → exit 126). Denied/asked calls and the recursion-depth guard
-   all exit 126 (nothing executed); anything else is the real binary's own exit.
+Three rule classes live in `permissions.json`:
 
-   The git shim's mutation set includes `git init` (ticket #322): the repo-scope rule applies
-   to the init target, the first positional or the acting dir. The redirected creation sites
-   (`--git-dir`, `--separate-git-dir`; ticket #335) join the judged target set, and the
-   target is physicalized through symlinked ancestors. The verdict lands before any exec,
-   so a denied init leaves no repo behind.
+- **allow** — the agent does it, no question.
+- **deny** — the agent stops. A chat "yes" does NOT lift a deny; only a settings change does.
+- **ask** — the agent asks the operator in chat. The operator's "yes" permits that one instance.
 
-Trusted programs (loop scripts in a checkout of THIS repo, verified by a `/proc` PPID-chain
-identity walk) are exempted from ONLY the base-branch/force-push denials and the
-`gh pr merge` ask; the tag asks are never lifted. The gate scrubs the shims off its own PATH
-(`MULTIPI_GATE_SCRUB_POLICY_SHIMS`, default on) — authority separation: the shims protect the
-loop's sessions, never the loop's verification. `tests/smoke.sh` self-scrubs the same way at
-entry (ticket #151). An ad-hoc smoke inherited from a dogfood loop session used to drown its
-fixture pins in `DENIED oneshot:foreign-repo` under the armed PATH. Its P3 section re-arms
-explicitly, per invocation, on its own fixture's shim dir.
+The `"ask"` posture (`policy.posture`) is the strict flip: an unmatched command reports
+`ask` instead of `allow`.
 
-The unit fixture harness (`tests/fixtures.ts`) applies the same scrub at import (ticket #369):
-every fixture git call inherits the scrubbed PATH. `tests/hygiene.sh` applies the same scrub
-before its first git call (ticket #415). An armed local run had the session's shim deny the
-script-mode fixture's `git init`, reddening two legs. The gate's own scrub hid it from CI.
-`scripts/multipi-approve` mints single-use ask-tokens (TTL from `policy.token_ttl_minutes`;
-`MULTIPI_APPROVE_NOW_MS` is the issuing-clock test seam). It accepts several rule ids in one
-invocation: one token file per rule, minted sequentially. `--target` and `--ttl` apply to the
-whole batch. A mid-sequence failure removes the token files the invocation already wrote and
-names the failed rule. The nothing-is-half-written contract covers batches (design spec
-2026-12-23 §4.4). Honest limits are documented in the permission-policy spec §9.
+The classifier is `extension/src/policy.ts` — a deterministic string-pattern matcher.
+`loadPolicy` reads the policy; `evaluate` returns a verdict (`allow`/`deny`/`ask`) plus the
+deciding rule id. Precedence is deny > ask > allow. An unusable policy fails closed: every
+command reports `deny` until the files are repaired. `policy.sh show` and `policy.sh explain`
+are the operator-facing surfaces; both import the SAME evaluator, so what you see is what the
+classifier reports. The exit code never blocks — `explain` is a report, exit 0 for any verdict.
 
-**Guided arming (opt-in, ticket #456).** A fresh install carries no armed policy: the doctor's
-"policy not configured" line stays `optional` and points at `scripts/policy.sh seed`. The
-installer copies the seed into the target's `.pi/templates/permissions.json`; it NEVER writes
-the target's `permissions.json` — arming stays opt-in. `policy.sh seed` writes the seed to the
-repo root (refusing an overwrite without `--force`, or a DIRECTORY at the destination —
-`mv` into a directory would land the temp file inside it), prints every rule class present
-with its one-line reason, then runs the doctor's policy-validation leg — the same `loadPolicy`
-import — and reports the loaded verdict, posture and rule counts. The seed's tag rules ENUMERATE the
-mutation verbs (the claude-dev-loop form): the #453 measurement showed the broad
-`Bash(git tag *)` ask swallows tag listings at the hook, so listings fall through to the
-default-allow posture. The seed also asks the `gh release create/new/edit/upload/delete`
-family. Rule rationales live in the seed explainer output and the permissions skill, not in
-the JSON.
+There is NO mechanical hard-block and NO absolute-deny class. There are no ask-tokens, no
+minter CLI, no token store, no consumption path, and no policy shims. The audit trail is the
+chat history: an ask and the operator's answer live in the conversation. The 2026-11-09
+separation-of-duties spec (per-role OS users + a secure audit log) is PAUSED — neither was
+built, so the mechanical enforcement it described has no ground to stand on.
 
-**Ask consumption** (ticket #225): both layers consult the token store on every ask verdict,
-before blocking. A live token for the asking rule passes the call and is consumed, singleshot.
-The audit line carries `kind: consumed`. Every deny reason (`no-token`, `malformed`, `bad-hmac`,
-`expired`, `foreign-rule`, `scope-mismatch`, `io-error`) blocks with the same §6 directive.
-Its audit line is `kind: deny`, naming the reason.
+**Honest limits.** The classifier sees the command STRING. Quoting, wrapping, substitution
+and compound lines (`cd … && …`) can hide what really runs. The structural grammar
+(`scripts/policy-shims/lib/classify.sh`) adds git/gh predictions over the string; `policy.sh
+explain` renders them as a PREDICTIONS section. These are signals for judgment, never gates.
 
-Secret resolution mirrors the mint side: the `POLICY_SIGNING_SECRET` env var wins, else the
-keyring — `resolveSigningSecret` is the one source, in `approvals.ts`. An unprovisioned state
-dir (no secret, no keyring) skips the attempt and blocks as before. Each layer consumes under
-its own rule id, through the shared `consumeApproval` entry; a command asking at both layers
-needs a token per layer.
+**Guided arming (opt-in).** A fresh install carries no armed policy: the doctor's "policy not
+configured" line stays `optional` and points at `scripts/policy.sh seed`. The installer copies
+the seed into the target's `.pi/templates/permissions.json`; it NEVER writes the target's
+`permissions.json` — arming stays opt-in. `policy.sh seed` writes the seed to the repo root
+(refusing an overwrite without `--force`, or a DIRECTORY at the destination), prints every rule
+class present with its one-line reason, then runs the doctor's policy-validation leg — the same
+`loadPolicy` import — and reports the loaded verdict, posture and rule counts.
 
-**Structural prediction and aggregated block messages** (ticket #454; design
-2026-12-23-permissions-experience-design.md §4.2/§4.4). ONE structural classifier lives at
-`scripts/policy-shims/lib/classify.sh` — the shims' own grammar for git mutation verbs (the
-tag listing/mutation split), push refspec shapes (tag refs, base-branch destinations,
-wildcards, `+refspec` force, the bare-name residual) and the gh action classes (repo delete,
-pr merge). The shims source it; `policy.sh explain` sources it and renders a `structural
-prediction` section from the command string — labelled PREDICTIONS, with the trusted-lifting
-note (ancestry lifts the base-branch/force denials and the pr-merge ask, never the tag asks)
-and the not-derivable note. A `may ask` prediction marks a class the string layer cannot
-settle (a bare push name may resolve to a tag). When a call ASKS, the block message
-aggregates: the blocking layer's rule first (the §6 directive, unchanged), then every
-statically predictable rule of the other layer — each predicted ask with its own exact mint
-command (one token per rule id; a batch invocation mints several ids — the aggregation keeps
-one command per predicted ask, each independently copy-pasteable), each predicted deny named
-as not grantable (no token lifts a deny). The hook predicts the shim layer through the
-classifier CLI (certain lines only; rc 0 rendered, 2 usage — §12); the driver predicts the
-hook layer with the evaluator's own algorithm over the command — no second classifier on
-that side. An absent classifier degrades to the plain directive (no shims installed, no
-layer to predict), silently; an installed-but-FAILING classifier degrades the same way and
-warns once per session (diagnosis, never silence). The rc tables never move.
-
-**The sanctioned carrier** (`scripts/push-rebased.sh`, ticket #199) is the trusted program
-that makes the standing rebase instruction executable: a lease-pinned feature-branch
-force-push. It rides the identity model above — install.sh ships it with the loop's
-`scripts/*.sh`, so its push passes the PPID walk — and widens nothing the exemption does
-not already carry: the base branch is refused before any push or any ref-mutating git call
-(`policy:base-branch`
-stays absolute), the lease is mandatory and pinned to the caller's exact expected pre-image
-(`--force-with-lease=<ref>:<oid>`, fully-qualified refspec — the caller supplies a branch
-name, never a refspec), and every push attempt appends one JSONL audit line to
-`<logs_dir>/push-rebased-audit.jsonl` (a lease-refused attempt is audited with its rc; a
-pre-push refusal is not a push). rc: 0 pushed · 2 usage/config · 3 base-refused · anything
-else the git push's own exit (a stale/mismatched lease lands here).
+**The sanctioned carrier** (`scripts/push-rebased.sh`, ticket #199) is the loop's lease-pinned
+feature-branch force-push. It is a self-guarding loop script, not an exemption: it refuses the
+base branch before any push, its lease is mandatory and pinned to the caller's exact expected
+pre-image (`--force-with-lease=<ref>:<oid>`), and every push attempt appends one JSONL audit
+line to `<logs_dir>/push-rebased-audit.jsonl`. rc: 0 pushed · 2 usage/config · 3 base-refused ·
+anything else the git push's own exit.
 
 ## 11. Liveness and operator console
 
@@ -1417,8 +1359,7 @@ BOTH places plus this table (the freshness check scans it).
 | `scripts/multipi-interrupt.sh` | 0 intent queued · 4 bad usage · 5 no live session · 6 no live session to target (kill-and-resume fallback printed) |
 | `scripts/multipi-board.sh` | 0 nothing needs the human · 1 ≥1 dl/blocked · 2 last gate red, over-bound child, or wake-inbox intent past grace · 4 bad usage / unreadable state |
 | `scripts/multipi-ack.sh` | 0 booked (or already booked — idempotent; write-only-on-change) · 2 usage or unbookable (no key, unknown key, still running, missing/unreadable dispatch state, corrupt seen ledger — nothing half-written) |
-| `scripts/policy-shims/{git,gh}` | 126 denied, asked without a live approval token, or the recursion-depth guard (mutual-exec refusal) · 127 real binary unlocatable (or seam target unusable). Anything else is the real binary's own exit — an ask WITH a live token execs it (ticket #225) |
-| `scripts/policy-shims/lib/classify.sh` | 0 rendered (an empty prediction is a valid render) · 2 usage (the CLI the hook's block-time aggregation spawns — ticket #454) |
+| `scripts/policy-shims/lib/classify.sh` | 0 rendered (an empty prediction is a valid render) · 2 usage (the structural-prediction CLI the `explain` subcommand sources — ticket #454) |
 | `scripts/policy.sh` | 0 ran and rendered (any verdict, any policy state; seed success) · 1 the evaluator is unreachable (no node, no evaluator source, node crashed) · 2 usage/config (bad invocation, no usable dev-loop project; seed: overwrite refused without --force, destination is a directory, template missing, write failed, or the landed policy unusable) |
 | `scripts/push-rebased.sh` | 0 pushed (the lease matched; the remote ref now holds the local head) · 2 usage/config (bad arguments, malformed branch or oid, no local commit, not inside a configured repository) · 3 refused — the base branch (feature refs only) · anything else the git push's own exit (a stale/mismatched lease lands here) |
 | `scripts/prose-lint.sh` | 0 clean (or prose off — an absent block or `false`; the check runs nothing) · 1 findings (one `<file>:<line>: <rule>: <quote>` line per finding) · 2 usage or config |
@@ -1455,11 +1396,9 @@ is the authoritative inventory; AGENTS.md points here for the seam detail instea
 | `MULTIPI_SCENARIO_FILE` / `MULTIPI_SCENARIO_ID` / `MULTIPI_SCENARIO_TARGET` | child (judge) | the scenario a judge run judges; the target's first printed line |
 | `MULTIPI_LIST_LAG_RETRY_MS` | all | the one open-ticket list-lag retry delay (default 1500 ms) |
 | `MULTIPI_TOOL_TIMEOUT_MS` | all | devloop_* tool-call bound override (0 disables) |
-| `MULTIPI_APPROVE_NOW_MS` | operator | ask-machinery issuing-clock override (tests drive TTL without sleeping) |
 | `MULTIPI_DECISION_NOW` | operator | the entry date of `scripts/decision.sh add` (a real `YYYY-MM-DD` calendar date; tests pin the date without a day wait — malformed ⇒ rc 2, empty = unset) |
 | `MULTIPI_DOCS_ARCHIVE_TEST_CORRUPT` | tests | set, `scripts/docs-archive.sh journal --apply` corrupts its temporary archive copy, so the byte-identity verification must fail (rc 3, nothing written — fail-safe: a mistaken set only refuses) |
-| `MULTIPI_GATE_SCRUB_POLICY_SHIMS` | gate | `1` (default) scrubs policy shims from the gate's PATH; `0` restores the armed PATH for tests |
-| `MULTIPI_SHIM_REAL_GH` / `MULTIPI_SHIM_REAL_GIT` | loop-spawned processes | shim real-binary resolution override (fail closed, never a PATH fallback) |
+| `MULTIPI_GATE_SCRUB_POLICY_SHIMS` | gate | `1` (default) scrubs a stale install's policy-shims dir from the gate's PATH; `0` restores the inherited PATH for tests |
 | `MULTIPI_STATUS_STALE_MS` / `MULTIPI_STATUS_MEMINFO` / `MULTIPI_STATUS_PI_PAT` | operator | status-script test seams |
 | `MULTIPI_WATCH_TOOL_MS` / `MULTIPI_WATCH_NOW_MS` / `MULTIPI_WATCH_BLOCKED_MS` | operator | watchdog cadence/threshold overrides |
 | `MULTIPI_WATCH_STALL_TICKS` | operator | zero-progress stall streak length in ticks (ticket #157; canonical decimal, default 6; 0 = disabled — the streak still accrues, the wake never fires; malformed ⇒ silent default) |
@@ -1472,13 +1411,11 @@ is the authoritative inventory; AGENTS.md points here for the seam detail instea
 | `MULTIPI_PROVIDER` / `MULTIPI_PROBE_TOOL_NAMES` | operator | provider tool-name grammar probe (what-if rename without shipping) |
 | `MULTIPI_SOURCE` | doctor | the installed loop's upstream source tree: a git checkout the provenance note compares the stamp's oid against; unset or unusable falls back to a sibling `multipi` clone beside the target (ticket #428) |
 
-`_POLICYSHIM_DEPTH` is internal plumbing, not a `MULTIPI_*` operator seam. The `policy.sh`
-subcommands (`show`, `explain`, `audit`, `seed`) are operator verbs, not seams. The fake stand-ins
-carry their own seams (`FAKE_PI_*`, `FAKE_GH_*`) — test infrastructure, not loop contracts.
-The smoke launcher's own seams are test-only, not operator contracts: `MULTIPI_TRUSTED` (the
-trusted-programs forgery probe — answered with rc 126), `MULTIPI_PLUGIN_DIR` (the module-path
-override for the smoke's node one-shots) and `MULTIPI_SLOT` (heavy.sh's per-slot export, read
-back by the smoke).
+The `policy.sh` subcommands (`show`, `explain`, `seed`) are operator verbs, not seams. The
+fake stand-ins carry their own seams (`FAKE_PI_*`, `FAKE_GH_*`) — test infrastructure, not loop
+contracts. The smoke launcher's own seams are test-only, not operator contracts:
+`MULTIPI_PLUGIN_DIR` (the module-path override for the smoke's node one-shots) and
+`MULTIPI_SLOT` (heavy.sh's per-slot export, read back by the smoke).
 
 **Ticket dependencies** (ticket #182). A ticket is "startable" only when every ticket it
 depends on is done. The stop-gate and the `devloop_status` table read the dependencies from

@@ -243,9 +243,8 @@ function codeSeams(): string[] {
 
 // The smoke launcher's own seams (tests/smoke.sh), classified in the §13 closing note:
 // not operator/loop contracts. MULTIPI_SLOT is heavy.sh's per-slot export, read back by
-// the smoke; MULTIPI_TRUSTED is the trusted-programs forgery probe; MULTIPI_PLUGIN_DIR is
-// the module-path override for the smoke's node one-shots.
-const SMOKE_ONLY_SEAMS = new Set(["MULTIPI_TRUSTED", "MULTIPI_PLUGIN_DIR", "MULTIPI_SLOT"]);
+// the smoke; MULTIPI_PLUGIN_DIR is the module-path override for the smoke's node one-shots.
+const SMOKE_ONLY_SEAMS = new Set(["MULTIPI_PLUGIN_DIR", "MULTIPI_SLOT"]);
 
 test("SPEC.md's environment-seams table is the inventory of the seams the code reads", () => {
 	const sec = section(SPEC, "Environment seams");

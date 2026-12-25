@@ -18,15 +18,7 @@
       "Read(./.env)",
       "Edit(./.env)",
       "Read(./.env.*)",
-      "Edit(./.env.*)",
-      "Read(~/.multipi/*/dev-loop-tokens/**)",
-      "Edit(~/.multipi/*/dev-loop-tokens/**)",
-      "Read(/run/user/**/dev-loop-tokens/**)",
-      "Bash(*multipi-approve*)",
-      "Read(~/.multipi/*/policy-secret)",
-      "Edit(~/.multipi/*/policy-secret)",
-      "Read(/run/user/**/policy-secret)",
-      "Edit(/run/user/**/policy-secret)"
+      "Edit(./.env.*)"
     ],
     "allow": [
       "Bash(./scripts/*.sh)",
@@ -69,12 +61,31 @@
     ],
     "ask": [
       "Bash(*cleanup-worktrees.sh *--apply*)",
-      "Bash(git tag *)",
+      "Bash(git tag v*)",
+      "Bash(git tag -a*)",
+      "Bash(git tag -s*)",
+      "Bash(git tag -u*)",
+      "Bash(git tag -m*)",
+      "Bash(git tag -F*)",
+      "Bash(git tag -f*)",
+      "Bash(git tag -d*)",
+      "Bash(git tag --annotate*)",
+      "Bash(git tag --sign*)",
+      "Bash(git tag --local-user*)",
+      "Bash(git tag --message*)",
+      "Bash(git tag --file*)",
+      "Bash(git tag --force*)",
+      "Bash(git tag --delete*)",
       "Bash(*git*push*--tags*)",
       "Bash(*push* refs/tags/*)",
       "Bash(*gh pr merge*)",
       "Bash(*git push* main)",
-      "Bash(*git push* main *)"
+      "Bash(*git push* main *)",
+      "Bash(gh release create *)",
+      "Bash(gh release new *)",
+      "Bash(gh release edit *)",
+      "Bash(gh release upload *)",
+      "Bash(gh release delete*)"
     ]
   }
 }

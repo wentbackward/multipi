@@ -1,40 +1,33 @@
 # shellcheck shell=bash
-# classify.sh — the ONE structural classifier of the permission policy (ticket #454).
+# classify.sh — the ONE structural classifier of the permission model (ticket #454).
 #
-# The shims' classification grammar — git mutation verbs (the tag listing/mutation
-# split), push refspec shapes (tag refs, base-branch destinations, wildcards, +force,
-# the bare-name residual), the force-flag set (including short clusters) and the gh
-# action classes (repo delete, pr merge) — lives HERE, once. Every consumer reads the
-# same source, so explain, the block-time aggregation and the shims cannot drift
-# silently on these classes:
+# The structural grammar — git mutation verbs (the tag listing/mutation split), push
+# refspec shapes (tag refs, base-branch destinations, wildcards, +force, the bare-name
+# residual), the force-flag set (including short clusters) and the gh action classes
+# (repo delete, pr merge) — lives HERE, once. It is ADVISORY: it reads a command string
+# and predicts the git/gh classes, and the only consumer renders those predictions as a
+# signal — nothing blocks. (The #468 simplification removed the enforcement shims and
+# the hook's block-time aggregation; this lib survives as the prediction grammar.)
 #
-#   - scripts/policy-shims/git and .../gh SOURCE this lib and call the pc_* functions
-#     (the grammar was extracted from them verbatim — behaviour-preserving);
 #   - scripts/policy.sh explain sources it and renders pc_predict's lines as the
-#     structural-prediction section;
-#   - the hook's block-time aggregation (extension/src/policyhook.ts) spawns the CLI
-#     below and folds the certain predictions into the ask message.
+#     structural-prediction section (PREDICTIONS, never verdicts).
 #
-# The driver-side (shim-layer) aggregation does NOT come through here: the hook layer
-# IS the string evaluator, so the driver predicts it with the evaluator itself
-# (extension/src/policy.ts) — the other layer's own algorithm, no second classifier.
-#
-# Interface (the CLI the non-shell consumers spawn):
+# Interface (the CLI and the sourcing API):
 #   classify.sh predict <command> [base-branch]
 # Prints one TAB-separated line per predicted rule:
 #   <verdict>  <rule-id>  <certain|possible>  <note>
 # verdict is ask|deny (the prediction's class); certainty "possible" marks a class the
-# string layer cannot settle (a bare push name MAY resolve to a tag) — consumers that
-# mint directives ("will ask") use the certain lines only. base-branch defaults to
-# main. Exit codes: 0 rendered (an empty prediction is a valid render); 2 usage.
+# string cannot settle (a bare push name MAY resolve to a tag) — consumers that render
+# "will ask" use the certain lines only. base-branch defaults to main. Exit codes:
+# 0 rendered (an empty prediction is a valid render); 2 usage.
 #
 # Pure bash: builtins and [[ ]] only — no external binaries (the gate may run on a
 # scrubbed PATH). Sourcing this file sets no options and touches no globals beyond the
 # documented PC_* outputs.
 #
-# The PC_* facts set below is read by the CONSUMERS that source this lib (the shims,
-# policy.sh) — the consumer crosses a file, so shellcheck cannot see the use (the
-# SIM_* pattern of policyshim.sh, verbatim): SC2034 is suppressed file-wide on purpose.
+# The PC_* facts set below is read by the CONSUMER that sources this lib (policy.sh):
+# the consumer crosses a file, so shellcheck cannot see the use — SC2034 is suppressed
+# file-wide on purpose.
 # shellcheck disable=SC2034
 
 # pc_git_peel ARGS... — peel git's LEADING global options (the shim's closed value-
@@ -333,18 +326,19 @@ pc_gh_classify() { # pc_gh_classify ARGS...
 }
 
 # pc_predict COMMAND [BASE] — the structural PREDICTION of one command string: the
-# same grammar the shims judge from, read off the string (design §4.2/§9.3: what the
-# shim's own parse proves from argv, the same parse reads from a command string).
+# grammar `policy.sh explain` predicts from, read off the string (design §4.2/§9.3:
+# the structural classes the removed enforcement layers proved from argv, now read
+# as ADVISORY predictions — nothing judges or blocks on them).
 # Prints TAB-separated lines: <verdict> <rule-id> <certain|possible> <note>. Fixed
 # emission order: tag-push, force-push, base-branch (the evaluator's flag order),
 # then the gh classes. Nothing predictable ⇒ no lines.
 #
-# The honest abstentions (design §9.3 — NOT derivable from a string): trusted
-# ancestry (the §5 /proc proof), resolved git targets (rev-parse ground truth),
-# whether a bare push name is a tag or a branch (read "possible", never guessed),
-# what quoting/wrapping/substitution hides. A compound line (`cd x && git …`) and an
-# env-assignment prefix (`FOO=1 git …`) are not top-level git/gh calls: the string
-# layer abstains, exactly as the anchored hook rules do.
+# The honest abstentions (design §9.3 — NOT derivable from a string): resolved git
+# targets (rev-parse ground truth), whether a bare push name is a tag or a branch
+# (read "possible", never guessed), what quoting/wrapping/substitution hides. A
+# compound line (`cd x && git …`) and an env-assignment prefix (`FOO=1 git …`) are
+# not top-level git/gh calls: the string layer abstains on them — it predicts the
+# call the string makes, nothing deeper.
 pc_predict() { # pc_predict COMMAND [BASE]
   local cmd=$1 base=${2:-main}
   [ -n "$cmd" ] || return 0
@@ -402,7 +396,7 @@ pc_predict() { # pc_predict COMMAND [BASE]
     local action
     action=$(pc_gh_classify "${clean[@]:1}")
     case "$action" in
-      repo-delete) printf 'deny\tgh:repo-delete\tcertain\tgh repo delete — dangerous class, never trust-exempt\n' ;;
+      repo-delete) printf 'deny\tgh:repo-delete\tcertain\tgh repo delete — dangerous class, denied in every posture\n' ;;
       pr-merge) printf 'ask\tgh:pr-merge\tcertain\tgh pr merge — merges travel through the train\n' ;;
     esac
   fi

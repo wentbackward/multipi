@@ -58,7 +58,7 @@ the journal by hand.
   `scripts/heavy.sh`. The batch gate runs the full suite once per train.
 - Dependency rule: these modules are pure-node and testable without pi.
   `config.ts`, `state.ts`, `brief.ts`, `stopgate.ts`, `formatter.ts`, `gate.ts`,
-  `merge.ts`, `issues.ts`, `policy.ts`, `approvals.ts`, `liveness.ts`,
+  `merge.ts`, `issues.ts`, `policy.ts`, `liveness.ts`,
   `polish.ts`, `score.ts`, `modelselect.ts`, `stages.ts`, `stageprep.ts`,
   `plan.ts`, `vars.ts`, `sessionpaths.ts`, `vars-cli.ts`, `deps-cli.ts`, `looprules.ts`.
   The prose and decisions modules join them: `extension/src/prose.ts`,
@@ -123,10 +123,10 @@ The default store location sits outside every worktree, the cheap first defence.
 The strong escalation is an OS user without read access to the store:
 a documented escalation, not v1.
 
-Policy shims never accept an interpreted script as the real binary. The
-`MULTIPI_SHIM_REAL_GH` and `MULTIPI_SHIM_REAL_GIT` targets fail closed when
-set but unusable. A killed heavy-slot holder never wedges the queue: a dead or
-ownerless lock is swept at every acquisition.
+The permission classifier is an advisor, not a wall: it reports a posture and the
+agent honours it by judgment; nothing mechanically blocks (SPEC §10). A killed
+heavy-slot holder never wedges the queue: a dead or ownerless lock is swept at
+every acquisition.
 
 Log hygiene: judge evidence and sealed ids stay in the stage's logs. Only the
 `missing` text of unsatisfied scenarios travels back to a role.

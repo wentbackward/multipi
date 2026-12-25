@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, symlinkSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import devloopExtension, { testSeams, resolveWatchScript } from "../../extension/index.ts";
@@ -87,12 +87,11 @@ test("extension registers 7 tools, the full orchestrator hook set and the /devlo
 		assert.ok(tools.includes("devloop_pause"));
 		assert.ok(tools.includes("devloop_overrule"));
 		assert.ok(tools.includes("devloop_dispatch"));
-		// P2: the orchestrator gains the policy tool_call hook and a policy session_start seat
-		// on top of the pre-existing four (the UI session_start remains); P3's shim-PATH arm
-		// is a third session_start seat (the hook set otherwise stays put); #107's
-		// provider tool-name grammar probe adds the fourth session_start seat; #405 adds
-		// the compaction-deferral seat on session_before_compact.
-		assert.deepEqual(hookNames(hooks).sort(), ["agent_before_settle", "message_update", "session_before_compact", "session_shutdown", "session_start", "session_start", "session_start", "session_start", "session_start", "session_tree", "tool_call", "tool_execution_end", "tool_execution_start", "tool_result"]);
+		// #468: the policy enforcer and the shim-PATH arm are REMOVED — the orchestrator
+		// registers no tool_call hook and no policy session_start seat. What remains: the
+		// stop-gate, format-on-edit, liveness, the agent-visibility seats, #107's provider
+		// tool-name grammar probe and #405's compaction-deferral seat.
+		assert.deepEqual(hookNames(hooks).sort(), ["agent_before_settle", "message_update", "session_before_compact", "session_shutdown", "session_start", "session_start", "session_start", "session_tree", "tool_execution_end", "tool_execution_start", "tool_result"]);
 		assert.deepEqual(commands, ["devloop-agents"]);
 	} finally {
 		if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
@@ -276,55 +275,6 @@ test("resolveWatchScript: the module-relative fallback lands in the REPO's scrip
 	} finally { rmSync(empty, { recursive: true, force: true }); }
 });
 
-// --- P2: the policy hook, wired end to end for the orchestrator --------------
-
-test("orchestrator tool_call hook: seeded deny blocks with the exact tripwire text and lands an audit line; session_start records the policy hash", async () => {
-	const fx = makeFixture(JSON.stringify({ ...JSON.parse(BASE_CONFIG) }));
-	const home = path.join(fx.dir, "home");
-	writeFileSync(path.join(fx.repo, "permissions.json"), JSON.stringify({ permissions: { deny: ["Bash(sudo:*)"], ask: [], allow: [] } }));
-	const savedHome = process.env.MULTIPI_HOME;
-	const savedChild = process.env.MULTIPI_CHILD;
-	process.env.MULTIPI_HOME = home;
-	delete process.env.MULTIPI_CHILD;
-	try {
-		await withCwd(fx.repo, async () => {
-			const { hooks } = fakePiLoadOrchestrator();
-			const call = hooks.find((h) => h.name === "tool_call");
-			assert.ok(call, "the orchestrator registers the policy tool_call hook");
-			// Real lifecycle: the session-start seats fire before the first tool call.
-			for (const h of hooks.filter((x) => x.name === "session_start")) {
-				await (h as { fn: (e: unknown, c: unknown) => unknown }).fn({}, { cwd: fx.repo, hasUI: false, mode: "rpc", sessionManager: { getSessionId: () => "sess-idx" } });
-			}
-			const res = (await (call as { fn: (e: unknown, c: unknown) => unknown }).fn(
-				{ toolName: "bash", input: { command: "sudo reboot" } },
-				{ cwd: fx.repo, sessionManager: { getSessionId: () => "sess-idx" } },
-			)) as { block?: boolean; reason?: string } | undefined;
-			assert.equal(res?.block, true);
-			assert.equal(res?.reason, "DENIED Bash(sudo:*): denied by rule: Bash(sudo:*)");
-			// A pass stays a pass.
-			const pass = (await (call as { fn: (e: unknown, c: unknown) => unknown }).fn(
-				{ toolName: "read", input: { path: "src/plain.txt" } },
-				{ cwd: fx.repo, sessionManager: { getSessionId: () => "sess-idx" } },
-			));
-			assert.ok(pass == null || (pass as { block?: boolean }).block !== true, "default posture passes");
-			const log = path.join(home, "proj", "logs", "policy-audit.jsonl");
-			assert.ok(existsSync(log), "the audit log exists under the state dir's logs");
-			const lines = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
-			assert.equal(lines.length, 2, "session-start line + one verdict line");
-			assert.equal(lines[0].event, "policy_session_start");
-			assert.equal(typeof lines[0].policyHash, "string");
-			assert.equal(lines[1].verdict, "deny");
-			assert.equal(lines[1].layer, "hook");
-		});
-	} finally {
-		if (savedHome === undefined) delete process.env.MULTIPI_HOME;
-		else process.env.MULTIPI_HOME = savedHome;
-		if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
-		else process.env.MULTIPI_CHILD = savedChild;
-		fx.cleanup();
-	}
-});
-
 function fakePiLoadOrchestrator() {
 	const { pi, tools, hooks, commands } = fakePi();
 	devloopExtension(pi);
@@ -463,133 +413,6 @@ test("GUARD RULE (spec 2026-12-09 §1.5): a PROJECT role child is guarded; the t
 			assert.equal(loadChild(role, fx.repo).hooks.length, 0, `${role} reads the store: no guard`);
 		}
 	} finally { fx.cleanup(); rmSync(store, { recursive: true }); }
-});
-
-// --- Layer-2 policy shims: the session_start PATH prepend (ticket #41, spec §4-L2) ----------
-
-test("orchestrator session_start prepends the installed policy shims to PATH (idempotent; absent dir ⇒ no-op)", () => {
-	const fx = makeFixture("{}");
-	const saved = process.env.PATH;
-	const savedChild = process.env.MULTIPI_CHILD;
-	delete process.env.MULTIPI_CHILD;
-	const savedHome = process.env.MULTIPI_HOME; // liveness must not write a sidecar into the real home
-	process.env.MULTIPI_HOME = path.join(fx.dir, "home");
-	const shims = path.join(fx.repo, "scripts", "policy-shims");
-	mkdirSync(shims, { recursive: true });
-	try {
-		const { pi, hooks } = fakePi();
-		withCwd(fx.repo, () => devloopExtension(pi));
-		const starts = hooks.filter((h) => h.name === "session_start");
-		const ctx = { cwd: fx.repo, hasUI: false, mode: "rpc" };
-		for (const h of starts) h.fn({}, ctx as never);
-		assert.ok((process.env.PATH ?? "").startsWith(shims + path.delimiter), `PATH must lead with the shims dir, got: ${process.env.PATH}`);
-		const count = () => (process.env.PATH ?? "").split(path.delimiter).filter((e) => e === shims).length;
-		const n = count();
-		assert.equal(n, 1, "prepended exactly once");
-		for (const h of starts) h.fn({}, ctx as never);
-		assert.equal(count(), 1, "a restarted session never prepends twice");
-	} finally {
-		process.env.PATH = saved;
-		if (savedHome === undefined) delete process.env.MULTIPI_HOME;
-		else process.env.MULTIPI_HOME = savedHome;
-		if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
-		else process.env.MULTIPI_CHILD = savedChild;
-		fx.cleanup();
-	}
-});
-
-test("session_start shim PATH idempotency is CANONICAL (round-13 should-fix): an aliased or relative spelling of the shims dir on PATH is not double-prepended", () => {
-	const fx = makeFixture("{}");
-	const saved = process.env.PATH;
-	const savedChild = process.env.MULTIPI_CHILD;
-	delete process.env.MULTIPI_CHILD;
-	const savedHome = process.env.MULTIPI_HOME;
-	process.env.MULTIPI_HOME = path.join(fx.dir, "home");
-	const shims = path.join(fx.repo, "scripts", "policy-shims");
-	mkdirSync(shims, { recursive: true });
-	const real = realpathSync(shims);
-	// A symlink ALIAS of the shims dir: the surface spelling a session of the
-	// symlinked main worktree builds differs from the physical entry an earlier
-	// session already prepended — exact-string compare misses it.
-	const alias = path.join(fx.dir, "shims-alias");
-	symlinkSync(shims, alias);
-	const canon = (p: string): string => { try { return realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
-	// Count shims-dir entries resolving AGAINST fx.repo: that is the root the hook's
-	// own resolution uses while the session cwd is fx.repo (see fire below).
-	const countRepoCanon = (): number => (process.env.PATH ?? "").split(path.delimiter).filter(
-		(e) => e && canon(path.isAbsolute(e) ? e : path.join(fx.repo, e)) === real,
-	).length;
-	const fire = (): void => {
-		const { pi, hooks } = fakePi();
-		// Round-14 test-validity fix: fire the session_start hooks INSIDE withCwd — the
-		// production shape. The hook resolves PATH entries against process.cwd(), so
-		// firing after withCwd restored the runner's cwd made the relative entry
-		// unrecognisable while the same wrong cwd kept the count from seeing the
-		// double-prepend: the old case 2 pinned nothing.
-		withCwd(fx.repo, () => {
-			devloopExtension(pi);
-			const ctx = { cwd: fx.repo, hasUI: false, mode: "rpc" } as never;
-			for (const h of hooks.filter((x) => x.name === "session_start")) h.fn({}, ctx);
-		});
-	};
-	try {
-		// Case 1: a symlink alias of the shims dir already leads PATH (surface A armed it;
-		// this session of surface B must recognise it, not prepend a second entry).
-		process.env.PATH = `${alias}:${saved}`;
-		fire();
-		assert.equal(countRepoCanon(), 1, `the aliased entry must count as the shims dir, got: ${process.env.PATH}`);
-		assert.equal(process.env.PATH, `${alias}:${saved}`, "the alias was recognised — PATH untouched, nothing prepended");
-		// Case 2: a cwd-relative spelling of the shims dir is the same dir too.
-		process.env.PATH = `scripts/policy-shims:${saved}`;
-		fire();
-		assert.equal(countRepoCanon(), 1, `the relative entry must count as the shims dir, got: ${process.env.PATH}`);
-		assert.equal(process.env.PATH, `scripts/policy-shims:${saved}`, "the relative entry was recognised — PATH untouched, nothing prepended");
-	} finally {
-		process.env.PATH = saved;
-		if (savedHome === undefined) delete process.env.MULTIPI_HOME;
-		else process.env.MULTIPI_HOME = savedHome;
-		if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
-		else process.env.MULTIPI_CHILD = savedChild;
-		fx.cleanup();
-		rmSync(alias, { force: true });
-	}
-});
-
-test("session_start with no installed shims leaves PATH untouched (the loop is not armed there)", () => {
-	const fx = makeFixture("{}");
-	const saved = process.env.PATH;
-	const savedChild = process.env.MULTIPI_CHILD;
-	delete process.env.MULTIPI_CHILD;
-	const savedHome = process.env.MULTIPI_HOME;
-	process.env.MULTIPI_HOME = path.join(fx.dir, "home");
-	try {
-		const { pi, hooks } = fakePi();
-		withCwd(fx.repo, () => devloopExtension(pi));
-		for (const h of hooks.filter((x) => x.name === "session_start")) h.fn({}, { cwd: fx.repo, hasUI: false, mode: "rpc" } as never);
-		assert.equal(process.env.PATH, saved, "no shims dir ⇒ PATH unchanged");
-	} finally {
-		process.env.PATH = saved;
-		if (savedHome === undefined) delete process.env.MULTIPI_HOME;
-		else process.env.MULTIPI_HOME = savedHome;
-		if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
-		else process.env.MULTIPI_CHILD = savedChild;
-		fx.cleanup();
-	}
-});
-
-test("a child session never registers the shim PATH (inheritance comes from spawnPi's env spread)", () => {
-	const fx = makeFixture("{}");
-	const saved = process.env.PATH;
-	const shims = path.join(fx.repo, "scripts", "policy-shims");
-	mkdirSync(shims, { recursive: true });
-	try {
-		const { hooks } = loadChild("implementer", fx.repo);
-		assert.equal(hooks.filter((h) => h.name === "session_start").length, 0, "a child registers no session_start at all");
-		assert.equal(process.env.PATH, saved);
-	} finally {
-		process.env.PATH = saved;
-		fx.cleanup();
-	}
 });
 
 // --- provider tool-name grammar probe: the session_start seat (ticket #107) -------
