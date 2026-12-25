@@ -610,10 +610,10 @@ if (cfgErr) {
     fi
   fi
 
-  # --- policy (permission-policy spec §8) ---------------------------------------
+  # --- policy (#468: the classifier is an advisor) --------------------------------
   # Same one-evaluator discipline as the factory report: doctor imports loadPolicy
-  # from policy.ts, so the doctor's "loaded/valid" means exactly what the hook's
-  # loader means — the doctor cannot drift from the hook on what a broken policy is.
+  # from policy.ts, so the doctor's "loaded/valid" means exactly what the classifier's
+  # loader means — the doctor cannot drift from the classifier on what a broken policy is.
   # The MAIN root is passed as the policy root (a checkout may be a linked worktree;
   # the config and permissions.json live in the main tree).
   policy_perm_file="$DL_ROOT/permissions.json"
@@ -652,46 +652,15 @@ process.stdout.write(JSON.stringify({ ok: policy.ok, error: policy.error ?? null
         missing "policy report (node import failed${perr_first:+: $perr_first})"
       else
         if [ "$(json_get ok <<<"$policy_json")" != "true" ]; then
-          # Broken PRESENT file: the hook fails closed (it denies everything non-trusted
-          # while the policy is broken), so doctor names the error AND the repair.
-          missing "policy: $(json_get error <<<"$policy_json") (repair the policy files — while broken the policy FAILS CLOSED and denies everything non-trusted)"
+          # Broken PRESENT file: the classifier fails closed (it reports deny for
+          # everything while the policy is broken), so doctor names the error AND the repair.
+          missing "policy: $(json_get error <<<"$policy_json") (repair the policy files — while broken the classifier FAILS CLOSED and reports deny for everything)"
         else
           p_posture=$(json_get posture <<<"$policy_json")
           if [ "$(json_get hasPermissionsFile <<<"$policy_json")" = "true" ]; then
             ok "policy loaded (posture $p_posture; rules: $(json_get counts.deny <<<"$policy_json") deny, $(json_get counts.ask <<<"$policy_json") ask, $(json_get counts.allow <<<"$policy_json") allow)"
           else
             ok "policy posture $p_posture (knobs only — no permissions.json)"
-          fi
-          # Shim presence: PATH-resolved realpath inside the installed scripts/policy-shims.
-          # Spec §8: an uninstall that removes shims but leaves the policy is a BROKEN
-          # state, not a quiet bypass — MISSING, fail closed.
-          shim_c=$(dl_canonical "$DL_ROOT/scripts/policy-shims")
-          shim_missing=""
-          for bin in git gh; do
-            bin_path=$(command -v "$bin" 2>/dev/null) || { shim_missing=${shim_missing:+$shim_missing, }$bin; continue; }
-            case "$(dl_canonical "$bin_path")" in
-              "$shim_c"/*) ;;
-              *) shim_missing=${shim_missing:+$shim_missing, }$bin ;;
-            esac
-          done
-          if [ -z "$shim_missing" ]; then
-            ok "policy shims on PATH (git, gh)"
-          else
-            missing "policy shims on PATH ($shim_missing) — policy is active but the Layer-2 guarantee is absent (rerun scripts/install.sh)"
-          fi
-          # Token dir (spec §6): phase 1 observes and notes; the 0700/0600 pin lands in
-          # P6, so a loose dir is a NOTE here — observability, not a wall, until then.
-          tok_dir="$DL_STATE/dev-loop-tokens"
-          if [ ! -d "$tok_dir" ]; then
-            optional "policy token dir not created yet ($tok_dir — phase 2)"
-          else
-            tok_mode=$(stat -c %a "$tok_dir" 2>/dev/null)
-            tok_owner=$(stat -c %U "$tok_dir" 2>/dev/null)
-            if [ "$tok_mode" = 700 ] && [ -n "$tok_owner" ] && [ "$tok_owner" = "$(id -un)" ]; then
-              ok "policy token dir ($tok_dir, 0700)"
-            else
-              optional "policy token dir is ${tok_mode:-unreadable} owned by ${tok_owner:-unknown} — 0700 owner-only is the P6 pin ($tok_dir)"
-            fi
           fi
         fi
       fi

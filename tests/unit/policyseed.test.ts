@@ -83,7 +83,7 @@ function ensureSeeded(f: Fixture): void {
 	assert.equal(r.status, 0, `ensureSeeded: seeding the fixture failed: ${r.stdout}${r.stderr}`);
 }
 
-// --- 1. the installer ships the seed; it never arms ------------------------------------
+// --- 1. the installer ships the seed; it never arms; the enforcement machinery is gone ---
 
 test("install.sh ships the seed template into .pi/templates and never writes the target's permissions.json", () => {
 	const f = fixture();
@@ -91,6 +91,21 @@ test("install.sh ships the seed template into .pi/templates and never writes the
 	assert.ok(existsSync(shipped), "the installer must copy the seed into .pi/templates beside devloop.json");
 	assert.deepEqual(readFileSync(shipped), readFileSync(SEED_TEMPLATE), "the shipped seed must be the source template byte-for-byte");
 	assert.ok(!existsSync(path.join(f.repo, "permissions.json")), "install.sh must NEVER write the target's permissions.json — arming stays opt-in");
+});
+
+test("install.sh ships the classifier lib but NOT the removed enforcement machinery (#468)", () => {
+	const f = fixture();
+	// The classifier is the keeper: the structural grammar lib stays for `policy.sh explain`.
+	assert.ok(existsSync(path.join(f.repo, "scripts", "policy-shims", "lib", "classify.sh")), "the classifier lib must still ship");
+	// The token machinery and the shim GATES are removed — the installer must not lay them down.
+	for (const gone of [
+		["scripts", "multipi-approve"],
+		["scripts", "policy-shims", "git"],
+		["scripts", "policy-shims", "gh"],
+		["scripts", "policy-shims", "lib", "policyshim.sh"],
+	]) {
+		assert.ok(!existsSync(path.join(f.repo, ...gone)), `the removed machinery must not ship: ${gone.join("/")}`);
+	}
 });
 
 // --- 2. AC1: the seed lands, the evaluator loads it green, the doctor-leg report renders --
@@ -218,16 +233,17 @@ test("the seed's tag rules ask the mutation verbs and let listings fall through 
 	}
 });
 
-// --- 6. the deny set stays as-is (scope item 1) ------------------------------------------
+// --- 6. the deny set: ordinary rules only; the token-machinery denies are gone ------
 
-test("the seed keeps the battle-tested denies: self-mint, token store, secret and .env", () => {
+test("the seed keeps the battle-tested ordinary denies and carries no token-machinery rules", () => {
 	const f = fixture();
 	ensureSeeded(f);
 	const policy = seededPolicy(f);
 	const bashProbes: Array<[string, string]> = [
-		["scripts/multipi-approve policy:git-tag", "Bash(*multipi-approve*)"],
+		["sudo reboot", "Bash(sudo:*)"],
 		["gh auth token", "Bash(gh auth token:*)"],
 		["gh repo delete org/repo", "Bash(gh repo delete:*)"],
+		["git push --force origin feat", "Bash(*git*push*--force*)"],
 	];
 	for (const [command, ruleId] of bashProbes) {
 		const d = evaluate(policy, { actor: "seed-test", tool: "bash", command });
@@ -240,6 +256,19 @@ test("the seed keeps the battle-tested denies: self-mint, token store, secret an
 		assert.equal(d.ruleId, ruleId, `read ${p}: the deciding deny rule drifted`);
 	};
 	readProbe("./.env", "Read(./.env)");
-	readProbe("~/.multipi/proj/dev-loop-tokens/tok", "Read(~/.multipi/*/dev-loop-tokens/**)");
-	readProbe("~/.multipi/proj/policy-secret", "Read(~/.multipi/*/policy-secret)");
+	// The removal side (#468): the minter, the token store and the signing secret are
+	// GONE — their commands fall to the default posture, no rule id. A resurrected
+	// machinery rule reddens this.
+	const postureProbe = (command: string) => {
+		const d = evaluate(policy, { actor: "seed-test", tool: "bash", command });
+		assert.equal(d.verdict, "allow", `${command}: the removed machinery must carry no rule`);
+		assert.equal(d.ruleId, undefined, `${command}: a posture default carries no rule id`);
+	};
+	postureProbe("scripts/multipi-approve policy:git-tag");
+	const tokRead = evaluate(policy, { actor: "seed-test", tool: "read", paths: ["~/.multipi/proj/dev-loop-tokens/abc.tok"] });
+	assert.equal(tokRead.verdict, "allow", "the token-dir denial is gone with the token store");
+	assert.equal(tokRead.ruleId, undefined);
+	const secretRead = evaluate(policy, { actor: "seed-test", tool: "read", paths: ["~/.multipi/proj/policy-secret"] });
+	assert.equal(secretRead.verdict, "allow", "the secret-file denial is gone with the signing secret");
+	assert.equal(secretRead.ruleId, undefined);
 });

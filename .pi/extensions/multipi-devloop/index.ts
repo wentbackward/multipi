@@ -1,14 +1,13 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import { matchesKey } from "@earendil-works/pi-tui";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as childreg from "./src/childreg.ts";
 import { registerChildProcessGuards } from "./src/child.ts";
 import { isGuardedRole, GUARD_REFUSAL, initGuard, callTouchesStore } from "./src/guard.ts";
-import { createPolicyEnforcer } from "./src/policyhook.ts";
 import { decideCompaction, COMPACTION_HARD_RESERVE } from "./src/compaction.ts";
 import { loadConfig, mainRoot, resolveState, type DevloopConfig } from "./src/config.ts";
 import { changedVar, resolveSessionPaths } from "./src/sessionpaths.ts";
@@ -25,15 +24,9 @@ const DEVLOOP_INSTRUCTIONS = `Manage tickets as a pipeline driven by GitHub issu
  * Orchestrator sessions register the devloop_* control-plane tools and hooks:
  *  - agent_before_settle: the three-way stop gate (red fast check / dirty tree / startable tickets).
  *  - tool_result: format-on-edit after successful write/edit calls.
- *  - tool_call: the permission-policy tripwire (spec 2026-11-09-multipi-permission-policy.md
- *    §4-L1): the pure evaluator, loaded ONCE at extension load (no hot reload), blocks denies
- *    with the tripwire text, asks with the §6 escalation directive, and audits to the state dir
- *    (session-start policy hash, one line per non-default verdict; see src/policyhook.ts).
- *  - session_start: records the session's effective policy hash into the audit log, and
- *    prepends the installed scripts/policy-shims dir to the session PATH (Layer-2, §4-L2):
- *    the model's git/gh calls then run through the policy wrapper. Children never register
- *    either — spawnPi spreads the process env, so a child's bash tools inherit the shims
- *    (and the loop scripts' /proc ancestry carries the §5 identity exemption into theirs).
+ *  - session_start: the liveness sidecar, the agent-visibility seats, the provider
+ *    tool-name grammar probe (#107) and the compaction-deferral seat (#405).
+ *    Children never register
  *  - session_start (the grammar probe, #107): one non-blocking warning line when the
  *    ACTIVE provider is grammar-strict (OpenAI-completions shape) and a registered
  *    control-plane tool name would be rejected — the 400-coming-at-dispatch seen
@@ -47,13 +40,11 @@ const DEVLOOP_INSTRUCTIONS = `Manage tickets as a pipeline driven by GitHub issu
  *    from the session cwd (the house lazy-read pattern).
  * Child sessions (MULTIPI_CHILD) register NOTHING — except a child of a guarded role with the
  * scenario store on, which registers the guard-only mode: exactly ONE block-capable tool_call
- * hook refusing calls that touch the store (spec §3). No tools, no stop-gate, no policy hook
- * either way (P2 scope: the policy hook is the ORCHESTRATOR's; children meet the policy in the
- * P3 shims, where it is meaningful).
+ * hook refusing calls that touch the store (spec §3). No tools, no stop-gate either way.
  * The factory body stays allocation-light: no timers, no processes, no reads at load time —
- * everything is resolved lazily per invocation from the context's cwd. Two load-time readers
- * are the documented exceptions: the guard (it must know the store path BEFORE the first tool
- * call) and the policy enforcer (§8: the effective policy is session-frozen and hashed).
+ * everything is resolved lazily per invocation from the context's cwd. One load-time reader
+ * is the documented exception: the guard (it must know the store path BEFORE the first tool
+ * call).
  */
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -83,7 +74,6 @@ export default function devloopExtension(pi: ExtensionAPI): void {
 	}
 	// When this orchestrator exits, no spawned child tree survives (best-effort; see child.ts).
 	registerChildProcessGuards();
-	registerPolicyShimPath(pi);
 	for (const tool of makeTools(DEVLOOP_INSTRUCTIONS)) {
 		try {
 			pi.registerTool(tool);
@@ -114,7 +104,6 @@ export default function devloopExtension(pi: ExtensionAPI): void {
 	});
 
 	registerAgentVisibility(pi);
-	registerPolicyEnforcer(pi);
 	registerLiveness(pi);
 	registerToolNameProbe(pi);
 
@@ -252,42 +241,6 @@ function ensureTicker(): void {
 }
 
 /**
- * The Layer-2 shim PATH (permission-policy spec §4-L2, ticket #41): ONE string operation at
- * session_start — prepend <main root>/scripts/policy-shims to this process's PATH so every
- * bash tool of the session resolves git/gh through the policy wrapper. Absent dir ⇒ the loop
- * is not installed here ⇒ nothing to arm (and the shims are inert without permissions.json
- * anyway — the installer, not this hook, decides where they live). Idempotent: a restarted
- * session never prepends twice — and the comparison is CANONICAL (round-13 should-fix):
- * a symlinked main worktree spells the same shims dir differently per session, so both
- * sides resolve through symlinks before the contains-check (exact string compare doubled
- * the prepend). Nonexistent PATH entries cannot resolve; they fall back to their
- * resolved/spelled form (safeCanon does not resolve) and simply never match.
- */
-const safeCanon = (p: string): string => {
-	try {
-		return realpathSync(p);
-	} catch {
-		return p;
-	}
-};
-
-function registerPolicyShimPath(pi: ExtensionAPI): void {
-	pi.on("session_start", (_event, ctx: ExtensionContext) => {
-		try {
-			const shims = path.join(mainRoot(ctx.cwd) ?? ctx.cwd, "scripts", "policy-shims");
-			if (!existsSync(shims)) return;
-			const canon = safeCanon(shims);
-			const cur = process.env.PATH ?? "";
-			const alreadyArmed = cur.split(path.delimiter).some((entry) => entry && safeCanon(path.resolve(entry)) === canon);
-			if (alreadyArmed) return;
-			process.env.PATH = `${shims}${path.delimiter}${cur}`;
-		} catch {
-			// PATH bookkeeping must never block the session.
-		}
-	});
-}
-
-/**
  * Guard-only child mode (spec §3): exactly one block-capable tool_call hook that refuses calls
  * naming the scenario store. The store path comes from the child's own committed .devloop.json
  * (no env seam carries it); an unparseable config or unresolvable store path fails closed —
@@ -333,34 +286,6 @@ function registerToolNameProbe(pi: ExtensionAPI): void {
 		} catch {
 			// Advisory surface: the probe must never block a session start.
 		}
-	});
-}
-
-/**
- * P2 (permission-policy spec §4-L1/§8): the orchestrator's policy hook. The policy loads ONCE
- * at extension load from the session's working dir (session-frozen: governance edits ride the
- * ordinary pipeline and become visible on the NEXT session — self-loosening meanwhile shows up
- * as POLICY DRIFT noise on every non-default verdict). Absent policy ⇒ hook inactive (loud
- * one-time warning); broken policy ⇒ active, denying everything (fail closed). Children never
- * reach this seat (the MULTIPI_CHILD branch above returns first).
- */
-function registerPolicyEnforcer(pi: ExtensionAPI): void {
-	const enforcer = createPolicyEnforcer({ root: process.cwd(), actor: "orchestrator" });
-	const sessionIdOf = (ctx: ExtensionContext): string | null => {
-		try {
-			return ctx.sessionManager?.getSessionId?.() ?? null;
-		} catch {
-			return null;
-		}
-	};
-	pi.on("session_start", async (_e, ctx: ExtensionContext) => {
-		enforcer.noteSession(sessionIdOf(ctx));
-	});
-	pi.on("tool_call", async (event, ctx: ExtensionContext) => {
-		if (!enforcer.active) return; // absent policy: everything passes (the load-time warning said so)
-		const name = (event as { toolName?: string }).toolName ?? "";
-		const input = ((event as { input?: unknown }).input ?? {}) as Record<string, unknown>;
-		return enforcer.onToolCall({ toolName: name, input, sessionId: sessionIdOf(ctx) }) ?? undefined;
 	});
 }
 

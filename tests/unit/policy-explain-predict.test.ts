@@ -2,13 +2,16 @@
 // docs/superpowers/specs/2026-12-23-permissions-experience-design.md §4.2, acceptance
 // criterion 1). The section is derived statically from the command string by the ONE
 // classifier source (scripts/policy-shims/lib/classify.sh) and is LABELLED as
-// predictions — never as verdicts. These tests run the real explain over #453's
-// measured command set (imported from tests/measured-command-set.ts) on an armed
-// fixture and pin:
-//   - the string-layer lines stay exactly as they were (the honest labelling),
+// predictions — never as verdicts. #468: the classifier is an ADVISOR — the output
+// carries no trusted-program language (the exemption is removed with the enforcement
+// layers) and states the advisory posture. These tests run the real explain over
+// #453's measured command set (imported from tests/measured-command-set.ts) and pin:
+//   - the echoed command and the rc-0 contract,
 //   - the prediction section carries the expected rule ids with their certainty,
-//   - the trusted-lifting note and the not-derivable note render,
+//   - the advisory framing and the not-derivable note render; no trusted or
+//     exemption language in any spelling,
 //   - a command with nothing predictable says so (never an empty section).
+// The string-layer VERDICTS themselves are pinned by policy-verdicts.test.ts.
 //
 // Offline: the fixture's installer-owned copies, fake-gh never invoked (explain
 // evaluates strings; it executes nothing).
@@ -36,7 +39,7 @@ const ARMED_CONFIG = JSON.stringify({
 	heavy: { slots: 2, poll_seconds: 1 },
 	stop_gate: { require_clean_tree: true, max_blocks: 5 },
 	merge: { method: "squash", delete_branch: true },
-	policy: { posture: "allow", repos: ["self"], secondaries: [], token_ttl_minutes: 10 },
+	policy: { posture: "allow" },
 });
 
 /** One armed fixture for every row (explain is read-only: it evaluates, never executes). */
@@ -80,15 +83,17 @@ for (const row of MEASURED_ROWS) {
 		const fx = armed();
 		const { rc, out } = explain(fx, row.command);
 		assert.equal(rc, 0, `explain renders any verdict at rc 0 (got ${rc}): ${out}`);
-		// The string layer stays exactly as labelled (the existing honest limit line).
 		assert.ok(out.includes(`explain: ${row.command}`), "the echoed command");
-		assert.ok(out.includes(`verdict: ${row.hookVerdict}`), `the string-layer verdict (${row.hookVerdict})`);
-		if (row.hookRule !== "") assert.ok(out.includes(`rule:    ${row.hookRule}`), `the string-layer rule (${row.hookRule})`);
-		// The prediction section: labelled predictions + the two honesty notes.
+		// The prediction section: labelled predictions + the honesty notes.
 		assert.ok(out.includes("structural prediction"), "the section is present and labelled");
 		assert.ok(out.includes("PREDICTIONS, not"), "the section labels itself predictions, not verdicts");
-		assert.ok(out.includes("trusted-program ancestry lifts"), "the trusted-lifting note renders");
-		assert.ok(out.includes("never the tag asks"), "the lifting note keeps the tag carve-out honest");
+		// #468: the classifier is an advisor — the trusted-program exemption is gone,
+		// and the output says the verdict is advisory (nothing blocks). The pin catches
+		// EVERY spelling of exemption wording: "trusted" alone missed the runtime-
+		// visible "trust-exempt" note (review of #468, SHOULD FIX 2).
+		assert.ok(out.includes("advisory"), "the output states the advisory posture");
+		assert.ok(!out.includes("trusted"), "no trusted-program language survives (#468 removal)");
+		assert.ok(!out.includes("exempt"), "no exemption wording survives, any spelling — the runtime-visible phrases are caught too (#468 removal)");
 		assert.ok(out.includes("not derivable from a string"), "the not-derivable note renders");
 		const expect = ROW_PREDICTIONS[row.id] ?? [];
 		for (const [verdict, ruleId, certainty] of expect) {

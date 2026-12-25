@@ -89,21 +89,21 @@ installed repo" below).
 
 ## 6. Permissions (optional)
 
-The dev loop can arm a permission policy for the repo. Arming is opt-in. The installer ships the
+The dev loop can arm a permission model for the repo. Arming is opt-in. The installer ships the
 seed at `.pi/templates/permissions.json`; it never writes the target's `permissions.json`.
 
-The policy has two enforcement layers. The extension hook judges command strings — a best-effort
-tripwire. The policy shims judge the real argv — the layer to trust. Curated deny and ask classes
-guard the dangerous moves; everything else passes under the default posture. An `ask` verdict
-pauses the call. The operator mints a single-use token with `scripts/multipi-approve <rule-id>`;
-the call then retries. A `deny` verdict is absolute — no token lifts a deny.
+The model is an advisor, not a wall. The agent is a trusted partner inside the sandbox; nothing
+mechanically blocks a command. Curated allow/deny/ask rules guard the dangerous moves; everything
+else passes under the default posture. An `ask` verdict pauses the call — the agent asks the
+operator in chat, and their "yes" permits that one instance. A `deny` verdict stops the agent;
+a chat "yes" does not lift it. The audit trail is the chat history.
 
 To arm the repo, run `scripts/policy.sh seed`. It writes `permissions.json` at the repo root.
 It prints every rule class with its one-line reason, then validates the policy and reports the
 verdict, posture and rule counts. Replacing an existing file needs `--force`. The doctor's
 "policy not configured" note points at the same command.
 
-The full model — the rule-id taxonomy, the mint protocol, the preflight playbook and the release
+The full model — the rule classes, the chat-ask protocol, the preflight playbook and the release
 recipes — lives in the permissions skill: `.pi/skills/permissions/SKILL.md`. Ask it to render the
 operator cheat-sheet.
 

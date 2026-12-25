@@ -4,8 +4,8 @@
 # run: a part whose leg count drifts, a manifest entry whose part file is gone, a missing
 # or malformed trailer — each reddens the run. Seeded from observed green runs (the twelve
 # part trials plus the full runner run of 2026-12-17); update a count IN THE SAME CHANGE
-# that adds or removes a leg, and say why in the commit. Totals: 2042 legs
-# = the monolith's 1960 (1950 at 2813789 + 10 from #311/#314) + the scrub restore-
+# that adds or removes a leg, and say why in the commit. The running total stood at
+# 2042 legs = the monolith's 1960 (1950 at 2813789 + 10 from #311/#314) + the scrub restore-
 # verification leg the split adds + 14 git-init legs from #322 + 3 conflict-fixture
 # legs #326 adds to 03-gate-chain + six locale-and-cause legs #310 adds to 01-infra
 # + two dl_first_err tail legs #343 adds to 01-infra + the six #309 legs relocated
@@ -19,13 +19,20 @@
 # banned-word leg #414 drops from 12-gate-ledger-prose-decision with the rule it
 # pinned, plus the five net-delta stacking legs #425 adds to 03-gate-chain.
 # plus the one #456 doctor-hint leg on 04-doctor-policy.
+# #468 (simplify permissions) REMOVES the token-machinery legs: 04-doctor-policy
+# drops the shim/token/audit legs (-46, the policy section recut to the advisor
+# model), 06-doctorfix-permissions drops the P2 tripwire + ask-machinery + wired-hook
+# + hygiene blocks (-60), 07-deps-p3-p5 drops the P3 shim matrix + P5 acceptance
+# replay (-227). 08-liveness is unchanged (363) — its only #468 touch is the seam
+# list dropping the retired MULTIPI_APPROVE_NOW_MS. Net #468 delta: -333 legs.
+# Totals: 1709 legs.
 01-infra 55
 02-heavy 23
 03-gate-chain 383
-04-doctor-policy 212
+04-doctor-policy 166
 05-install-scenario-cleanup 183
-06-doctorfix-permissions 150
-07-deps-p3-p5 244
+06-doctorfix-permissions 90
+07-deps-p3-p5 17
 08-liveness 363
 09-board-holds 140
 10-verify-extension 100

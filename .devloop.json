@@ -49,12 +49,7 @@
     "max_blocks": 5
   },
   "policy": {
-    "posture": "allow",
-    "repos": [
-      "self"
-    ],
-    "secondaries": [],
-    "token_ttl_minutes": 10
+    "posture": "allow"
   },
   "merge": {
     "method": "squash",

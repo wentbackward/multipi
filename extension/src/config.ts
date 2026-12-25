@@ -139,9 +139,6 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"merge.delete_branch",
 	"policy",
 	"policy.posture",
-	"policy.repos",
-	"policy.secondaries",
-	"policy.token_ttl_minutes",
 	"orchestrator",
 	"orchestrator.tool_timeout_minutes",
 	"review",
@@ -189,28 +186,21 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"vars.<name>.file",
 ] as const;
 
-/** Permission-policy posture (permission-policy spec §3): what an UNMATCHED call does. */
+/** Permission-policy posture (#468): what an UNMATCHED command reports. */
 export type PolicyPosture = "allow" | "ask";
 
-/** Permission-policy knobs (permission-policy spec §6/§7.3/§11-P1). The `policy` block of .devloop.json.
- * Rule arrays live in the sibling permissions.json (loaded by extension/src/policy.ts). */
+/** Permission-policy knobs (#468). The `policy` block of .devloop.json. The posture is
+ * the ONLY knob: the token machinery and the structural repo-scope rules are removed,
+ * and their former knobs (repos, secondaries, token_ttl_minutes) are inert data in an
+ * existing config — they parse, never bind. Rule arrays live in the sibling
+ * permissions.json (loaded by extension/src/policy.ts). */
 export interface PolicyConfig {
-	/** Default-allow with curated deny/ask classes (operator-confirmed); "ask" is the strict flip (future). */
+	/** Default-allow with curated deny/ask classes (operator-confirmed); "ask" is the strict flip. */
 	posture: PolicyPosture;
-	/** Repo allowlist: "self" or absolute MAIN-repo ROOTS (spec §7.1) — the parent of the
-	 * .git common dir, i.e. what rev-parse resolves every acting checkout TO. A linked
-	 * WORKTREE path is an inert entry: it parses (it is absolute) but never matches, because
-	 * the evaluator compares resolved main roots against these (schema note, ticket #55). */
-	repos: string[];
-	/** Foreign absolute MAIN-repo ROOTS where a mutation ASKS instead of denying (spec §7.1)
-	 * — the same main-root, not worktree-path, convention as `repos`. */
-	secondaries: string[];
-	/** Ask-token TTL in minutes (spec §6; consumed by the phase-2 mint). */
-	tokenTtlMinutes: number;
 }
 
-/** Confirmed defaults (operator 2026-11-09): default-allow, self-only, no secondaries, 10 min TTL. */
-export const DEFAULT_POLICY: PolicyConfig = { posture: "allow", repos: ["self"], secondaries: [], tokenTtlMinutes: 10 };
+/** Confirmed default (operator 2026-11-09, unchanged by #468): default-allow. */
+export const DEFAULT_POLICY: PolicyConfig = { posture: "allow" };
 
 /** Operating mode preset (dark-factory spec §1); see scenariosOn for the defaults it sets. */
 export type FactoryMode = "collaborative" | "dark";
@@ -536,27 +526,13 @@ function bool(v: unknown, d: boolean): boolean {
 	return typeof v === "boolean" ? v : d;
 }
 
-/** Parse the `policy` block (permission-policy spec §11-P1). Absent ⇒ confirmed defaults.
- * Garbage posture coerces to the default (config-layer discipline, cf. factory); a repos list
- * with ANY untrusted entry (not "self", not an absolute path) invalidates the whole list to
- * ["self"] — widening the allowlist is a fail-closed direction, not a per-entry filter.
- * secondaries keep only absolute paths (dropping an entry can only tighten). */
+/** Parse the `policy` block (#468). Absent ⇒ the default posture. Garbage posture coerces
+ * to the default (config-layer discipline, cf. factory). The removed knobs (repos,
+ * secondaries, token_ttl_minutes) are inert data: an existing config keeps loading, the
+ * keys never bind. */
 export function parsePolicyBlock(raw: unknown): PolicyConfig {
 	const o = (typeof raw === "object" && raw !== null && !Array.isArray(raw)) ? (raw as Record<string, unknown>) : {};
-	const reposRaw = Array.isArray(o.repos) ? o.repos : null;
-	let repos: string[];
-	if (reposRaw === null || reposRaw.length === 0) {
-		repos = ["self"];
-	} else if (reposRaw.every((r) => r === "self" || (typeof r === "string" && r.startsWith("/")))) {
-		repos = [...new Set(reposRaw as string[])];
-	} else {
-		repos = ["self"]; // one untrusted entry ⇒ the list is untrusted ⇒ self-only (fail closed)
-	}
-	const secondaries = Array.isArray(o.secondaries)
-		? [...new Set(o.secondaries.filter((s): s is string => typeof s === "string" && s.startsWith("/")))]
-		: [];
-	const ttl = typeof o.token_ttl_minutes === "number" && Number.isFinite(o.token_ttl_minutes) && o.token_ttl_minutes > 0 ? o.token_ttl_minutes : 10;
-	return { posture: o.posture === "ask" ? "ask" : "allow", repos, secondaries, tokenTtlMinutes: ttl };
+	return { posture: o.posture === "ask" ? "ask" : "allow" };
 }
 
 /** Parse the `review` block (ticket #105). Absent block or absent key ⇒ the default, silently

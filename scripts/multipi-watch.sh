@@ -176,8 +176,8 @@
 #                             the other runtime thresholds)
 #   MULTIPI_STATUS_STALE_MS   integer ms; the stale bound (default 120000; wedge = 5×)
 #   MULTIPI_WATCH_NOW_MS      integer epoch-ms (canonical decimal — a leading zero is
-#                             refused, never read as octal); the issuing clock (same pattern as
-#                             MULTIPI_APPROVE_NOW_MS) — tests drive wake choice without sleeping
+#                             refused, never read as octal); the issuing clock — tests
+#                             drive wake choice without sleeping
 #   MULTIPI_WAKE_INBOX_TTL_MS integer ms; the wake-inbox TTL — an intent no session ever
 #                             consumed is expired by the sweep (default 86400000 = 24h;
 #                             malformed ⇒ silent default, the runtime-threshold posture)

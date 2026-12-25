@@ -18,15 +18,7 @@
       "Read(./.env)",
       "Edit(./.env)",
       "Read(./.env.*)",
-      "Edit(./.env.*)",
-      "Read(~/.multipi/*/dev-loop-tokens/**)",
-      "Edit(~/.multipi/*/dev-loop-tokens/**)",
-      "Read(/run/user/**/dev-loop-tokens/**)",
-      "Bash(*multipi-approve*)",
-      "Read(~/.multipi/*/policy-secret)",
-      "Edit(~/.multipi/*/policy-secret)",
-      "Read(/run/user/**/policy-secret)",
-      "Edit(/run/user/**/policy-secret)"
+      "Edit(./.env.*)"
     ],
     "allow": [
       "Bash(./scripts/*.sh)",

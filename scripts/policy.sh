@@ -1,42 +1,32 @@
 #!/usr/bin/env bash
-# policy.sh — the operator-facing surface of the permission policy (spec
-# 2026-11-09-multipi-permission-policy.md §8). ONE EVALUATOR: every
-# evaluator-using subcommand (show, explain — audit tails the log, it never
-# invokes the evaluator) imports loadPolicy/evaluate from the extension's
-# policy.ts (the doctor's same candidates), so what you see here is what the
-# hook decides. The policy is read from the MAIN worktree root — a checkout
-# may be a linked worktree, and the config plus permissions.json live in the
-# main tree.
+# policy.sh — the operator-facing surface of the permission policy (#468).
+# The policy is an ADVISORY model: the classifier reports the posture (allow/deny/ask
+# + the deciding rule) for a command; nothing blocks. The agent honors the reported
+# posture by judgment; the audit trail is the chat history.
 #
-#   policy.sh show             render the EFFECTIVE policy: load state, knobs,
+# ONE EVALUATOR: every evaluator-using subcommand (show, explain) imports
+# loadPolicy/evaluate from the extension's policy.ts (the doctor's same candidates),
+# so what you see here is what the classifier reports. The policy is read from the
+# MAIN worktree root — a checkout may be a linked worktree, and the config plus
+# permissions.json live in the main tree.
+#
+#   policy.sh show             render the EFFECTIVE policy: load state, posture,
 #                              the computed additionalDirectories, rules grouped
 #                              by verdict. A BROKEN (UNUSABLE) policy renders
 #                              the error and its fail-closed state — exit 0,
 #                              because reporting a broken policy is the job.
 #   policy.sh explain CMD...   dry-run a command through the evaluator (the
-#                              tripwire made interactive): verdict + rule id +
+#                              classifier made interactive): verdict + rule id +
 #                              reason, exit 0 for ANY verdict (a report, not an
 #                              action). Honest limit: the string layer only —
-#                              no trusted-program ancestry, no resolved git
-#                              targets (say so in the render; a real call also
-#                              reaches the Layer-2 shims). A structural-
+#                              quoting, wrapping and substitution can hide what
+#                              runs (say so in the render). A structural-
 #                              prediction section follows (ticket #454): the
-#                              shims' own grammar (scripts/policy-shims/lib/
+#                              classifier grammar (scripts/policy-shims/lib/
 #                              classify.sh — the ONE classifier source) read off
-#                              the command string, labelled PREDICTIONS with the
-#                              trusted-lifting note. It degrades to a named note;
-#                              the exit code never changes (a report, not an
-#                              action).
-#   policy.sh audit [--since S]  tail the audit log (<state>/logs/policy-audit.jsonl):
-#                              the LAST $AUDIT_TAIL lines, in file order, printed
-#                              verbatim (the writer bounds and sanitizes each line,
-#                              the reader never alters it). --since S keeps only
-#                              lines whose ts is within S seconds of now (S is a
-#                              positive integer, a trailing "s" is accepted:
-#                              --since 60 and --since 60s). ts may be ISO-8601 or
-#                              epoch (seconds or milliseconds); an UNPARSEABLE or
-#                              MISSING ts is KEPT — the reader never drops evidence.
-#                              Absent log: a named note, exit 0.
+#                              the command string, labelled PREDICTIONS. It
+#                              degrades to a named note; the exit code never
+#                              changes (a report, not an action).
 #   policy.sh seed [--force]   OPT-IN arming (permissions-experience design §4.3):
 #                              write the seed template to the repo root's
 #                              permissions.json. The template resolves the installed
@@ -65,11 +55,8 @@ scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib/common.sh
 . "$scripts_dir/lib/common.sh"
 
-# Bounded output: no more than the newest N lines are ever printed.
-AUDIT_TAIL=50
-
 usage() {
-  echo "usage: policy.sh show | explain <command...> | audit [--since <seconds>] | seed [--force]" >&2
+  echo "usage: policy.sh show | explain <command...> | seed [--force]" >&2
   exit 2
 }
 
@@ -121,53 +108,22 @@ process.stdout.write(JSON.stringify(out));
   return 0
 }
 
-# audit_ts_epoch LINE → epoch seconds on stdout, EMPTY when unparseable (the caller
-# treats empty as "keep the line" — evidence is never dropped by the reader).
-audit_ts_epoch() {
-  local ts iso_shape
-  ts=$(json_get ts <<<"$1")
-  [ -n "$ts" ] || return 0
-  case $ts in
-    ''|*[!0-9]*) ;; # not all digits: try ISO below
-    *)
-      # 13+ digits = epoch milliseconds, fewer = epoch seconds.
-      if [ "${#ts}" -ge 13 ]; then echo $(( 10#${ts:0:13} / 1000 )); else echo $(( 10#$ts )); fi
-      return 0
-      ;;
-  esac
-  # ISO-8601: only a FULL date+time shape reaches date. A bare time ("12:00") or a
-  # bare date parses on GNU `date -d` (as today) and is rejected by BSD — a
-  # platform coin-flip on malformed ts — and a free-form date -d would happily
-  # parse relative phrases like "30 seconds" as a timestamp. The writer emits
-  # full-second Z stamps; an offset (±HH:MM) is accepted as ISO. Anything else
-  # stays "unparseable" — the line is kept (evidence is never dropped).
-  iso_shape='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[-+][0-9]{2}:?[0-9]{2})?$'
-  [[ $ts =~ $iso_shape ]] || return 0
-  # GNU date first, then the BSD/macOS spelling.
-  date -u -d "$ts" +%s 2>/dev/null && return 0
-  date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$ts" +%s 2>/dev/null && return 0
-  return 0
-}
-
 cmd_show() {
   [ $# -eq 0 ] || usage
   run_eval show || exit 1
   if [ "$(json_get ok <<<"$EVAL_JSON")" != "true" ]; then
     echo "policy: UNUSABLE — $(json_get error <<<"$EVAL_JSON")"
-    echo "the hook is FAILING CLOSED: every non-trusted call is denied until the policy files are repaired"
+    echo "the classifier FAILS CLOSED: every command reports deny until the policy files are repaired"
     return 0
   fi
   local posture
   posture=$(json_get config.posture <<<"$EVAL_JSON")
   echo "policy: loaded (root $DL_ROOT)"
   if [ "$posture" = "allow" ]; then
-    echo "posture:         allow — unmatched calls pass"
+    echo "posture:         allow — unmatched commands report allow"
   else
-    echo "posture:         ask — unmatched calls escalate"
+    echo "posture:         ask — unmatched commands report ask"
   fi
-  echo "repos:           $(json_get config.repos <<<"$EVAL_JSON")"
-  echo "secondaries:     $(json_get config.secondaries <<<"$EVAL_JSON")"
-  echo "token ttl:       $(json_get config.tokenTtlMinutes <<<"$EVAL_JSON") minutes"
   # Computed, not hand-maintained (spec §2): the SAME dl_* helpers the loop itself
   # uses resolve these, so the render cannot drift from reality.
   echo "additionalDirectories (computed from .devloop.json):"
@@ -201,7 +157,7 @@ cmd_explain() {
   echo "verdict: $verdict"
   if [ -n "$rid" ]; then echo "rule:    $rid"; else echo "rule:    (none — posture default)"; fi
   echo "reason:  $reason"
-  echo "(string layer only — no trusted-program ancestry or resolved git targets; a real call also reaches the shims)"
+  echo "(advisory — the classifier reports the posture; nothing blocks. The string layer sees the command as written: quoting, wrapping or substitution can hide what runs.)"
   # Structural prediction (ticket #454; design §4.2): the SAME grammar the shims judge
   # from — lib/classify.sh, the ONE classifier source — read off the command string.
   # Labelled PREDICTIONS, never verdicts. A missing classifier degrades to a named
@@ -225,55 +181,8 @@ cmd_explain() {
     if [ "$found" = 0 ]; then
       echo "  (nothing statically predictable in this command string)"
     fi
-    echo "  trusted-program ancestry lifts the policy:base-branch and policy:force-push denials and the gh:pr-merge ask — never the tag asks. This context proves no ancestry: the predictions stand as untrusted."
-    echo "  not derivable from a string: trusted ancestry · resolved git targets · whether a bare push name is a tag or a branch · what quoting or wrapping hides"
+    echo "  not derivable from a string: resolved git targets · whether a bare push name is a tag or a branch · what quoting or wrapping hides"
   fi
-}
-
-cmd_audit() {
-  local since="" log cutoff="" line ts_epoch
-  while [ $# -gt 0 ]; do
-    case $1 in
-      --since)
-        [ $# -ge 2 ] || usage
-        since=$2
-        shift 2
-        ;;
-      *) usage ;;
-    esac
-  done
-  if [ -n "$since" ]; then
-    # Positive integer seconds; a trailing s/S is accepted (the "60s" spelling).
-    case $since in
-      '' | *[!0-9sS]*) usage ;;
-    esac
-    since=${since//[Ss]/s} # lowercase any stray capital, then strip one trailing s
-    since=${since%s}
-    case $since in
-      '' | *[!0-9]*) usage ;;
-    esac
-    since=$(( 10#$since )) # decimal: a leading-zero value must not hit octal math
-    [ "$since" -gt 0 ] || usage # "positive integer" — a 0-second window is meaningless
-  fi
-  log="$(dl_logs_dir)/policy-audit.jsonl"
-  if [ ! -f "$log" ]; then
-    echo "audit: no events recorded yet ($log absent)"
-    return 0
-  fi
-  # No --since ⇒ no time filter at all (cutoff stays empty, every parseable ts passes).
-  if [ -n "$since" ]; then
-    cutoff=$(( $(date +%s) - since ))
-  fi
-  while IFS= read -r line || [ -n "$line" ]; do
-    ts_epoch=$(audit_ts_epoch "$line")
-    if [ -z "$ts_epoch" ]; then
-      printf '%s\n' "$line" # unparseable/missing ts: KEPT (the reader never drops evidence)
-    elif [ -n "$cutoff" ] && [ "$ts_epoch" -lt "$cutoff" ]; then
-      : # older than --since: dropped
-    else
-      printf '%s\n' "$line"
-    fi
-  done <"$log" | tail -n "$AUDIT_TAIL"
 }
 
 # cmd_seed — opt-in arming (design §4.3). The class reasons live HERE and in the
@@ -332,9 +241,9 @@ cmd_seed() {
     n=$(json_len "rulesByClass.$cls" <<<"$EVAL_JSON")
     [ "$n" -gt 0 ] || continue # only the classes PRESENT in the seed are listed
     case $cls in
-      deny) echo "  deny ($n rules) — absolute refusals; no approval token lifts a deny (sudo, force-push, repo delete, secret stores, .env files, self-mint)" ;;
-      ask) echo "  ask ($n rules) — mutations that wait for an operator mint (tag changes, tag pushes, PR merges, releases, base-branch pushes)" ;;
-      allow) echo "  allow ($n rules) — routine loop and git commands pass silently; no operator interruption" ;;
+      deny) echo "  deny ($n rules) — ordinary refusals; a chat yes does not lift a deny, only a settings change does (sudo, force-push, repo delete, secret stores, .env files)" ;;
+      ask) echo "  ask ($n rules) — mutations that pause for the operator's chat yes (tag changes, tag pushes, PR merges, releases, base-branch pushes)" ;;
+      allow) echo "  allow ($n rules) — routine loop and git commands the agent does without asking" ;;
     esac
   done
   # The doctor-leg report: the same verdict, posture and counts the doctor's policy
@@ -348,7 +257,6 @@ shift
 case $sub in
   show) cmd_show "$@" ;;
   explain) cmd_explain "$@" ;;
-  audit) cmd_audit "$@" ;;
   seed) cmd_seed "$@" ;;
   *) usage ;;
 esac

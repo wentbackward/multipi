@@ -1,22 +1,23 @@
 // Structural prediction over the command string (ticket #454; design
 // docs/superpowers/specs/2026-12-23-permissions-experience-design.md §4.2).
 //
-// The ONE classifier source is scripts/policy-shims/lib/classify.sh — the shims' own
-// grammar for mutation verbs, refspec shapes, force flags and gh action classes,
-// extracted so explain and the block-time aggregation reuse it (no second copy).
-// These tests drive its CLI (`classify.sh predict <command> [base]`) and pin:
+// The ONE classifier source is scripts/policy-shims/lib/classify.sh — the grammar
+// for mutation verbs, refspec shapes, force flags and gh action classes. #468:
+// the enforcement shims are removed; the lib survives as the ADVISOR's grammar,
+// sourced by `policy.sh explain`. These tests drive its CLI
+// (`classify.sh predict <command> [base]`) and pin:
 //   1. the prediction pairs over #453's MEASURED command set (imported, not copied),
-//   2. the drift pin: every measured STRUCTURAL shim verdict appears among the
-//      certain predictions — the classifier cannot silently drift from the shim,
+//   2. the drift pin: every measured structural verdict appears among the
+//      certain predictions — the classifier cannot silently drift from the measured
+//      table,
 //   3. the edge cases the measured set does not reach (quote stripping, clusters,
-//      +refspec, abstentions: compounds, env prefixes, HEAD, bare push, help),
-//   4. the one-source structure: both shims classify through the lib, not inline.
+//      +refspec, abstentions: compounds, env prefixes, HEAD, bare push, help).
 //
 // Offline: bash only, no git/gh invoked (the classifier is a pure string parse).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MEASURED_ROWS } from "../measured-command-set.ts";
@@ -71,17 +72,17 @@ for (const row of MEASURED_ROWS) {
 
 // --- 2. the drift pin --------------------------------------------------------------------------
 
-test("drift pin: the certain predictions carry every measured structural shim verdict (#453's table)", () => {
-	// The shim's measured verdicts are pinned by policy-verdicts.test.ts against the SAME
-	// rows. This pin ties the classifier to them: any grammar drift (a verb lost, a refspec
-	// shape missed, a force flag uncounted) reddens here even if a hand-edited expectation
-	// below were moved along with it.
+test("drift pin: the certain predictions carry every measured structural verdict (#453's table)", () => {
+	// The measured verdicts are the #453 table in tests/measured-command-set.ts. This
+	// pin ties the classifier to them: any grammar drift (a verb lost, a refspec
+	// shape missed, a force flag uncounted) reddens here even if a hand-edited
+	// expectation below were moved along with it.
 	for (const row of MEASURED_ROWS) {
 		if (row.shimRule === "") continue; // posture rows: nothing structural was measured
 		const got = predict(row.command).filter((p) => p.certainty === "certain");
 		assert.ok(
 			got.some((p) => p.verdict === row.shimVerdict && p.ruleId === row.shimRule),
-			`row "${row.id}": the shim measured ${row.shimVerdict} ${row.shimRule}; certain predictions: ${fmt(got)}`,
+			`row "${row.id}": the table measured ${row.shimVerdict} ${row.shimRule}; certain predictions: ${fmt(got)}`,
 		);
 	}
 });
@@ -122,25 +123,3 @@ for (const e of EDGES) {
 		assert.deepEqual(predict(e.command, e.base ?? "main"), e.expect);
 	});
 }
-
-// --- 4. the one-source structure ------------------------------------------------------------------
-
-test("one source: both shims classify through lib/classify.sh, never an inline copy", () => {
-	// White-box structural pin (precedent: the policydriver loadConfig-count pin). The
-	// behavioural tests above pin WHAT the classifier decides; they cannot see WHICH
-	// engine the shims run. If a shim re-inlined the grammar, two sources would coexist
-	// and drift silently — the exact failure the ticket forbids ("one source for the
-	// mutation/refspec/force classes"). The pin asserts the wiring, nothing else.
-	const lib = readFileSync(CLASSIFY, "utf8");
-	for (const fn of ["pc_git_peel()", "pc_tag_mutation()", "pc_push_facts()", "pc_gh_classify()", "pc_predict()"]) {
-		assert.ok(lib.includes(fn), `classify.sh must define ${fn}`);
-	}
-	const git = readFileSync(path.join(ROOT, "scripts", "policy-shims", "git"), "utf8");
-	assert.ok(git.includes("lib/classify.sh"), "the git shim must source the shared classifier");
-	for (const fn of ["pc_git_peel", "pc_tag_mutation", "pc_push_facts"]) {
-		assert.ok(git.includes(fn), `the git shim must call ${fn} (the shared grammar, not a copy)`);
-	}
-	const gh = readFileSync(path.join(ROOT, "scripts", "policy-shims", "gh"), "utf8");
-	assert.ok(gh.includes("lib/classify.sh"), "the gh shim must source the shared classifier");
-	assert.ok(gh.includes("pc_gh_classify"), "the gh shim must call pc_gh_classify (the shared grammar, not a copy)");
-});
