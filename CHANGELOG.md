@@ -319,3 +319,48 @@ scenario.
    rules. `templates/LOOP-RULES.md` is the installer source.
 3. Read `skills/permissions/SKILL.md` before any ask-class action. The skill
    installs with the loop and mirrors to `.pi/skills/`.
+
+## 0.3.1 (2026-12-25)
+
+### The permission model becomes an advisor: the token machinery is removed (#468)
+
+The permission model is now an advisor, not a wall. The agent is a trusted
+partner inside the sandbox. The classifier reports a verdict. The agent honours
+it by judgment. Nothing mechanically blocks a command.
+
+- **The token machinery is gone whole.** The `multipi-approve` minter CLI, the
+  HMAC ask-tokens and the token store, the consumption path that spent them,
+  the `git`/`gh` enforcement shims, the policy audit-log writer, the approvals
+  module and the policy-hook driver are all removed. The 2026-11-09
+  separation-of-duties spec is paused: its per-role OS users and secure audit
+  log were never built, so mechanical enforcement had no ground to stand on.
+- **One operator-edited policy file.** Three rule classes — allow, deny, ask —
+  live in `permissions.json`. A deny survives a chat "yes"; only a settings
+  change lifts it. An ask asks the operator in chat. Their "yes" permits that
+  one instance.
+- **The deterministic advisor.** `extension/src/policy.ts` evaluates the command
+  string: deny > ask > allow. An unusable policy fails closed.
+  `scripts/policy.sh explain` renders the verdict, the rule id and the reason.
+  The exit code never blocks — a report, not an action. The structural grammar
+  (`scripts/policy-shims/lib/classify.sh`) feeds the PREDICTIONS section.
+- **`policy.posture` is the only live policy key.** The retired keys
+  (`policy.repos`, `policy.secondaries`, `policy.token_ttl_minutes`) parse as
+  inert data in existing configs and are never read.
+- **The chat is the audit trail.** The policy audit log is removed. An ask and
+  the operator's answer live in the conversation.
+- **The former §7 incident rules are a recorded absorbed deviation.**
+  Foreign-repo mutation, inference-is-not-a-source and the repo allowlist
+  depended on the removed target-resolution machinery. The sandbox boundary and
+  operator trust guard that accident class. A corrupt policy still fails closed.
+  The record lives in `docs/DECISIONS.md`.
+
+**If your project runs this loop:**
+
+1. Re-run `scripts/install.sh <repo>` to pick up the new extension, the
+   permissions skill and the new seed. Arming stays opt-in; the installer never
+   writes your `permissions.json`.
+2. Delete the stale `scripts/policy-shims/git` and `scripts/policy-shims/gh`
+   wrappers if your install carries them. The verdict-brain they consulted is
+   gone. The gate scrubs a stale shim dir from PATH meanwhile.
+3. The seed is the only example now: `docs/permission-example.json` is removed.
+   Compare your `permissions.json` with `.pi/templates/permissions.json`.
