@@ -15,10 +15,10 @@ import { DEFAULT_DECISION_WORDS } from "../../extension/src/config.ts";
 import { countReportWords } from "../../extension/src/prose.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const RELEASE = "0.3.0";
-const RELEASE_HEADING = `## ${RELEASE} (2026-12-24)`;
+const RELEASE = "0.3.1";
+const RELEASE_HEADING = `## ${RELEASE} (2026-12-25)`;
 
-test("package.json and package-lock.json both parse to release version 0.3.0", () => {
+test("package.json and package-lock.json both parse to release version 0.3.1", () => {
 	const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
 	const lock = JSON.parse(readFileSync(path.join(ROOT, "package-lock.json"), "utf8"));
 	assert.equal(pkg.version, RELEASE, "package.json version");
@@ -26,46 +26,57 @@ test("package.json and package-lock.json both parse to release version 0.3.0", (
 	assert.equal(lock.packages[""].version, RELEASE, "package-lock.json root package version");
 });
 
-test("CHANGELOG.md carries the 0.3.0 section newest-last, after the 0.2.0 section", () => {
+test("CHANGELOG.md carries the 0.3.1 section newest-last, after the 0.2.0 and 0.3.0 sections", () => {
 	const lines = readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8").split("\n");
 	const versionHeadings = lines
 		.map((text, index) => ({ text, index }))
 		.filter(({ text }) => /^## \d+\.\d+\.\d+ /.test(text));
-	assert.ok(versionHeadings.length >= 2, "the changelog carries the 0.2.0 and 0.3.0 sections");
+	assert.ok(versionHeadings.length >= 3, "the changelog carries the 0.2.0, 0.3.0 and 0.3.1 sections");
 	assert.equal(
 		versionHeadings[versionHeadings.length - 1].text,
 		RELEASE_HEADING,
-		"the newest (last) version section is the release heading — the file is newest last",
+		"the newest (last) version section is the 0.3.1 release heading — the file is newest last",
 	);
 	assert.ok(
 		versionHeadings.some(({ text }) => text === "## 0.2.0 (2026-12-22)"),
 		"the 0.2.0 section stays in place",
 	);
+	assert.ok(
+		versionHeadings.some(({ text }) => text === "## 0.3.0 (2026-12-24)"),
+		"the 0.3.0 section stays in place",
+	);
+	// The 0.3.0 subsections persist above 0.3.1; the pins guard that history stays readable.
 	const changelog = lines.join("\n");
 	assert.ok(
 		changelog.includes("### The permissions experience: measured, predictable, armable, grantable (#453–#458)"),
-		"the permissions-experience subsection of the draft is present",
+		"the permissions-experience subsection of 0.3.0 stays in place",
 	);
 	assert.ok(
 		changelog.includes("### Escalation rules: the absorb-or-block filter (#452)"),
-		"the escalation-filter subsection of the draft is present",
+		"the escalation-filter subsection of 0.3.0 stays in place",
 	);
 });
 
-test("the decisions journal carries the #466 lane-deviation record in journal grammar, within the word budget", () => {
+test("the decisions journal carries the #466 and #470 release-ticket lane-deviation records in journal grammar, within the word budget", () => {
 	const journal = readFileSync(path.join(ROOT, "docs", "DECISIONS.md"), "utf8");
-	const entries = journal
-		.split("\n")
-		.filter((line) => /^- \d{4}-\d{2}-\d{2} — #466 /.test(line));
-	assert.ok(entries.length >= 1, "the journal carries the #466 record(s)");
-	// The lane-deviation record is the ticket-mandated entry. Its opening fragment is
-	// a stable pin: the journal is append-only, so the line never changes.
-	const lane = entries.filter((line) => line.includes("The 0.3.0 release rides a ticket branch"));
-	assert.equal(lane.length, 1, "the lane-deviation record is present exactly once");
-	for (const line of entries) {
-		assert.ok(
-			countReportWords(line) <= DEFAULT_DECISION_WORDS,
-			`every #466 entry sits within the ${DEFAULT_DECISION_WORDS}-word budget`,
-		);
+	const lanes: [string, string][] = [
+		["466", "The 0.3.0 release rides a ticket branch"],
+		["470", "The 0.3.1 release rides a ticket branch"],
+	];
+	for (const [ticket, fragment] of lanes) {
+		const entries = journal
+			.split("\n")
+			.filter((line) => new RegExp(`^- \\d{4}-\\d{2}-\\d{2} — #${ticket} `).test(line));
+		assert.ok(entries.length >= 1, `the journal carries the #${ticket} record(s)`);
+		// The lane-deviation record is the ticket-mandated entry. Its opening fragment is
+		// a stable pin: the journal is append-only, so the line never changes.
+		const lane = entries.filter((line) => line.includes(fragment));
+		assert.equal(lane.length, 1, `the #${ticket} lane-deviation record is present exactly once`);
+		for (const line of entries) {
+			assert.ok(
+				countReportWords(line) <= DEFAULT_DECISION_WORDS,
+				`every #${ticket} entry sits within the ${DEFAULT_DECISION_WORDS}-word budget`,
+			);
+		}
 	}
 });
