@@ -13,7 +13,7 @@ import { readPlanRecord, type PlanRecord } from "../../extension/src/plan.ts";
 import { loadConfig } from "../../extension/src/config.ts";
 import { resolveSessionPaths } from "../../extension/src/sessionpaths.ts";
 import { loadState as loadLiveness, writeState as writeLiveness } from "../../extension/src/liveness.ts";
-import { readGatePipeline } from "../../extension/src/stopgate.ts";
+import { readGatePipeline, clauseKey } from "../../extension/src/stopgate.ts";
 import { issueComments, issueLabels } from "../../extension/src/issues.ts";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -26,6 +26,12 @@ function setupEnv(fx: ReturnType<typeof makeFixture>) {
 	const bin = path.join(fx.dir, "bin");
 	mkdirSync(bin, { recursive: true });
 	execFileSync("ln", ["-sf", path.join(ROOT, "tests", "fake-gh"), path.join(bin, "gh")]);
+	// Hermetic: the test runner stands in for the "orchestrator" — the loop child's env
+	// markers (MULTIPI_CHILD=1 / MULTIPI_CHILD_ROLE) must never leak in from the process
+	// running the suite (an implementer child runs these very tests). The stop gate's
+	// orchestrator-only guard (#472) reads them at the settle boundary.
+	delete process.env.MULTIPI_CHILD;
+	delete process.env.MULTIPI_CHILD_ROLE;
 	process.env.MULTIPI_HOME = path.join(fx.dir, "home");
 	process.env.MULTIPI_LOCK_DIR = path.join(fx.dir, "locks");
 	process.env.FAKE_GH_DIR = path.join(fx.dir, "gh");
@@ -1514,6 +1520,98 @@ test("stop gate cycle: a declared hold settles the session; the blocker's termin
 	} finally { fx.cleanup(); }
 });
 
+// --- #472: the stop gate is orchestrator-only; identical nudges are interval-spaced ---
+
+/** The stop gate's last-fire stamp file (ticket #472) in the fixture's git common dir. */
+function firesFileIn(fx: ReturnType<typeof makeFixture>): string {
+	const p = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: fx.repo, stdio: "pipe" }).toString().trim();
+	return path.join(path.isAbsolute(p) ? p : path.join(fx.repo, p), "devloop-stop-fires");
+}
+
+test("stop gate (#472): a child session settles freely — the loop gate is orchestrator-only", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const n = createIssue(fx, "Gated ticket");
+		execFileSync("gh", ["issue", "edit", String(n), "--add-label", "dl/gated"], { cwd: fx.repo, stdio: "pipe" });
+		// A child session — either marker — settles freely, with the dl/gated work on the board.
+		const savedRole = process.env.MULTIPI_CHILD_ROLE;
+		const savedChild = process.env.MULTIPI_CHILD;
+		try {
+			process.env.MULTIPI_CHILD_ROLE = "implementer";
+			assert.equal(await evaluateSettle(ctx.cwd), undefined, "MULTIPI_CHILD_ROLE: the child settles");
+			delete process.env.MULTIPI_CHILD_ROLE;
+			process.env.MULTIPI_CHILD = "1";
+			assert.equal(await evaluateSettle(ctx.cwd), undefined, "MULTIPI_CHILD=1: the child settles");
+		} finally {
+			if (savedRole === undefined) delete process.env.MULTIPI_CHILD_ROLE;
+			else process.env.MULTIPI_CHILD_ROLE = savedRole;
+			if (savedChild === undefined) delete process.env.MULTIPI_CHILD;
+			else process.env.MULTIPI_CHILD = savedChild;
+		}
+		// The orchestrator path is unchanged: the same board still blocks it.
+		const orch = await evaluateSettle(ctx.cwd);
+		assert.ok(orch, "the orchestrator is blocked by the dl/gated ticket");
+		assert.match(orch!.entries[0].content, /dl\/gated/);
+	} finally { fx.cleanup(); }
+});
+
+test("stop gate (#472): identical nudges are interval-spaced end to end — the fire stamps, the inside-window settle passes, an aged stamp re-arms", async () => {
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		createIssue(fx, "Startable ticket");
+		const fpath = firesFileIn(fx);
+		// The first settle fires the dispatch clause and stamps the last fire.
+		const first = await evaluateSettle(ctx.cwd);
+		assert.ok(first, "the first settle fires");
+		const stamped = JSON.parse(readFileSync(fpath, "utf8")) as Record<string, number>;
+		const keys = Object.keys(stamped);
+		assert.equal(keys.length, 1, `one clause fired: ${JSON.stringify(stamped)}`);
+		assert.ok(keys[0].startsWith("dispatch:"), keys[0]);
+		assert.ok(Math.abs((stamped[keys[0]] as number) - Date.now()) < 60_000, "the stamp is the delivered fire's time");
+		// Inside the 60 s window: suppressed — the session settles, the stamp does not move.
+		assert.equal(await evaluateSettle(ctx.cwd), undefined, "the inside-window settle is suppressed, not delivered");
+		assert.deepEqual(JSON.parse(readFileSync(fpath, "utf8")) as Record<string, number>, stamped, "a suppressed fire does not advance the stamp");
+		// Age the stamp past the window: the same clause fires again — [2/3].
+		writeFileSync(fpath, JSON.stringify({ [keys[0]]: (stamped[keys[0]] as number) - 61_000 }));
+		const third = await evaluateSettle(ctx.cwd);
+		assert.ok(third, "past the interval the clause fires again");
+		assert.match(third!.entries[0].content, /\[2\/3\] /);
+	} finally { fx.cleanup(); }
+});
+
+test("stop gate (#472): a mixed-board block still puts the suppressed clause's audit on the console — every suppression leaves a trace", async () => {
+	// The review finding: the block path dropped the suppression audit. A mixed board — the
+	// merge clause fired 10 s ago, the dispatch clause fresh — blocks on the fresh clause;
+	// the console must still hear the spaced clause's audit line.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
+	setupEnv(fx);
+	try {
+		const ctx = ctxWithAgents(fx);
+		const gated = createIssue(fx, "Gated ticket");
+		execFileSync("gh", ["issue", "edit", String(gated), "--add-label", "dl/gated"], { cwd: fx.repo, stdio: "pipe" });
+		createIssue(fx, "Startable ticket");
+		// The merge clause's last fire: 10 s ago — inside the default 60 s window.
+		const mergeKey = clauseKey("merge", [gated]);
+		writeFileSync(firesFileIn(fx), JSON.stringify({ [mergeKey]: Date.now() - 10_000 }));
+		const origError = console.error;
+		let errs = "";
+		try {
+			console.error = (msg: unknown) => { errs += String(msg) + "\n"; };
+			const d = await evaluateSettle(ctx.cwd);
+			assert.ok(d, "the fresh dispatch clause still blocks the settle");
+			assert.ok(!errs.includes("devloop stop-gate error"), "the gate ran cleanly");
+			assert.match(errs, /spaced/, `the console hears the suppression audit: ${errs}`);
+			assert.ok(errs.includes(mergeKey), `the audit names the suppressed clause: ${errs}`);
+		} finally {
+			console.error = origError;
+		}
+	} finally { fx.cleanup(); }
+});
+
 // ---------------------------------------------------------------------------
 // Report classification: anchored on the LAST non-empty line vs the role's contract (#22).
 // Marker mentions anywhere in the body (quotes, documented contracts) must never decide;
@@ -2803,7 +2901,9 @@ test("stop gate: a done implementer entry whose branch awaits the reviewer drive
 });
 
 test("stop gate: a crashed or interrupted reviewer re-arms the review drive — only a RUNNING review suppresses (ticket #124)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
+	// The review-clause settles repeat within seconds: the test pins COUNT semantics, so the
+	// spacing off-switch (nudge_interval_ms 0, #472) keeps every settle firing.
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true", stop_gate: { nudge_interval_ms: 0 } }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -2858,7 +2958,8 @@ test("stop gate: a done entry on an UNLABELLED ticket (or a label-less tracker) 
 });
 
 test("stop gate: the K-cycle release clears the repeat state — a drive state that vanishes and returns re-blocks a FRESH 3-block cycle, not an inherited pass (ticket #147 review follow-up)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
+	// The K-cycle burns back-to-back settles: COUNT semantics, not timing — spacing off (#472).
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true", stop_gate: { nudge_interval_ms: 0 } }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -2894,7 +2995,8 @@ test("stop gate: the K-cycle release clears the repeat state — a drive state t
 });
 
 test("stop gate (#184): a clause that is quiet after 3 nudges stays quiet when a child of ANOTHER ticket starts and ends", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
+	// The three nudges land back-to-back: COUNT semantics, not timing — spacing off (#472).
+	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true", stop_gate: { nudge_interval_ms: 0 } }));
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -2921,7 +3023,11 @@ test("stop gate (#184): a clause that is quiet after 3 nudges stays quiet when a
 });
 
 test("stop gate: an exhausted red-check pass (gaveUp) leaves the drive-repeat state INTACT — a returned identical fingerprint CONTINUES the K-cycle to release instead of re-burning 3 blocks (ticket #147 review round 2)", async () => {
-	const fx = makeFixture(JSON.stringify({ base_branch: "main", fast_check: "true" }));
+	// The K-cycle burns back-to-back settles: COUNT semantics, not timing — spacing off (#472).
+	// Phase 3 flips the config BACK to this exact string: the tree stays byte-identical to
+	// the committed config, so the returned settle is clean like Phase 1.
+	const cfgJson = JSON.stringify({ base_branch: "main", fast_check: "true", stop_gate: { nudge_interval_ms: 0 } });
+	const fx = makeFixture(cfgJson);
 	setupEnv(fx);
 	try {
 		const ctx = ctxWithAgents(fx);
@@ -2950,7 +3056,7 @@ test("stop gate: an exhausted red-check pass (gaveUp) leaves the drive-repeat st
 		// clean tree): the (fingerprint, 3) must have survived the gaveUp pass, so the gate
 		// CONTINUES the cycle straight into its release. The unfixed code clears the state on
 		// the gaveUp pass and re-blocks here (n=1 of a fresh, full 3-block cycle).
-		writeFileSync(fx.config, JSON.stringify({ base_branch: "main", fast_check: "true" }));
+		writeFileSync(fx.config, cfgJson);
 		assert.equal(await evaluateSettle(ctx.cwd), undefined, "a returned identical fingerprint continues the cycle (n=3 → release) — a gaveUp pass must NOT clear the drive-repeat state");
 	} finally { fx.cleanup(); }
 });

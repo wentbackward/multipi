@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { loadConfig, parseRolesBlock, resolveState, scenariosOn, resolvePaths, repoSlugFromRemote } from "../../extension/src/config.ts";
+import { loadConfig, parseRolesBlock, resolveState, scenariosOn, resolvePaths, repoSlugFromRemote, DEFAULT_NUDGE_INTERVAL_MS } from "../../extension/src/config.ts";
 import { COMPACTION_HARD_RESERVE } from "../../extension/src/compaction.ts";
 import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
 
@@ -108,6 +108,30 @@ test("gate.train_max sets the train bound: default 3, an explicit positive integ
 	} finally {
 		console.warn = origWarn;
 		def.cleanup(); explicit.cleanup(); zero.cleanup(); str.cleanup(); malformed.cleanup();
+	}
+});
+
+test("stop_gate block: a scalar, string or array stop_gate falls back silently to the defaults — loadConfig never crashes (#472)", () => {
+	// Regression guard (#472 review): `"nudge_interval_ms" in sg` threw a TypeError on a
+	// non-object stop_gate (an unchecked cast) — loadConfig died for every consumer, the
+	// unguarded session_start path included. The malformed-BLOCK discipline (gate.train_max):
+	// a non-object block falls back to the defaults, SILENTLY.
+	const scalar = makeFixture('{"stop_gate": 5}');
+	const str = makeFixture('{"stop_gate": "wide"}');
+	const arr = makeFixture('{"stop_gate": ["nudge_interval_ms"]}');
+	const warns: string[] = [];
+	const origWarn = console.warn;
+	console.warn = (m: unknown) => { warns.push(String(m)); };
+	try {
+		for (const fx of [scalar, str, arr]) {
+			const cfg = loadConfig(fx.repo);
+			assert.ok(cfg, "a malformed stop_gate block falls back — the config still loads");
+			assert.deepEqual(cfg!.stopGate, { requireCleanTree: true, maxBlocks: 5, nudgeIntervalMs: DEFAULT_NUDGE_INTERVAL_MS }, "the stop_gate defaults hold");
+		}
+		assert.ok(!warns.some((w) => w.includes("stop_gate")), `a malformed BLOCK falls back silently: ${warns.join("; ")}`);
+	} finally {
+		console.warn = origWarn;
+		scalar.cleanup(); str.cleanup(); arr.cleanup();
 	}
 });
 

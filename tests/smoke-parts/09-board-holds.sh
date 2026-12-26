@@ -461,7 +461,10 @@ else
       "$HOLD_N" "$blk" $(( $(date +%s%3N) - ${ago:-0} )) "$blk" >"$HOLD_STATE/loop-holds.json"
   }
   holdsettle() { # holdsettle — evaluateSettle on the fixture repo, stdout+stderr (the info line rides stderr)
-    (cd "$HOLD_REPO" && env MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
+    # Hermetic: the runner may be a loop child — its env markers must not leak in; the
+    # settle gate is orchestrator-only (#472).
+    (cd "$HOLD_REPO" && env -u MULTIPI_CHILD -u MULTIPI_CHILD_ROLE \
+      MULTIPI_HOME="$HOLD_HOME" FAKE_GH_DIR="$HOLD_GH" \
       MULTIPI_PLUGIN_DIR="$plugin" node --input-type=module -e '
 const { evaluateSettle } = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/tools.ts");
 const d = await evaluateSettle(process.cwd());
@@ -597,7 +600,9 @@ if ! command -v node >/dev/null 2>&1; then
 else
   mkdir -p "$TR_STATE/reports" "$TR_GH"
   git clone -q "$work/origin.git" "$TR_REPO"
-  printf '{"base_branch":"main","fast_check":"true"}\n' >"$TR_REPO/.devloop.json"
+  # Spacing off (nudge_interval_ms 0, #472): s4 re-fires the SAME review clause key as s1
+  # inside the window — this section pins clause membership, not timing.
+  printf '{"base_branch":"main","fast_check":"true","stop_gate":{"nudge_interval_ms":0}}\n' >"$TR_REPO/.devloop.json"
   git -C "$TR_REPO" add .devloop.json &&
     git -C "$TR_REPO" -c user.email=smoke@test -c user.name=smoke commit -q -m "chore: train-state fixture" &&
     pass "train-state precondition: a clean fixture repo with a passing fast check" ||
@@ -618,7 +623,10 @@ else
     printf 'result=%s ts=%s detail=%s logdir=%s branches=%s\n' "$1" "$(date +%s%3N)" "$([ "$1" = red ] && echo chk || echo -)" "-" "$2" >"$TR_STATE/gate-last.txt"
   }
   tr_settle() { # tr_settle — evaluateSettle on the fixture repo; stdout+stderr (the info line rides stderr)
-    (cd "$TR_REPO" && env MULTIPI_HOME="$TR_HOME" FAKE_GH_DIR="$TR_GH" \
+    # Hermetic: the runner may be a loop child — its env markers must not leak in; the
+    # settle gate is orchestrator-only (#472).
+    (cd "$TR_REPO" && env -u MULTIPI_CHILD -u MULTIPI_CHILD_ROLE \
+      MULTIPI_HOME="$TR_HOME" FAKE_GH_DIR="$TR_GH" \
       MULTIPI_PLUGIN_DIR="$plugin" node --input-type=module -e '
 const { evaluateSettle } = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/tools.ts");
 const d = await evaluateSettle(process.cwd());

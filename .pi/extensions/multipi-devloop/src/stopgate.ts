@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { DEFAULT_TRAIN_MAX } from "./config.ts";
+import { DEFAULT_TRAIN_MAX, DEFAULT_NUDGE_INTERVAL_MS } from "./config.ts";
 import { parseReviewVerdict } from "./brief.ts";
 import { readReviewOverrules, reviewOverruled } from "./stages.ts";
 import { collectStream } from "./streamcap.ts";
@@ -27,6 +27,18 @@ export interface IssueFacts {
 
 /** The dispatch-state facts the shared issue builder reads (state.ts's DispatchEntry fits). */
 export type DispatchFacts = Record<string, { role?: string; status?: IssueInfo["implementer"] } | undefined>;
+
+/**
+ * A spawned one-shot child session (ticket #472): EITHER environment marker names it —
+ * `MULTIPI_CHILD` (spawnPi stamps "1") or `MULTIPI_CHILD_ROLE` (the role name, stamped
+ * next to it). An empty or whitespace value counts as unset (the decision-cli discipline).
+ * The settle gate is orchestrator-only: a child session settles freely — its completion is
+ * governed by its own report, never by the loop gate. The guard sits at the settle boundary
+ * (evaluateSettle), one layer below the loader-level child isolation in index.ts.
+ */
+export function isChildSession(env: Record<string, string | undefined>): boolean {
+	return Boolean(env.MULTIPI_CHILD?.trim()) || Boolean(env.MULTIPI_CHILD_ROLE?.trim());
+}
 
 /**
  * Build the gate's issue facts from the tracker issues and the dispatch state — the ONE
@@ -81,6 +93,15 @@ export interface StopGateInputs {
 	 * of a clause is made from its OWN tickets (`clauseKey`), so a change in another clause or
 	 * in the running count does not start the count again. Persisted by the caller. */
 	clauseBlocks?: Record<string, number>;
+	/** Epoch ms of each clause key's last DELIVERED nudge (ticket #472): the interval
+	 * breaker's input. Persisted by the caller next to the counts (`devloop-stop-fires`).
+	 * Absent/empty = no clause has fired in the persisted state. */
+	clauseFires?: Record<string, number>;
+	/** Minimum ms between fires of the SAME clause key (ticket #472): a fire that arrives
+	 * within the interval of the key's last fire is suppressed — audited, not delivered,
+	 * count not advanced. Absent = DEFAULT_NUDGE_INTERVAL_MS. The interval SPACES fires;
+	 * DRIVE_REPEAT_LIMIT bounds them — the two breakers stay distinct. */
+	nudgeIntervalMs?: number;
 	/** Epoch ms, for the time in the nudge text (absent = no time shown). */
 	now?: number;
 	/** Declared orchestrator holds (ticket #164) — the raw read of `<state>/loop-holds.json`
@@ -192,6 +213,10 @@ export type StopGateDecision =
 			bumpCounter: boolean;
 			/** Present on drive blocks: the keys of the clauses in this message (count + 1 each). */
 			keys?: string[];
+			/** Present on a drive block where a clause was spaced: the suppression audit line
+			 * for the console (ticket #472 — every suppression leaves a trace, pass or block).
+			 * Absent when nothing was suppressed. */
+			audit?: string;
 			/** Present on drive blocks: every clause key that exists now (see the pass shape). */
 			liveKeys?: string[];
 	  };
@@ -488,6 +513,9 @@ export function readGatePipeline(stateDir: string, reportsDir: string = path.joi
  * the instruction to be understood, and they bound the context pollution; K=1–2 would release
  * before the model had a full turn to act on a merely confusing instruction, and a larger K
  * buys nothing — after three identical nudges the instruction was read and cannot be done.
+ * The count BOUNDS the delivered fires; the nudge interval (#472) SPACES them — a fire inside
+ * the interval of the key's last fire is suppressed without burning a count. Keep the two
+ * breakers distinct: do not merge spacing into the limit.
  */
 export const DRIVE_REPEAT_LIMIT = 3;
 
@@ -511,6 +539,12 @@ function driveFooter(now: number | undefined): string {
 	);
 }
 
+/** The ONE spaced-clause segment (ticket #472): the pass audit and the block decision's
+ * carried audit share it — every suppression leaves the SAME trace, pass or block. */
+function spacedSegment(keys: string[], intervalMs: number): string {
+	return `spaced within ${intervalMs / 1000}s of the last identical nudge, fires again after the interval: ${keys.join(", ")}`;
+}
+
 /**
  * Pure evaluation of the stop gate.
  * Priority: (1) red fast check, (2) dirty tree, (3) phased loop drive (ticket #147):
@@ -519,7 +553,13 @@ function driveFooter(now: number | undefined): string {
  * (bump the counter); the drive
  * never bumps the bounded counter. Each drive clause has its OWN repeat count (ticket #184):
  * the same instruction is given at most K times, then the clause is quiet until its tickets
- * change. When every clause that could nudge is quiet, the gate passes with an audit line.
+ * change. The identical nudge is further SPACED by the nudge interval (ticket #472): a fire
+ * inside the interval of the clause key's last DELIVERED fire is suppressed — audited, not
+ * delivered, its count does not advance. The interval spaces fires; the count bounds them —
+ * the two breakers stay distinct. When every clause that could nudge is quiet or spaced,
+ * the gate passes with an audit line; when a spaced clause sits beside a fresh one the gate
+ * blocks on the fresh one and the spaced clause's audit rides the decision (#472 review:
+ * every suppression leaves a trace, pass or block).
  * Declared orchestrator holds (ticket #164) sit INSIDE clause (3): a hold withholds its
  * tickets from the dispatch class — a hold `until: "closed"` (ticket #184) from every class —
  * before the clauses are built, and an all-held settle passes with one informational line.
@@ -671,8 +711,18 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 	}
 	const liveKeys = clauses.map((c) => c.key);
 	const counts = i.clauseBlocks ?? {};
+	const fires = i.clauseFires ?? {};
+	const interval = i.nudgeIntervalMs ?? DEFAULT_NUDGE_INTERVAL_MS;
 	const eligible = clauses.filter((c) => c.emit);
-	const fresh = eligible.filter((c) => (counts[c.key] ?? 0) < DRIVE_REPEAT_LIMIT);
+	// The two breakers stay DISTINCT (ticket #472): the interval SPACES fires — a clause whose
+	// last delivered fire sits within the interval is suppressed this settle (audited, its
+	// count does not advance); the count BOUNDS them — K delivered fires per clause key, then
+	// quiet until the key's tickets change. Without a clock (now absent) nothing is spaced:
+	// the gate fails open toward delivering the nudge.
+	const spaced = (c: { key: string }): boolean =>
+		i.now !== undefined && fires[c.key] !== undefined && i.now - fires[c.key] < interval;
+	const spacedOut = eligible.filter((c) => (counts[c.key] ?? 0) < DRIVE_REPEAT_LIMIT && spaced(c));
+	const fresh = eligible.filter((c) => (counts[c.key] ?? 0) < DRIVE_REPEAT_LIMIT && !spaced(c));
 	if (fresh.length > 0) {
 		return {
 			action: "block",
@@ -680,14 +730,22 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 			message: `${fresh.map((c) => `[${(counts[c.key] ?? 0) + 1}/${DRIVE_REPEAT_LIMIT}] ${c.text}`).join("\n")}\n\n${driveFooter(i.now)}`,
 			keys: fresh.map((c) => c.key),
 			liveKeys,
+			// Every suppression leaves a trace, pass or block (#472 review): on a mixed
+			// board the spaced clauses ride the block decision; the caller emits the line.
+			audit: spacedOut.length > 0 ? `devloop stop-gate AUDIT: ${spacedSegment(spacedOut.map((c) => c.key), interval)}` : undefined,
 		};
 	}
 	// Nothing nudges. Say why in ONE line (the console channel): the clauses that are quiet
-	// after K nudges, the tickets a hold withholds, the review work in the gate pipeline, and
-	// the approved tickets that wait on a dependency.
+	// after K nudges, the clauses spaced within the nudge interval, the tickets a hold
+	// withholds, the review work in the gate pipeline, and the approved tickets that wait on
+	// a dependency.
 	const segs: string[] = [];
-	if (eligible.length > 0) {
-		segs.push(`quiet after ${DRIVE_REPEAT_LIMIT} identical nudges, until its tickets change: ${eligible.map((c) => c.key).join(", ")}`);
+	const quiet = eligible.filter((c) => (counts[c.key] ?? 0) >= DRIVE_REPEAT_LIMIT);
+	if (quiet.length > 0) {
+		segs.push(`quiet after ${DRIVE_REPEAT_LIMIT} identical nudges, until its tickets change: ${quiet.map((c) => c.key).join(", ")}`);
+	}
+	if (spacedOut.length > 0) {
+		segs.push(spacedSegment(spacedOut.map((c) => c.key), interval));
 	}
 	const driven = new Set<number>([...cls.pending, ...cls.approved, ...cls.gated, ...(i.stageWork ?? []).map((w) => w.ticket)]);
 	const heldParts = activeHolds
@@ -796,6 +854,50 @@ export function writeClauseBlocks(p: string, counts: Record<string, number>): vo
  * (exhausted red-fast-check or dirty clause) gave up BEFORE the drive was read and LEAVES
  * THE STATE INTACT. */
 export function resetDriveState(p: string): void {
+	try {
+		unlinkSync(p);
+	} catch {
+		/* best effort */
+	}
+}
+
+/** Per-repo last-fire stamps, stored next to the drive counts (never committed): a JSON
+ * object, clause key → epoch ms of the last DELIVERED nudge (ticket #472). The interval
+ * breaker reads them; a suppressed fire never advances its stamp. */
+export function firesStatePath(repoRoot: string): string {
+	const common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: repoRoot, stdio: "pipe" })
+		.toString()
+		.trim();
+	return path.isAbsolute(common) ? path.join(common, "devloop-stop-fires") : path.join(repoRoot, common, "devloop-stop-fires");
+}
+
+/** Read the last-fire stamps. A missing, corrupt or malformed file reads as NO stamps
+ * (fail-open toward delivering: a broken file may not suppress a nudge). */
+export function readClauseFires(p: string): Record<string, number> {
+	try {
+		const raw = JSON.parse(readFileSync(p, "utf8")) as unknown;
+		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+		const out: Record<string, number> = {};
+		for (const [k, v] of Object.entries(raw)) if (typeof v === "number" && Number.isFinite(v) && v >= 0) out[k] = v;
+		return out;
+	} catch {
+		return {};
+	}
+}
+
+/** Write the last-fire stamps; no stamps = no file. */
+export function writeClauseFires(p: string, fires: Record<string, number>): void {
+	if (Object.keys(fires).length === 0) {
+		resetClauseFires(p);
+		return;
+	}
+	mkdirSync(path.dirname(p), { recursive: true });
+	writeFileSync(p, `${JSON.stringify(fires)}\n`);
+}
+
+/** Clears the last-fire stamps (best effort; no-op when the file is absent). The new-session
+ * reset rides with resetDriveState (ticket #472). */
+export function resetClauseFires(p: string): void {
 	try {
 		unlinkSync(p);
 	} catch {

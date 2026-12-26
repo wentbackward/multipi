@@ -33,7 +33,18 @@ export interface CompactionConfig {
 	deferMidWave: boolean;
 	hardReserve: number;
 }
-export interface StopGateConfig { requireCleanTree: boolean; maxBlocks: number; }
+export interface StopGateConfig {
+	requireCleanTree: boolean;
+	maxBlocks: number;
+	/** Minimum ms between fires of the SAME drive clause key (#472): a fire inside the window
+	 * of that key's previous fire is suppressed (audited, the count does not advance).
+	 * 0 disables the spacing. */
+	nudgeIntervalMs: number;
+}
+/** The default stop_gate.nudge_interval_ms (#472): 60 s — long enough that identical settles
+ * on an unchanged board cannot land back-to-back, short enough that the orchestrator never
+ * waits on the breaker when it has work to do. */
+export const DEFAULT_NUDGE_INTERVAL_MS = 60_000;
 /** The gate block (ticket #286): train-composition settings. */
 export interface GateConfig {
 	/** The most branches in one gate train. The stop-gate fill rule holds an approved
@@ -134,6 +145,7 @@ export const DEVLOOP_CONFIG_KEYS = [
 	"stop_gate",
 	"stop_gate.require_clean_tree",
 	"stop_gate.max_blocks",
+	"stop_gate.nudge_interval_ms",
 	"merge",
 	"merge.method",
 	"merge.delete_branch",
@@ -730,7 +742,9 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 	const h = (raw.heavy ?? {}) as Record<string, unknown>;
 	const ch = (raw.children ?? {}) as Record<string, unknown>;
 	const im = (raw.implementers ?? {}) as Record<string, unknown>;
-	const sg = (raw.stop_gate ?? {}) as Record<string, unknown>;
+	// The malformed-BLOCK discipline (gate.train_max, #472 review): `in` over a non-object
+	// THROWS — a scalar or array stop_gate falls back to the defaults, silently.
+	const sg = (typeof raw.stop_gate === "object" && raw.stop_gate !== null && !Array.isArray(raw.stop_gate) ? raw.stop_gate : {}) as Record<string, unknown>;
 	const mg = (raw.merge ?? {}) as Record<string, unknown>;
 	// gate.train_max (ticket #286): only a finite positive integer arms the bound — the
 	// implementers.max discipline. A malformed BLOCK falls back silently; a present-but-invalid
@@ -741,6 +755,15 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		const v = gt.train_max;
 		if (typeof v === "number" && Number.isInteger(v) && v >= 1) trainMax = v;
 		else console.warn(`devloop config: gate.train_max: ${v === undefined ? "(no value)" : JSON.stringify(v)} is not a positive integer — falling back to ${DEFAULT_TRAIN_MAX}`);
+	}
+	// stop_gate.nudge_interval_ms (#472): only a non-negative integer arms the spacing
+	// (0 = the spacing off); a present-but-invalid value warns and falls back — the
+	// train_max discipline.
+	let nudgeIntervalMs = DEFAULT_NUDGE_INTERVAL_MS;
+	if ("nudge_interval_ms" in sg) {
+		const v = sg.nudge_interval_ms;
+		if (typeof v === "number" && Number.isInteger(v) && v >= 0) nudgeIntervalMs = v;
+		else console.warn(`devloop config: stop_gate.nudge_interval_ms: ${v === undefined ? "(no value)" : JSON.stringify(v)} is not a non-negative integer — falling back to ${DEFAULT_NUDGE_INTERVAL_MS}`);
 	}
 	let scenarios: ScenariosConfig | false | undefined;
 	if (raw.scenarios === false) {
@@ -866,7 +889,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 		},
 		implementers: { max: implementersMax },
 		compaction: { deferMidWave, hardReserve },
-		stopGate: { requireCleanTree: bool(sg.require_clean_tree, true), maxBlocks: num(sg.max_blocks, 5) },
+		stopGate: { requireCleanTree: bool(sg.require_clean_tree, true), maxBlocks: num(sg.max_blocks, 5), nudgeIntervalMs },
 		merge: { method: str(mg.method, "squash"), deleteBranch: bool(mg.delete_branch, true) },
 		policy: parsePolicyBlock(raw.policy),
 		orchestrator: { toolTimeoutMinutes: toolTimeout > 0 ? toolTimeout : 45 },

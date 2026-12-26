@@ -314,7 +314,10 @@ else
   printf '{"1":{"pid":%s,"role":"implementer","branch":"feat/%s-orphaned","worktree":"%s","startedAt":%s,"status":"running"}}\n' \
     "$REC_LIVE" "$REC_N" "$REC_WT" "$(( $(date +%s%3N) - 10 * 60 * 1000 ))" >"$REC_HOME/project/dispatch.json"
   recdriver() { # recdriver CMD — drive the extension's tools from the fixture repo
-    (cd "$work/project" && env MULTIPI_HOME="$REC_HOME" FAKE_GH_DIR="$REC_GH" \
+    # Hermetic: the runner may be a loop child — its env markers must not leak in; the
+    # settle gate is orchestrator-only (#472).
+    (cd "$work/project" && env -u MULTIPI_CHILD -u MULTIPI_CHILD_ROLE \
+      MULTIPI_HOME="$REC_HOME" FAKE_GH_DIR="$REC_GH" \
       MULTIPI_PI_BIN="$plugin/tests/fake-pi" MULTIPI_PLUGIN_DIR="$plugin" REC_CMD="$1" \
       node --input-type=module -e '
 const { makeTools, evaluateSettle } = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/tools.ts");

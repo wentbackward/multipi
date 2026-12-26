@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, clauseKey, parseLoopHolds, areRelated, renderTrainFills, buildIssueInfos, resolveActiveHolds, terminalBlockersFrom, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
+import { evaluateStopGate, countStartable, readLoopHolds, readGatePipeline, classifyDrive, clauseKey, parseLoopHolds, areRelated, renderTrainFills, buildIssueInfos, resolveActiveHolds, terminalBlockersFrom, isChildSession, DRIVE_REPEAT_LIMIT } from "../../extension/src/stopgate.ts";
 import { DEFAULT_TRAIN_MAX } from "../../extension/src/config.ts";
 import type { IssueInfo, LoopHold } from "../../extension/src/stopgate.ts";
 
@@ -393,6 +393,115 @@ test("drive nudge (#184): the message gives the way out and the time", () => {
 	assert.match(d.message, /dl\/blocked/);
 	assert.match(d.message, /do NOT act against your own judgement/);
 	assert.match(d.message, /2026-12-12 04:46 UTC/);
+});
+
+// --- #472: the orchestrator-only settle guard and the interval-spaced nudges ------
+
+test("#472 isChildSession: either env marker names a child session; an empty value counts as unset", () => {
+	assert.equal(isChildSession({ MULTIPI_CHILD_ROLE: "implementer" }), true, "the role marker names a child");
+	assert.equal(isChildSession({ MULTIPI_CHILD: "1" }), true, "the spawn marker names a child");
+	assert.equal(isChildSession({ MULTIPI_CHILD: "1", MULTIPI_CHILD_ROLE: "verifier" }), true);
+	assert.equal(isChildSession({}), false, "an orchestrator env carries neither marker");
+	assert.equal(isChildSession({ MULTIPI_CHILD: "" }), false, "an empty MULTIPI_CHILD counts as unset (the decision-cli discipline)");
+	assert.equal(isChildSession({ MULTIPI_CHILD_ROLE: "  " }), false, "a whitespace role counts as unset");
+});
+
+test("#472 interval breaker: a settle inside the interval of the clause key's last fire is suppressed — not delivered, count unchanged", () => {
+	const issues: IssueInfo[] = [{ number: 7, blocked: false, deps: [], labels: ["dl/gated"] }];
+	const key = clauseKey("merge", [7]);
+	const t0 = Date.UTC(2026, 11, 14, 10, 0, 0);
+	// The first fire: delivered while the clause is fresh.
+	const first = mustBlock(evaluateStopGate({ ...base, issues, now: t0 }));
+	assert.deepEqual(first.keys, [key]);
+	// The caller books the delivered fire the way evaluateSettle does: count +1, stamp.
+	let counts = bump({}, first);
+	let fires: Record<string, number> = { [key]: t0 };
+	// 30 s later, board unchanged: inside the 60 s interval — suppressed, one spaced audit line.
+	const second = evaluateStopGate({ ...base, issues, now: t0 + 30_000, clauseBlocks: counts, clauseFires: fires, nudgeIntervalMs: 60_000 });
+	assert.equal(second.action, "pass", "the inside-window settle is not delivered");
+	assert.match(second.audit!, /spaced/);
+	assert.ok(second.audit!.includes(key), `the audit line names the suppressed clause: ${second.audit}`);
+	assert.deepEqual(second.liveKeys, [key], "the suppressed clause is still live — its count and stamp stay");
+	assert.deepEqual(counts, { [key]: 1 }, "the suppressed settle does not advance the count");
+	// At the interval boundary the same clause fires again — the stamp moves only on a delivered fire.
+	const third = mustBlock(evaluateStopGate({ ...base, issues, now: t0 + 60_000, clauseBlocks: counts, clauseFires: fires, nudgeIntervalMs: 60_000 }));
+	assert.deepEqual(third.keys, [key]);
+	assert.match(third.message, /\[2\/3\] /);
+	fires = { [key]: t0 + 60_000 };
+	counts = bump(counts, third);
+	assert.deepEqual(counts, { [key]: 2 });
+});
+
+test("#472 interval breaker: a changed ticket set is a new key — the interval starts fresh", () => {
+	const t0 = Date.UTC(2026, 11, 14, 10, 0, 0);
+	const keyA = clauseKey("merge", [7]);
+	const keyAB = clauseKey("merge", [7, 8]);
+	const a: IssueInfo = { number: 7, blocked: false, deps: [], labels: ["dl/gated"] };
+	const first = mustBlock(evaluateStopGate({ ...base, issues: [a], now: t0 }));
+	assert.deepEqual(first.keys, [keyA]);
+	// 10 s later the merge set grows: the clause key carries the new ticket — it has no stamp
+	// and fires at once, even though keyA fired 10 s ago.
+	const second = mustBlock(evaluateStopGate({
+		...base,
+		issues: [a, { ...a, number: 8 }],
+		now: t0 + 10_000,
+		clauseBlocks: { [keyA]: 1 },
+		clauseFires: { [keyA]: t0 },
+		nudgeIntervalMs: 60_000,
+	}));
+	assert.deepEqual(second.keys, [keyAB]);
+	assert.match(second.message, /\[1\/3\] /);
+	assert.ok(!second.liveKeys!.includes(keyA), "the old key is gone — the caller drops its count and stamp");
+});
+
+test("#472 interval breaker: the count still bounds — K delivered fires total; spacing never revives a spent clause", () => {
+	const issues: IssueInfo[] = [{ number: 7, blocked: false, deps: [], labels: ["dl/gated"] }];
+	const key = clauseKey("merge", [7]);
+	const t0 = Date.UTC(2026, 11, 14, 10, 0, 0);
+	let counts: Record<string, number> = {};
+	let fires: Record<string, number> = {};
+	for (let i = 0; i < DRIVE_REPEAT_LIMIT; i++) {
+		const d = mustBlock(evaluateStopGate({ ...base, issues, now: t0 + i * 60_000, clauseBlocks: counts, clauseFires: fires, nudgeIntervalMs: 60_000 }));
+		assert.ok(d.message.includes(`[${i + 1}/3] `), d.message);
+		counts = bump(counts, d);
+		fires = { ...fires, [key]: t0 + i * 60_000 };
+	}
+	// The count is spent: even far past the interval the clause stays quiet, and the audit
+	// line credits the count — not the spacing.
+	const p = evaluateStopGate({ ...base, issues, now: t0 + 10 * 60_000, clauseBlocks: counts, clauseFires: fires, nudgeIntervalMs: 60_000 });
+	assert.equal(p.action, "pass");
+	assert.match(p.audit!, /quiet after 3 identical nudges/);
+	assert.ok(!p.audit!.includes("spaced"), p.audit!);
+});
+
+test("#472 interval breaker: an absent nudgeIntervalMs falls to the 60 s default", () => {
+	const issues: IssueInfo[] = [{ number: 7, blocked: false, deps: [], labels: ["dl/gated"] }];
+	const key = clauseKey("merge", [7]);
+	const t0 = Date.UTC(2026, 11, 14, 10, 0, 0);
+	const suppressed = evaluateStopGate({ ...base, issues, now: t0 + 59_999, clauseFires: { [key]: t0 } });
+	assert.equal(suppressed.action, "pass", "59 999 ms is inside the default 60 000 ms window");
+	const fired = mustBlock(evaluateStopGate({ ...base, issues, now: t0 + 60_000, clauseFires: { [key]: t0 } }));
+	assert.deepEqual(fired.keys, [key], "60 000 ms is the boundary — the fire lands");
+});
+
+test("#472 block path: a mixed board — a spaced clause beside a fresh one — blocks on the fresh clause and carries the spaced clause's audit", () => {
+	// The review finding: a spaced fire was ledgered only when the settle PASSED. On a mixed
+	// board the gate blocked on the fresh clause and the suppressed clause left no trace
+	// anywhere. Every suppression leaves a trace, pass or block.
+	const t0 = Date.UTC(2026, 11, 14, 10, 0, 0);
+	const issues: IssueInfo[] = [
+		{ number: 7, blocked: false, deps: [], labels: ["dl/gated"] },
+		{ number: 9, blocked: false, deps: [] },
+	];
+	const mergeKey = clauseKey("merge", [7]);
+	// The merge clause fired 10 s ago — inside the 60 s window. The dispatch clause (#9)
+	// carries no stamp: it is fresh.
+	const d = evaluateStopGate({ ...base, issues, now: t0 + 10_000, clauseBlocks: { [mergeKey]: 1 }, clauseFires: { [mergeKey]: t0 }, nudgeIntervalMs: 60_000 });
+	assert.equal(d.action, "block");
+	assert.deepEqual(d.keys, [clauseKey("dispatch", [9])], "the block names the fresh clause only — the spaced clause never delivers");
+	assert.match(d.audit!, /spaced/);
+	assert.ok(d.audit!.includes(mergeKey), `the carried audit names the suppressed clause: ${d.audit}`);
+	assert.ok(d.liveKeys!.includes(mergeKey), "the suppressed clause stays live — its count and stamp survive the block");
 });
 
 test("gate clause obeys dependencies (#184): an approved ticket on an open, unapproved dependency is not named — the settle line names what it waits on", () => {

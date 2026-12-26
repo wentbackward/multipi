@@ -56,6 +56,11 @@ import {
 	readClauseBlocks,
 	writeClauseBlocks,
 	resetDriveState,
+	firesStatePath,
+	readClauseFires,
+	writeClauseFires,
+	resetClauseFires,
+	isChildSession,
 	readLoopHolds,
 	readGatePipeline,
 	ticketFromBranch,
@@ -2478,6 +2483,11 @@ export async function pauseImpl(ctx: ToolContext): Promise<AgentToolResult<undef
 // Stop gate (called from the agent_before_settle hook; also unit/smoke tested)
 // ---------------------------------------------------------------------------
 export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "custom_message"; customType: string; content: string; display: boolean }[]; continue: boolean } | undefined> {
+	// Orchestrator-only (ticket #472): a spawned child session settles freely — the loop gate
+	// never drives a child; its completion is governed by its own report. The guard sits at the
+	// settle boundary, below the loader-level child isolation in index.ts, so every caller of
+	// the gate is covered.
+	if (isChildSession(process.env)) return undefined;
 	try {
 		const ctx = buildContext(cwd);
 		const cfg = ctx.cfg;
@@ -2501,9 +2511,12 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 		// #124 shapes, now owned by the classification in stopgate.ts).
 		const storeOn = scenariosOn(cfg);
 		// Repeat-breaker state (tickets #147, #184): one count for each drive clause, persisted
-		// next to the bounded counter file. A new orchestrator session clears it.
+		// next to the bounded counter file. A new orchestrator session clears it. The last-fire
+		// stamps (ticket #472) ride beside them: the interval breaker spaces identical fires.
 		const dpath = driveStatePath(ctx.cfg.root);
+		const fpath = firesStatePath(ctx.cfg.root);
 		const dcounts = readClauseBlocks(dpath);
+		const dfires = readClauseFires(fpath);
 		// Declared orchestrator holds (ticket #164): the raw registry read (missing/corrupt ⇒
 		// []) plus the expiry facts — every ticket whose dispatch entry is terminal. Expiry is
 		// evaluated inside the gate, BEFORE any suppression (the anti-masking invariant).
@@ -2542,6 +2555,7 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			}
 		}
 		const depsOf = ticketDeps(ctx.repoSlug);
+		const nowMs = Date.now();
 		const decision = evaluateStopGate({
 			fastCheckPassed: fc.passed,
 			fastCheckTail: fc.tail,
@@ -2561,7 +2575,9 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			scenariosOn: storeOn,
 			covered: storeOn ? coveredTicketsFromScan(scanStore(ctx.paths.scenariosDir)) : [],
 			clauseBlocks: dcounts,
-			now: Date.now(),
+			clauseFires: dfires,
+			nudgeIntervalMs: cfg.stopGate.nudgeIntervalMs,
+			now: nowMs,
 			holds: readLoopHolds(ctx.stateDir),
 			holdBlockersTerminal,
 			// The gate pipeline (ticket #176): APPROVE'd reviews + train-record riders read
@@ -2573,28 +2589,41 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 			trainMax: cfg.gate.trainMax,
 		});
 		// The clause counts that stay: only the keys that exist now (ticket #184). A clause
-		// whose tickets changed has a new key, so its count starts again.
+		// whose tickets changed has a new key, so its count starts again. The last-fire stamps
+		// (ticket #472) prune the same way.
 		const keep = (live: string[]): Record<string, number> => Object.fromEntries(Object.entries(dcounts).filter(([k]) => live.includes(k)));
+		const keepFires = (live: string[]): Record<string, number> => Object.fromEntries(Object.entries(dfires).filter(([k]) => live.includes(k)));
 		if (decision.action === "pass") {
 			if (decision.gaveUp) {
 				// The exhausted red-fast-check/dirty clause gives up BEFORE the drive is read:
-				// the clause counts stay as they are.
+				// the clause counts and stamps stay as they are.
 				resetCounter(counterPath(ctx.cfg.root));
 			} else {
 				writeClauseBlocks(dpath, keep(decision.liveKeys ?? []));
+				writeClauseFires(fpath, keepFires(decision.liveKeys ?? []));
 			}
 			// The audit line rides the console — never the bounded-counter file.
 			if (decision.audit) console.error(decision.audit);
 			return undefined; // let the agent settle
 		}
+		// A suppression leaves its trace on a block too (#472 review): on a mixed board the
+		// spaced clauses ride the decision; the console hears them, pass or block.
+		if (decision.audit) console.error(decision.audit);
 		if (decision.bumpCounter) {
 			const cp = counterPath(ctx.cfg.root);
 			writeCounter(cp, readCounter(cp) + 1);
 		} else if (decision.keys) {
-			// A drive block: each clause in the message has one more nudge.
+			// A drive block: each clause in the message has one more nudge, and its DELIVERED
+			// fire stamps the interval breaker (ticket #472). A suppressed fire is not in
+			// decision.keys — it never advances its stamp or its count.
 			const next = keep(decision.liveKeys ?? []);
-			for (const k of decision.keys) next[k] = (next[k] ?? 0) + 1;
+			const nextFires = keepFires(decision.liveKeys ?? []);
+			for (const k of decision.keys) {
+				next[k] = (next[k] ?? 0) + 1;
+				nextFires[k] = nowMs;
+			}
 			writeClauseBlocks(dpath, next);
+			writeClauseFires(fpath, nextFires);
 		}
 		return {
 			entries: [{ type: "custom_message", customType: "devloop-stop-gate", content: decision.message, display: true }],
@@ -2608,10 +2637,12 @@ export async function evaluateSettle(cwd: string): Promise<{ entries: { type: "c
 }
 
 /** A new orchestrator session gets every drive instruction again (ticket #184): the
- * clause counts of the session before it are cleared. Best effort. */
+ * clause counts AND the last-fire stamps of the session before it are cleared (#472).
+ * Best effort. */
 export function resetDriveRepeat(root: string): void {
 	try {
 		resetDriveState(driveStatePath(root));
+		resetClauseFires(firesStatePath(root));
 	} catch {
 		/* not a git repository, or no state: nothing to clear */
 	}
