@@ -18,8 +18,8 @@ the session repo, the gate worktree and the loop's state are read-only for you.
    fails `tsc: not found` (rc 127). Then run `make check` (tsc, unit, smoke, hygiene,
    shellcheck per the clone's Makefile): record each check's rc and its summary line.
 4. **Doctor on the clone:** `scripts/doctor.sh`; record the rc and every ok / MISSING /
-   PROBLEM line. The step-2 scrub makes a `MISSING policy shims on PATH` line expected;
-   the verdict rules below classify it.
+   PROBLEM line. The step-2 scrub changes the PATH the doctor runs on; the verdict rules
+   below classify any non-ok line.
 5. **Install into a throwaway repo:** create a fresh empty git repo under `$tmp`. Run
    `scripts/install.sh` there FROM THE CLONE, then run `scripts/doctor.sh` there. Then
    confirm the installed copies are BYTE-IDENTICAL mirrors of the clone's sources: check
@@ -48,10 +48,9 @@ the session repo, the gate worktree and the loop's state are read-only for you.
   `VERIFICATION: PASS` or `VERIFICATION: FAIL — <which expectation broke, with evidence>`.
   PASS only if every check is green, both doctors are clean of train-caused defects,
   every mirror pair is byte-identical, and the exercise held.
-- A step-mandated environmental state is not a defect. Step 2 scrubs the policy shims
-  off PATH, so `scripts/doctor.sh` necessarily reports a `MISSING policy shims on PATH`
-  line on a scrubbed PATH. Its rc counts that line. The line — and the rc it causes —
-  are procedural; any state a step mandates is exempt from the PASS bar the same way.
+- A step-mandated environmental state is not a defect. Step 2 changes the PATH every later
+  step runs on; any non-ok line — and the rc it causes — that the mandated environment
+  induces is procedural. Any state a step mandates is exempt from the PASS bar the same way.
 - Prove a non-ok line is procedural before you exempt it: the control run. Under an
   identical scrub, clone the BASE commit and rerun the failing step. Identical rc and
   identical non-ok lines on the base show the line is procedural, not train-attributable.

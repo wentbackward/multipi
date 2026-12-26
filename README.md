@@ -42,8 +42,10 @@ spec ──► devloop_dispatch analyst ──► ticket plan (ordered, falsifia
 
 The stop-gate hook (`agent_before_settle`) makes "keep going while work is startable" a
 harness property, not a discipline: red fast check → continue (bounded), dirty tree →
-continue (bounded), startable ticket + free slot → continue (unbounded). While a
-`devloop_dispatch` call is running, the child streams progress into the tool output
+continue (bounded), startable ticket + free slot → continue (unbounded). The gate is
+orchestrator-only (ticket #472) — a child session settles freely — and
+`stop_gate.nudge_interval_ms` (default 60000 ms; `0` disables) spaces identical nudges.
+While a `devloop_dispatch` call is running, the child streams progress into the tool output
 (elapsed, tokens, cost, current activity — `[implementer 12:03 · tok 132k · $1.44 ·
 bash: npm test:unit]`), so a long wait is observable, not opaque.
 
@@ -83,7 +85,8 @@ clean worktrees whose branch is already gone from the remote.
 
 ## Hooks
 
-- **Stop-gate** (`agent_before_settle`): the three-way "keep going" enforcement above.
+- **Stop-gate** (`agent_before_settle`): the three-way "keep going" enforcement above —
+  orchestrator-only, with interval-spaced identical nudges (#472).
 - **Format-on-edit** (`tool_result`): after a successful write/edit, runs the configured
   formatter on that file (extension-filtered). Failures never block the agent.
 
@@ -118,7 +121,7 @@ What that does (idempotent — re-run after a `git pull` in multipi to update):
 - `scripts/` → copied into the target and **versioned with the target** (the deterministic
   backbone: doctor, gate-train, merge-train, heavy queue).
 - `extension/` → `.pi/extensions/multipi-devloop/` in the target — pi loads project extensions
-  on session start, so the five `devloop_*` tools and both hooks are simply present.
+  on session start, so the seven `devloop_*` tools and both hooks are simply present.
 - `agents/*.md` → `.pi/agents/` (role prompts, analyst/implementer/code-reviewer/verifier) **and** a copy
   bundled inside the extension (fallback when the project layer is absent).
 - `skills/` → `.pi/skills/devloop` + `.pi/skills/devloop-setup` + `.pi/skills/permissions` (visible via pi's skill picker).
@@ -178,7 +181,6 @@ repo and run `devloop_status`, then dispatch a trivial ticket.
 - Defects the loop itself caught and fixed while running: gh output format drift, a state-file
   write race between concurrent dispatches, review findings never reaching the implementer
   (briefs now carry the latest ticket comment), gate worktree dependency staleness (`gate_setup`).
-- Remaining: #5 (two parked doctor wording/test nit-picks).
 
 ## Project config (`.devloop.json`, committed)
 
@@ -186,7 +188,8 @@ repo and run `devloop_status`, then dispatch a trivial ticket.
 (`{name, command, heavy, summary}` or plain command), `gate_worktree`, `worktree_dir`
 (single dir for all issue worktrees; default under `~/.multipi/<repo>/worktrees/<repo>`),
 `heavy.{slots, memory_max, port_env, port_base, port_step}`, `stop_gate.{require_clean_tree,
-max_blocks}`, `merge.{method, delete_branch}`, `child_silence_minutes` (watchdog: kill a
+max_blocks, nudge_interval_ms (min ms between identical stop-gate nudges; 0 disables)}`,
+`merge.{method, delete_branch}`, `child_silence_minutes` (watchdog: kill a
 child whose stream goes quiet this long, default 30 — see "How it works"). Runtime state
 (notes, logs, green-train record, dispatch state) lives under `~/.multipi/<repo>/` —
 derivable, never authoritative over GitHub + git.

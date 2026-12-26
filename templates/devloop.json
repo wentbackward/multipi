@@ -4,6 +4,6 @@
   "fast_check": "",
   "checks": [],
   "heavy": { "slots": 2 },
-  "stop_gate": { "require_clean_tree": true, "max_blocks": 5 },
+  "stop_gate": { "require_clean_tree": true, "max_blocks": 5, "nudge_interval_ms": 60000 },
   "merge": { "method": "squash", "delete_branch": true }
 }
