@@ -538,6 +538,14 @@ function bool(v: unknown, d: boolean): boolean {
 	return typeof v === "boolean" ? v : d;
 }
 
+/** The shared config-BLOCK guard (#474): a top-level block derives as an object only when it
+ * IS a plain object; scalars, arrays, null and anything else fall back to {} — the `in`
+ * operator over a non-object THROWS (#472's stop_gate lesson, generalised to every block).
+ * This guard covers the BLOCK only: a present-but-invalid VALUE keeps its own warn-and-fall
+ * -back discipline (gate.train_max, implementers.max, compaction). */
+const asObject = (v: unknown): Record<string, unknown> =>
+	(typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
 /** Parse the `policy` block (#468). Absent ⇒ the default posture. Garbage posture coerces
  * to the default (config-layer discipline, cf. factory). The removed knobs (repos,
  * secondaries, token_ttl_minutes) are inert data: an existing config keeps loading, the
@@ -739,17 +747,18 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 	} catch {
 		return null;
 	}
-	const h = (raw.heavy ?? {}) as Record<string, unknown>;
-	const ch = (raw.children ?? {}) as Record<string, unknown>;
-	const im = (raw.implementers ?? {}) as Record<string, unknown>;
-	// The malformed-BLOCK discipline (gate.train_max, #472 review): `in` over a non-object
-	// THROWS — a scalar or array stop_gate falls back to the defaults, silently.
-	const sg = (typeof raw.stop_gate === "object" && raw.stop_gate !== null && !Array.isArray(raw.stop_gate) ? raw.stop_gate : {}) as Record<string, unknown>;
-	const mg = (raw.merge ?? {}) as Record<string, unknown>;
+	// Every top-level block derives through asObject (#474): a scalar or array block falls
+	// back to its defaults, SILENTLY; a present-but-invalid VALUE warns (the disciplines
+	// below keep their per-key handling).
+	const h = asObject(raw.heavy);
+	const ch = asObject(raw.children);
+	const im = asObject(raw.implementers);
+	const sg = asObject(raw.stop_gate);
+	const mg = asObject(raw.merge);
 	// gate.train_max (ticket #286): only a finite positive integer arms the bound — the
 	// implementers.max discipline. A malformed BLOCK falls back silently; a present-but-invalid
 	// VALUE warns (the operator's value is heard and rejected).
-	const gt = (typeof raw.gate === "object" && raw.gate !== null && !Array.isArray(raw.gate) ? raw.gate : {}) as Record<string, unknown>;
+	const gt = asObject(raw.gate);
 	let trainMax = DEFAULT_TRAIN_MAX;
 	if ("train_max" in gt) {
 		const v = gt.train_max;
@@ -784,7 +793,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 	const checksRaw = Array.isArray(raw.checks) ? raw.checks : [];
 	// orchestrator.tool_timeout_minutes (spec 2026-11-15 §2): only a finite POSITIVE number is
 	// honoured — 0/negative/string would become a bogus bound (an instant or imaginary timeout).
-	const oc = (raw.orchestrator ?? {}) as Record<string, unknown>;
+	const oc = asObject(raw.orchestrator);
 	const toolTimeout = num(oc.tool_timeout_minutes, -1);
 	// review.max_followup_depth (ticket #105): a bad VALUE warns (the operator's value is heard
 	// and rejected); an absent key or malformed block falls back silently (parseReviewBlock).
@@ -797,7 +806,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 	const { values: varValues } = resolveVars({ root, vars });
 	const checks: CheckSpec[] = checksRaw.map((c, i) => {
 		if (typeof c === "string") return { name: `check-${i + 1}`, command: c, heavy: true, serial: false };
-		const o = (c ?? {}) as Record<string, unknown>;
+		const o = asObject(c);
 		// stall_minutes: only a finite positive number arms the stall guard (the
 		// orchestrator.tool_timeout_minutes discipline): 0, negative or malformed ⇒ absent.
 		const stall = num(o.stall_minutes, -1);
@@ -845,7 +854,7 @@ export function loadConfig(cwd: string, env: NodeJS.ProcessEnv = process.env): D
 	// session_before_compact hook lives by. The implementers.max / gate.train_max
 	// discipline: a present-but-invalid VALUE warns (the operator's value is heard
 	// and rejected); a malformed BLOCK falls back silently.
-	const cp = (typeof raw.compaction === "object" && raw.compaction !== null && !Array.isArray(raw.compaction) ? raw.compaction : {}) as Record<string, unknown>;
+	const cp = asObject(raw.compaction);
 	let deferMidWave = true;
 	if ("defer_mid_wave" in cp) {
 		const v = cp.defer_mid_wave;

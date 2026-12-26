@@ -4,8 +4,8 @@
 // a version bump that misses package-lock.json (the 0.2.0 lesson — a hand-edited
 // package.json left the lockfile lagging, fixed after the fact in 52a8c1f); a
 // changelog section appended in the wrong place (the file is newest last); a lost or
-// malformed decision record for the release. The checks PARSE the artifacts — the
-// #466 acceptance criteria say so — never grep them.
+// malformed decision record for the release. The manifest check JSON.parses both package
+// files; the changelog and decision-record checks match their pinned strings.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";

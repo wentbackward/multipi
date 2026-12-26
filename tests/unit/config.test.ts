@@ -135,6 +135,52 @@ test("stop_gate block: a scalar, string or array stop_gate falls back silently t
 	}
 });
 
+test("block derivation: a scalar heavy, children, implementers, merge or orchestrator block falls back silently to the defaults — loadConfig never crashes (#474)", () => {
+	// Regression guard (#474): the in-on-scalar crash class. The `raw.X ?? {}` derivations
+	// only caught null/undefined, so a SCALAR implementers block survived as 5 and
+	// `"max" in im` threw a TypeError — loadConfig died for every consumer (the #472
+	// stop_gate twin). Every top-level block now derives through one object guard; a
+	// malformed block falls back to its defaults, SILENTLY. Mirrors the #472 stop_gate leg.
+	const im = makeFixture('{"heavy": {"slots": 4}, "implementers": 5}');
+	const imArr = makeFixture('{"heavy": {"slots": 4}, "implementers": [3]}');
+	const h = makeFixture('{"heavy": 5}');
+	const ch = makeFixture('{"children": 5}');
+	const mg = makeFixture('{"merge": 5}');
+	const oc = makeFixture('{"orchestrator": 5}');
+	const warns: string[] = [];
+	const origWarn = console.warn;
+	console.warn = (m: unknown) => { warns.push(String(m)); };
+	try {
+		const imCfg = loadConfig(im.repo);
+		assert.ok(imCfg, "a scalar implementers block falls back — the config still loads");
+		assert.equal(imCfg!.implementers.max, 4, "the scalar block falls back to heavy.slots");
+		assert.ok(loadConfig(imArr.repo), "an array implementers block also falls back");
+		const hCfg = loadConfig(h.repo);
+		assert.ok(hCfg, "a scalar heavy block falls back — the config still loads");
+		assert.deepEqual(
+			{ slots: hCfg!.heavy.slots, portBase: hCfg!.heavy.portBase, portStep: hCfg!.heavy.portStep, pollSeconds: hCfg!.heavy.pollSeconds },
+			{ slots: 2, portBase: 8600, portStep: 10, pollSeconds: 10 },
+			"the heavy defaults hold",
+		);
+		const chCfg = loadConfig(ch.repo);
+		assert.ok(chCfg, "a scalar children block falls back — the config still loads");
+		assert.equal(chCfg!.children.preamble, undefined, "the children default holds");
+		const mgCfg = loadConfig(mg.repo);
+		assert.ok(mgCfg, "a scalar merge block falls back — the config still loads");
+		assert.deepEqual(mgCfg!.merge, { method: "squash", deleteBranch: true }, "the merge defaults hold");
+		const ocCfg = loadConfig(oc.repo);
+		assert.ok(ocCfg, "a scalar orchestrator block falls back — the config still loads");
+		assert.equal(ocCfg!.orchestrator.toolTimeoutMinutes, 45, "the orchestrator default holds");
+		assert.ok(
+			!warns.some((w) => /implementers|heavy|children|merge|orchestrator/.test(w)),
+			`a malformed BLOCK falls back silently: ${warns.join("; ")}`,
+		);
+	} finally {
+		console.warn = origWarn;
+		im.cleanup(); imArr.cleanup(); h.cleanup(); ch.cleanup(); mg.cleanup(); oc.cleanup();
+	}
+});
+
 test("compaction block: defaults are defer-on and the 32768 reserve; explicit values win (#408)", () => {
 	// Regression guard (#408): the #405 timing becomes an operator choice; an
 	// absent block must behave EXACTLY like the hardcoded #405 behaviour.
