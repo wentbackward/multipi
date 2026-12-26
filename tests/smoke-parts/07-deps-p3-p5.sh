@@ -207,7 +207,10 @@ else
   SE_MAIN=$(cd "$SE_REPO" && FAKE_GH_DIR="$SE_GH" gh issue create "settle dependent" "Parked behind the dependency.
 Depends on #$SE_DEP"); SE_MAIN=${SE_MAIN##*/}
   sesettle() { # sesettle — evaluateSettle on the fixture repo, stdout+stderr
-    (cd "$SE_REPO" && env MULTIPI_HOME="$SE_HOME" FAKE_GH_DIR="$SE_GH" \
+    # Hermetic: the runner may be a loop child — its env markers must not leak in; the
+    # settle gate is orchestrator-only (#472).
+    (cd "$SE_REPO" && env -u MULTIPI_CHILD -u MULTIPI_CHILD_ROLE \
+      MULTIPI_HOME="$SE_HOME" FAKE_GH_DIR="$SE_GH" \
       MULTIPI_PLUGIN_DIR="$plugin" node --input-type=module -e '
 const { evaluateSettle } = await import(process.env.MULTIPI_PLUGIN_DIR + "/extension/src/tools.ts");
 const d = await evaluateSettle(process.cwd());

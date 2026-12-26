@@ -98,7 +98,10 @@ Where state lives (everything is derivable; nothing is stored that cannot be rec
   ticket #188), `notes/`, `logs/`,
   `worktrees/<repo>/` (issue worktrees `<dir>/issue-<n>` + the gate worktree), `scenarios/`
   (scenario store, dark mode).
-- Repo git common dir: `devloop-stop-count` (stop-gate counter, never committed).
+- Repo git common dir: `devloop-stop-count` (stop-gate counter, never committed). The
+  stop-gate drive state rides beside it: `devloop-stop-drive` (clause key → nudge count) and
+  `devloop-stop-fires` (clause key → epoch ms of the last delivered nudge, #472) — never
+  committed; a new orchestrator session clears both.
 - Runtime dir (`${MULTIPI_LOCK_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/multipi-heavy-slots}`): machine-wide
   heavy-job slot locks. `MULTIPI_LOCK_DIR` replaces the whole directory; with no
   `XDG_RUNTIME_DIR`, `TMPDIR` or `/tmp` is the parent.
@@ -153,7 +156,11 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
 
 ## 4. Hooks and guards
 
-- **Stop-gate** (`agent_before_settle`, active only when `.devloop.json` exists): (1)
+- **Stop-gate** (`agent_before_settle`, active only when `.devloop.json` exists):
+  **orchestrator-only** (ticket #472): a child session — `MULTIPI_CHILD` or
+  `MULTIPI_CHILD_ROLE` set — settles freely. The loop gate never drives a child; its own
+  report governs its completion. The guard sits at the settle boundary (`evaluateSettle`),
+  below the loader-level child isolation. (1)
   `fast_check` failing → one forced continuation with the failure tail; (2) dirty tree (when
   `stop_gate.require_clean_tree`) → one forced continuation; (1) and (2) are bounded by
   `stop_gate.max_blocks` (counter in the git common dir, resets when green). (3) **Loop drive**:
@@ -163,9 +170,14 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   keyed by the clause name and its OWN tickets (`<git common dir>/devloop-stop-drive`, a JSON
   object key → count). A clause gives the same instruction at most 3 times
   (`DRIVE_REPEAT_LIMIT`); then it is quiet until its tickets change. A change in another
-  clause, in the running count or in the cap does not start the count again. When every clause
-  that could nudge is quiet, the gate passes with one audit line on the console. A new
-  orchestrator session clears the counts. Each nudge line starts with `[n/3]`, and the message
+  clause, in the running count or in the cap does not start the count again. **Nudge
+  interval** (ticket #472): identical fires of the same clause key are SPACED — a fire inside
+  `stop_gate.nudge_interval_ms` (default 60000 ms; `0` disables) of that key's last DELIVERED
+  fire is suppressed: audited on the console, not delivered, and its count does not advance.
+  Last-fire stamps persist in `<git common dir>/devloop-stop-fires` and prune with the counts.
+  The interval spaces fires; the count bounds them — the two breakers stay distinct. When
+  every clause that could nudge is quiet or spaced, the gate passes with one audit line on
+  the console. A new orchestrator session clears the counts and the stamps. Each nudge line starts with `[n/3]`, and the message
   ends with the time and the way out: if the orchestrator cannot do the instruction, it
   records a hold or sets `dl/blocked`, gives the reason one time and ends the turn — it does
   not act against its own judgement. **The gate clause obeys dependencies** (ticket #184): a
@@ -375,6 +387,7 @@ a present-but-invalid `review.max_followup_depth` falls back WITH a console warn
 | `stop_gate` | object | — | stop-gate bounds |
 | `stop_gate.require_clean_tree` | boolean | `true` | dirty tree forces a continuation |
 | `stop_gate.max_blocks` | number | `5` | consecutive blocks before the gate concedes |
+| `stop_gate.nudge_interval_ms` | number | `60000` | minimum ms between fires of the same drive clause key (#472): a fire inside the window of that key's last delivered fire is suppressed — audited on the console, not delivered, and its count does not advance; `0` disables the spacing. The interval spaces fires; the K=3 count bounds them. Invalid values fall back to 60000 with a warning |
 | `merge` | object | — | merge-train behaviour |
 | `merge.method` | string | `squash` | merge style |
 | `merge.delete_branch` | boolean | `true` | delete merged branches (note the §5 PR-close nuance: it closes an open, unmerged PR — a merged PR is unaffected) |
@@ -1101,6 +1114,15 @@ devloop tool + elapsed, and the watchdog's wake watermarks. One command dispatch
 operator surfaces: `scripts/multipi` → `status | board | interrupt | watch | doctor`, rc
 passthrough; `multipi help` shows the rc contracts; an unknown subcommand is the dispatcher's
 own rc 2. The named scripts remain fully standalone.
+
+**The two-family wake model** (ticket #472) frames the boundary. Family A is the settle-time
+stop gate (§4): in-session, synchronous, ORCHESTRATOR-ONLY — a child session settles freely,
+the loop gate never drives it. Family A dedupes by the K=3 per-clause repeat count and the
+nudge interval (`stop_gate.nudge_interval_ms`). Family B is the watchdog + wake inbox (below):
+the async daemon, targeted at the live orchestrator PROCESS, deduped on the 3600 s wall axis,
+per tool-seq and provenance seq, consumed-equals-delivered. A one-shot child belongs to
+NEITHER family: it is KILLED, not woken, when silent (`child_silence_minutes`), and its report
+wakes the orchestrator through Family B.
 
 - `multipi-status.sh` — one line (state, in-flight tool + elapsed, heartbeat age, pid, tty,
   RAM/swap). rc 0 live · 1 idle · 2 STALE/wedge · 3 dead (the line says OOM-kill is the
