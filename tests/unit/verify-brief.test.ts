@@ -57,15 +57,19 @@ test("the standard brief template holds the fixed steps of the clean-environment
 	}
 });
 
-test("the brief template separates step-mandated doctor lines from the FAIL bar", () => {
-	// #278: step 2 scrubs the policy shims off PATH, so doctor.sh necessarily reports a
-	// MISSING policy shims on PATH line. Without the exemption, every verifier re-derives
-	// the adjudication, and a strict reading FAILs a healthy train over a scrub artifact
-	// (the #273 train hit exactly this and resolved it by a base-commit control run).
+test("the brief template exempts step-mandated environmental state from the FAIL bar", () => {
+	// #278 history: step 2's PATH scrub used to induce a literal "MISSING policy shims on
+	// PATH" doctor line, and a strict PASS reading FAILed a healthy train over the scrub
+	// artifact (the #273 train resolved it by a base-commit control run). #468 removed the
+	// doctor check that emitted the line — no script carries it today — so the template
+	// no longer asserts the line, and this pin drops its needle with it (#476). The
+	// exemption SURVIVES because the principle is general: any state a step mandates is
+	// procedural, and the control run stays the adjudication technique for unexpected
+	// non-ok lines. Deleting the whole leg would hand the next scrub artifact back to
+	// per-train re-derivation — the #273 harm, uncovered.
 	for (const [needle, what] of [
-		["MISSING policy shims on PATH", "the doctor line the step-2 scrub necessarily induces"],
-		["procedural", "the classification of a step-mandated line"],
-		["train-attributable", "what a procedural line is not"],
+		["procedural", "the classification of a step-mandated state"],
+		["train-attributable", "what a procedural state is not"],
 		["control run", "the adjudication technique, named rather than re-derived"],
 		["BASE commit", "the control run clones the base commit"],
 		["identical scrub", "the control reproduces the exact scrubbed environment"],

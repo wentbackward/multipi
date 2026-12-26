@@ -269,3 +269,25 @@ landing here; `docs/DECISIONS.md` carries the full decision record.
   and its `MULTIPI_INTERRUPT_TTY` seam are retired (`docs/DECISIONS.md` 2026-12-05).
 - **Pinned at:** `tests/unit/wakeinbox.test.ts`; `tests/unit/spec-liveness-docs.test.ts`;
   AGENTS.md "Operator console".
+
+## 16. The permission-swap wedge: a live session outlives its model (2026-12-26, #476)
+
+- **Symptom:** during the 0.3.1 tag push a running pi session wedged on ask-class actions.
+  The session had loaded the pre-#468 policy hook. When #468 swapped the permission model to
+  the advisor classifier, the session's loaded policy diverged from disk (a POLICY DRIFT
+  warning), and its PATH still carried the removed policy-shims dir. The actions waited on a
+  mechanism the session could no longer complete — until a restart cleared it.
+- **Root cause:** a live session snapshots the extension, the policy and the PATH at load time.
+  A model change on disk migrates only sessions started after it — there is no in-place
+  migration path. The stale session keeps running loaded code that disk no longer has, so its
+  ask flow has no counterpart left to answer it.
+- **Now prevents:** partially, and procedurally. The POLICY DRIFT warning surfaced the divergence
+  when it happened — but that warning rode the pre-#468 hook, and #468 removed it with the hook.
+  The standing remedy is the restart: after any permission-model change, restart sessions (the
+  setup skill's upgrade path re-runs the installer; a fresh session loads the new model clean).
+  OPEN DEBT: a `doctor.sh` warning that detects session-loaded vs on-disk policy drift is
+  unbuilt. Owner: the orchestrator, on the next permissions-thread ticket. Failure scenario: the
+  next model swap lands while a session is live; ask-class actions wedge until someone restarts,
+  and detection rests on an operator noticing a load-time warning.
+- **Pinned at:** this entry; the #476 debt record in `docs/DECISIONS.md` (owner + failure
+  scenario); `docs/SPEC.md` §10 (the advisor model the swap installed).
