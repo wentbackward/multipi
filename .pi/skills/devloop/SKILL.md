@@ -263,6 +263,11 @@ only for a CHANGES verdict, or when routing needs the body. Attach full text to 
 does with it. `devloop_overrule {ticket, reason}` sets aside a `CHANGES REQUIRED` code review;
 `devloop_overrule {ticket, stage: "<name>", reason}` sets aside a `CHANGES` stage result. The
 reason goes on the ticket as a comment, and the result reads `overruled`.
+**The waiver (ticket #478).** A stage role that never emits a parsable verdict line dead-ends
+the stage at `pending` — overrule cannot reach it (no CHANGES on record). `devloop_overrule
+{ticket, stage: "<name>", reason, waive: true}` waives the stage instead: the recorded escape,
+the result reads `waived`, and a content change re-opens the stage. Waive only when the role
+cannot produce the line (fix the role file — `doctor` flags it) or the stage is unjudgeable.
 - Overrule when there is NO PATH FORWARD: the verdict has no finding to fix; the findings are
   about content of a different ticket (a branch built on its dependency); the stage could not
   judge (for example: no pictures for a ticket with no visual work); the same finding comes

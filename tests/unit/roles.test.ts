@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { contractOfName, discoverRoles, findRole, isPinnedRole, loadFromBase } from "../../extension/src/roles.ts";
+import { contractOfName, discoverRoles, findRole, isPinnedRole, loadFromBase, parseRole, roleStatesContract } from "../../extension/src/roles.ts";
 import { makeFixture, BASE_CONFIG } from "../fixtures.ts";
 
 function agentFile(dir: string, name: string, extra = ""): string {
@@ -139,4 +139,38 @@ test("loadFromBase is null when the base ref does not resolve; discovery then re
 	const base = { root: dir, branch: "main", cacheDir: path.join(dir, "cache") };
 	assert.equal(loadFromBase(base), null);
 	assert.deepEqual(discoverRoles(path.join(dir, "none"), dir, base).map((r) => r.name), ["verifier"]);
+});
+
+// --- the role's own template states its terminal-line contract (ticket #478) ----
+
+test("roleStatesContract: a verdict role's template states the VERDICT line; a score role the score JSON line; a status role the STATUS line (#478)", () => {
+	const verdict = (body: string, extra = "contract: verdict\n") => parseRole(`---\nname: design-reviewer\ndescription: d\n${extra}---\n${body}\n`, "x.md")!;
+	assert.equal(roleStatesContract(verdict("Review the design.\n\nVERDICT: APPROVE\nVERDICT: CHANGES REQUIRED\n")), true, "the contract stated");
+	assert.equal(roleStatesContract(verdict("Review the design and score every rubric item.\n")), false, "the dead-end shape: rubric prose, no VERDICT line anywhere");
+	assert.equal(roleStatesContract(verdict("Ends with a STATUS line instead.\n\nSTATUS: DONE\n")), false, "a verdict role must state VERDICT, not STATUS");
+	const score = (body: string) => parseRole(`---\nname: look-critic\ndescription: d\ncontract: score\n---\n${body}\n`, "x.md")!;
+	assert.equal(roleStatesContract(score(`End with one JSON line:\n{"scores":{"a":1},"findings":[]}\n`)), true);
+	assert.equal(roleStatesContract(score("Judge everything by feel.\n")), false);
+	const status = (body: string) => parseRole(`---\nname: helper\ndescription: d\n---\n${body}\n`, "x.md")!;
+	assert.equal(roleStatesContract(status("Do it.\n\nSTATUS: DONE\n")), true);
+	assert.equal(roleStatesContract(status("Do it well.\n")), false);
+});
+
+test("the bundled roles all state their own contract; a project override that drops it is caught (#478)", () => {
+	// The bundled templates are the reference: every pinned role states its terminal line.
+	// scenario-judge is the one exception the spec names: its contract is the JSON verdict
+	// line, never a STATUS line (spec §7).
+	const bundled = path.join(HERE, "..", "..", "agents");
+	for (const r of discoverRoles(bundled)) {
+		if (r.name === "scenario-judge") continue;
+		assert.equal(roleStatesContract(r), true, `the bundled role ${r.name} must state its ${r.contract} contract in its own template`);
+	}
+	// A project override of a pinned role keeps the pinned contract — and the doctor's lint
+	// reads the OVERRIDDEN prompt: an override that drops the line is the #478 dead end.
+	const dir = mkdtempSync(path.join(tmpdir(), "roles-contract-"));
+	writeFileSync(path.join(dir, "code-reviewer.md"), "---\nname: code-reviewer\ndescription: d\n---\nJust review it.\n");
+	const over = findRole(bundled, "code-reviewer", dir)!;
+	assert.equal(over.contract, "verdict", "the pin survives the override");
+	assert.equal(roleStatesContract(over), false, "the override's prompt states no VERDICT line");
+	rmSync(dir, { recursive: true, force: true });
 });

@@ -4950,6 +4950,150 @@ test("overrule (#185) refusals: short reason, no review, APPROVE, unknown stage,
 	} finally { fx.cleanup(); }
 });
 
+// --- the waived stage state (ticket #478) ---------------------------------------
+//
+// The dead end this guards: a stage role whose report never carries a parsable verdict
+// line leaves the stage PENDING forever — no record, overrule refuses (no CHANGES on
+// record), the gate refuses every train. The waiver is the orchestrator's recorded
+// escape, a ground distinct from overrule-of-CHANGES.
+
+test("waive (#478): a stage whose role emits no verdict line is waivable from pending; the gate accepts it; new content re-opens it", async () => {
+	const fx = makeFixture(STAGE_CFG({}));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n", "Review the design against the rubric. Score every item you can check.");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n, branch } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+		// The dead-end shape: the child finishes normally but its report has NO verdict line.
+		// The dispatch receipt carries the contract warning (ticket #478): the role template
+		// never states the line.
+		const receipt = await runStage(fx, ctx, n, "All rubric items look good.\n\nScores: readability 1.0, contrast 1.0.\n");
+		assert.match(receipt, /WARNING role contract: the role 'design-reviewer' template never states the VERDICT line/);
+		assert.equal(stageRecord(ctx, n), undefined, "a report with no parsable verdict line is no claim: no record");
+		// The gate refuses — and the refusal says which remedies are available.
+		const refused = await call(ctx, "devloop_gate", { branches: [branch] });
+		assert.equal(refused.isError, true);
+		assert.match(textOf(refused), /GATE REFUSED — stage-pending/);
+		assert.ok(textOf(refused).includes(`${branch}: design (pending)`), textOf(refused));
+		assert.match(textOf(refused), new RegExp(`available — devloop_dispatch \\{stage: "design", ticket: ${n}\\}`), textOf(refused));
+		assert.match(textOf(refused), /unavailable — devloop_overrule \(no CHANGES verdict on record\)/, textOf(refused));
+		assert.match(textOf(refused), new RegExp(`devloop_overrule \\{ticket: ${n}, stage: "design", reason, waive: true\\}`), textOf(refused));
+		// Overrule (without waive) still refuses a pending stage — the waiver is its own ground.
+		const ov = await call(ctx, "devloop_overrule", { ticket: n, stage: "design", reason: REASON });
+		assert.equal(ov.isError, true);
+		assert.match(textOf(ov), /is pending, not changes/);
+		// The waiver lands: a record, a ticket comment, a satisfied stage.
+		const w = await call(ctx, "devloop_overrule", { ticket: n, stage: "design", reason: REASON, waive: true });
+		assert.equal(w.isError ?? false, false, textOf(w));
+		assert.match(textOf(w), new RegExp(`^WAIVED: stage design of #${n}`));
+		const rec = stageRecord(ctx, n);
+		assert.deepEqual([rec.result, rec.reason], ["WAIVED", REASON]);
+		const comments = issueComments(ctx.repoSlug, n).join("\n---\n");
+		assert.match(comments, /devloop: WAIVED — the orchestrator waived the review stage `design` of #\d+/);
+		assert.ok(comments.includes(`Reason: ${REASON}`));
+		assert.ok(textOf(await call(ctx, "devloop_status", {})).includes(`| #${n} | design | yes | waived`));
+		assert.match(textOf(await call(ctx, "devloop_gate", { branches: [branch] })), /GATE GREEN/);
+		// Idempotent: a second waive and a dispatch change nothing.
+		assert.match(textOf(await call(ctx, "devloop_overrule", { ticket: n, stage: "design", reason: REASON, waive: true })), /^WAIVED already/);
+		assert.match(textOf(await call(ctx, "devloop_dispatch", { stage: "design", ticket: n })), /waived by the orchestrator for this content/);
+		assert.equal(issueComments(ctx.repoSlug, n).filter((c) => c.includes("devloop: WAIVED")).length, 1, "one comment");
+		// New content: the waiver does not cover it — the stage is pending again.
+		sh(fx.repo, "checkout", "-q", branch);
+		writeFileSync(path.join(fx.repo, "page.css"), "changed\n");
+		sh(fx.repo, "commit", "-qam", "restyle");
+		sh(fx.repo, "push", "-q", "origin", branch);
+		sh(fx.repo, "checkout", "-q", "main");
+		assert.match(textOf(await call(ctx, "devloop_gate", { branches: [branch] })), /design \(pending\)/);
+	} finally { fx.cleanup(); }
+});
+
+test("waive (#478) refusals: no stage, short reason, unknown stage, an approved stage, a running child", async () => {
+	const fx = makeFixture(STAGE_CFG({}));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+		const refused = async (params: Record<string, unknown>, want: RegExp) => {
+			const res = await call(ctx, "devloop_overrule", params);
+			assert.equal(res.isError, true, textOf(res));
+			assert.match(textOf(res), want);
+		};
+		await refused({ ticket: n, reason: REASON, waive: true }, /WAIVE REFUSED — a waiver needs its stage/);
+		await refused({ ticket: n, stage: "design", reason: "nitpick", waive: true }, /the reason is too short/);
+		await refused({ ticket: n, stage: "nope", reason: REASON, waive: true }, /no review stage named 'nope'/);
+		await runStage(fx, ctx, n, "VERDICT: APPROVE\n");
+		await refused({ ticket: n, stage: "design", reason: REASON, waive: true }, /is approve; a stage is waivable only from pending or changes/);
+		const s = readState(ctx.stateDir);
+		s[String(n)] = { ...s[String(n)], status: "running", pid: process.pid };
+		writeState(ctx.stateDir, s);
+		await refused({ ticket: n, stage: "design", reason: REASON, waive: true }, /the implementer of #\d+ is running/);
+		assert.equal(issueComments(ctx.repoSlug, n).filter((c) => c.includes("devloop: WAIVED")).length, 0, "a refusal leaves no comment");
+	} finally { fx.cleanup(); }
+});
+
+test("waive (#478): a changes stage is waivable — the recorded reason satisfies it and the gate goes green", async () => {
+	const fx = makeFixture(STAGE_CFG({}));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n, branch } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+		await runStage(fx, ctx, n, "MUST FIX: contrast.\n\nVERDICT: CHANGES REQUIRED\n");
+		assert.equal(stageRecord(ctx, n).result, "CHANGES", "the stage sits on a CHANGES verdict");
+		assert.ok(textOf(await call(ctx, "devloop_gate", { branches: [branch] })).includes(`${branch}: design (changes)`));
+		// The waiver lands from changes too: the pinned allowance is pending OR changes.
+		const w = await call(ctx, "devloop_overrule", { ticket: n, stage: "design", reason: REASON, waive: true });
+		assert.equal(w.isError ?? false, false, textOf(w));
+		assert.match(textOf(w), new RegExp(`^WAIVED: stage design of #${n}`));
+		const rec = stageRecord(ctx, n);
+		assert.deepEqual([rec.result, rec.reason], ["WAIVED", REASON]);
+		assert.ok(rec.fingerprint, "the waiver binds to the content it was given");
+		assert.match(textOf(await call(ctx, "devloop_gate", { branches: [branch] })), /GATE GREEN/);
+		assert.ok(textOf(await call(ctx, "devloop_status", {})).includes(`| #${n} | design | yes | waived`));
+	} finally { fx.cleanup(); }
+});
+
+test("waive (#478) refusal: content that cannot be fingerprinted is not waivable — an unresolved stage placeholder leaves nothing for the waiver to bind to", async () => {
+	const fx = varsFixture({
+		stages: [{ name: "design", role: "design-reviewer", at: "review", paths: ["models/{{sandbox}}/{{spec}}/*.css"] }],
+	});
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		// The unstamped ticket: {{spec}} has no value, so the stage fingerprint cannot resolve.
+		const { n } = deliveredWithBody(fx, ctx, "Do it.\n", ["models/alpha/prd/a.css"]);
+		const res = await call(ctx, "devloop_overrule", { ticket: n, stage: "design", reason: REASON, waive: true });
+		assert.equal(res.isError, true, textOf(res));
+		assert.match(textOf(res), /WAIVE REFUSED — stage 'design' of #\d+ cannot be waived: the branch content cannot be fingerprinted/);
+		assert.match(textOf(res), /fix the branch ref or the stage's variables first/);
+		assert.equal(issueComments(ctx.repoSlug, n).filter((c) => c.includes("devloop: WAIVED")).length, 0, "a refusal leaves no comment");
+		assert.equal(stageRecord(ctx, n), undefined, "a refusal leaves no record");
+	} finally { fx.cleanup(); }
+});
+
+test("the gate refusal on a changes stage names the overrule as available (the remedy list follows the state, #478)", async () => {
+	const fx = makeFixture(STAGE_CFG({}));
+	setupEnv(fx);
+	projectRole(fx, "design-reviewer", "contract: verdict\n");
+	sh(fx.repo, "push", "-q", "origin", "main");
+	try {
+		const ctx = ctxWithAgents(fx);
+		const { n, branch } = deliveredTicket(fx, ctx, "Style the page", "page.css");
+		await runStage(fx, ctx, n, "Nothing to name.\n\nVERDICT: CHANGES REQUIRED\n");
+		const res = await call(ctx, "devloop_gate", { branches: [branch] });
+		assert.equal(res.isError, true);
+		assert.match(textOf(res), /GATE REFUSED — stage-pending/);
+		assert.ok(textOf(res).includes(`${branch}: design (changes)`), textOf(res));
+		assert.match(textOf(res), new RegExp(`available — the implementer's fix round, then re-review; devloop_overrule \\{ticket: ${n}, stage: "design", reason\\}`), textOf(res));
+		assert.ok(!textOf(res).includes("unavailable — devloop_overrule"), "a CHANGES verdict IS on record: overrule is available");
+	} finally { fx.cleanup(); }
+});
+
 // --- the explicit, recorded child context (ticket #285) ------------------------
 //
 // The regressions these tests guard: a misconfigured children.preamble letting the

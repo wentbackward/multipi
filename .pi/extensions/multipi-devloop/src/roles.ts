@@ -179,3 +179,23 @@ export function discoverRoles(bundledDir: string, projectDir?: string, base?: Ba
 export function findRole(bundledDir: string, name: string, projectDir?: string, base?: BaseRoleSource): RoleDef | undefined {
 	return discoverRoles(bundledDir, projectDir, base).find((r) => r.name === name);
 }
+
+/**
+ * True when the role's OWN template states its terminal-line contract (ticket #478): a
+ * `verdict` role's prompt mentions `VERDICT:`, a `score` role's mentions the score JSON
+ * (`"scores"`), a `status` role's mentions `STATUS:`. This is the lint behind the doctor's
+ * setup check and the dispatch receipt note — the dead end it catches: a project stage role
+ * that declares `contract: verdict` but whose template never shows the model the line the
+ * stage state machine parses (its reports then satisfy nothing, ever). A mention anywhere in
+ * the prompt counts (a lint, not a verdict parser: quotes in prose never decide a verdict).
+ */
+export function roleStatesContract(role: Pick<RoleDef, "contract" | "systemPrompt">): boolean {
+	switch (role.contract) {
+		case "verdict":
+			return /VERDICT:/.test(role.systemPrompt);
+		case "score":
+			return /"scores"/.test(role.systemPrompt);
+		default:
+			return /STATUS:/.test(role.systemPrompt);
+	}
+}

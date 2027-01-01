@@ -422,3 +422,28 @@ test("the fix pass sweeps a dead fixtmp file and leaves a live process's alone",
 		rmSync(fx, { recursive: true, force: true });
 	}
 });
+
+// --- the stage role's contract lint (ticket #478) -----------------------------------
+
+test("doctor: a stage role whose template never states the VERDICT line is a problem; stating it, ok (#478)", () => {
+	// The #478 dead end, caught at setup: the role declares `contract: verdict` but its
+	// template never shows the model the line the stage state machine parses.
+	const cases: Array<{ body: string; want: RegExp; problem: boolean }> = [
+		{ body: "Review the design against the rubric and score every item.\n", want: /stage design[\s\S]*never states the VERDICT line/, problem: true },
+		{ body: "Review the design.\n\nEnd with VERDICT: APPROVE or VERDICT: CHANGES REQUIRED.\n", want: /ok\s+stage design \(review/, problem: false },
+	];
+	for (const c of cases) {
+		const fx = makeFx(false);
+		try {
+			writeFileSync(path.join(fx, "repo", ".devloop.json"), JSON.stringify({ stages: [{ name: "design", role: "design-reviewer", at: "review" }] }));
+			mkdirSync(path.join(fx, "repo", ".pi", "agents"), { recursive: true });
+			writeFileSync(path.join(fx, "repo", ".pi", "agents", "design-reviewer.md"), `---\nname: design-reviewer\ndescription: reviews designs\ncontract: verdict\n---\n${c.body}`);
+			const out = runDoctor(fx, []);
+			const text = out.stdout + out.stderr;
+			assert.match(text, c.want, `the doctor output lacks the pinned line: ${text}`);
+			assert.equal(/PROBLEM stage design/.test(text), c.problem, `unexpected problem line state: ${text}`);
+		} finally {
+			rmSync(fx, { recursive: true, force: true });
+		}
+	}
+});
