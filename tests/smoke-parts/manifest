@@ -25,7 +25,10 @@
 # + hygiene blocks (-60), 07-deps-p3-p5 drops the P3 shim matrix + P5 acceptance
 # replay (-227). 08-liveness is unchanged (363) — its only #468 touch is the seam
 # list dropping the retired MULTIPI_APPROVE_NOW_MS. Net #468 delta: -333 legs.
-# Totals: 1709 legs.
+# Totals: 1716 legs.
+# #478 adds seven 08-liveness legs (the blocked-question options rule x2, the comment
+# activity reset x2, the repeat-nudge fallback x3 — the fallback leg delivers its first
+# nudge for real, review #478): 08-liveness 363 → 370, totals 1716.
 01-infra 55
 02-heavy 23
 03-gate-chain 383
@@ -33,7 +36,7 @@
 05-install-scenario-cleanup 183
 06-doctorfix-permissions 90
 07-deps-p3-p5 17
-08-liveness 363
+08-liveness 370
 09-board-holds 140
 10-verify-extension 100
 11-ledger 79

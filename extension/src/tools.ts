@@ -34,7 +34,7 @@ import {
 } from "./brief.ts";
 import * as childreg from "./childreg.ts";
 import { spawnPi, parentModelArg, type ChildResult } from "./child.ts";
-import { contractOfName, discoverRoles, findRole, type BaseRoleSource, type RoleContract, type RoleDef } from "./roles.ts";
+import { contractOfName, discoverRoles, findRole, roleStatesContract, type BaseRoleSource, type RoleContract, type RoleDef } from "./roles.ts";
 import { decideScore, parseScore, DEFAULT_SCORE_THRESHOLD } from "./score.ts";
 import { OVERRULE_REASON_MIN, putReviewOverrule, reportHash, reviewOverruled, baseRef, branchRef, labelsApply, putStageRecord, readStageRecords, stageEntryKey, stageFingerprint, stageKey, stageSatisfied, stageState, stagesAt, type Fingerprint, type StageRecord, type StageState } from "./stages.ts";
 import { freshDir, listFiles, materializeTrusted, runPrepare } from "./stageprep.ts";
@@ -676,6 +676,9 @@ interface StageView {
 	stage: StageSpec;
 	state: StageState;
 	record?: StageRecord;
+	/** The branch's CURRENT fingerprint and head sha when they resolved (the waiver records them). */
+	fingerprint?: string;
+	sha?: string;
 }
 
 // ---- variables (spec 2026-12-09-config-variables) ---------------------------
@@ -801,7 +804,7 @@ function reviewStageViews(ctx: ToolContext, branch: string, ticket: number | nul
 		}
 		if (!fp) return { stage, state: running ? "running" : "pending", record };
 		const applies = ticketLabels === null ? true : labelsApply(stage, ticketLabels);
-		return { stage, state: stageState({ applies, fingerprint: fp.fingerprint, record, running }), record };
+		return { stage, state: stageState({ applies, fingerprint: fp.fingerprint, record, running }), record, fingerprint: fp.fingerprint, sha: fp.sha };
 	});
 }
 
@@ -813,10 +816,19 @@ function ticketOfBranch(state: DispatchState, branch: string): number | null {
 
 /**
  * The gate's hard enforcement (spec §3.2 rule 1): the branches of a train that hold an
- * unsatisfied REQUIRED review stage, as `branch: stage (state), …` lines. Empty = the gate
- * may run. No stage configured = no work at all (no git, no tracker).
+ * unsatisfied REQUIRED review stage. Empty = the gate may run. No stage configured = no work
+ * at all (no git, no tracker). Each entry carries the state, so the refusal can name the
+ * remedies that are AVAILABLE for it (ticket #478: a refusal that names impossible escapes
+ * teaches the orchestrator to escalate instead of act).
  */
-export function pendingStageLines(ctx: ToolContext, branches: readonly string[]): string[] {
+export interface PendingStage {
+	branch: string;
+	stage: string;
+	state: StageState;
+	ticket: number | null;
+}
+
+export function pendingStages(ctx: ToolContext, branches: readonly string[]): PendingStage[] {
 	const required = stagesAt(ctx.cfg.stages, "review").filter((s) => s.required);
 	if (required.length === 0) return [];
 	const state = readState(ctx.stateDir);
@@ -830,7 +842,7 @@ export function pendingStageLines(ctx: ToolContext, branches: readonly string[])
 			issues = null; // labels unknown: a labels filter applies (fail closed)
 		}
 	}
-	const lines: string[] = [];
+	const out: PendingStage[] = [];
 	for (const branch of branches) {
 		// The lanes (tickets #283, #402): a dl/maint-* or dl/ledger-* branch rides the
 		// gate with no ticket, no review and no stage record — the stage check has
@@ -839,10 +851,28 @@ export function pendingStageLines(ctx: ToolContext, branches: readonly string[])
 		const ticket = ticketOfBranch(state, branch);
 		const issue = issues && ticket !== null ? issues.find((i) => i.number === ticket) : undefined;
 		const labels = issue?.labels ?? null;
-		const open = reviewStageViews(ctx, branch, ticket, labels, state, records, issue?.body ?? null).filter((v) => v.stage.required && !stageSatisfied(v.state));
-		if (open.length > 0) lines.push(`${branch}: ${open.map((v) => `${v.stage.name} (${v.state})`).join(", ")}`);
+		for (const v of reviewStageViews(ctx, branch, ticket, labels, state, records, issue?.body ?? null)) {
+			if (v.stage.required && !stageSatisfied(v.state)) out.push({ branch, stage: v.stage.name, state: v.state, ticket });
+		}
 	}
-	return lines;
+	return out;
+}
+
+/**
+ * One remedy line of the stage-pending refusal (ticket #478): the escapes the CURRENT state
+ * actually offers. `pending` (no record, or the content changed): re-dispatch, or the waiver
+ * when the role cannot emit a verdict line — overrule is UNAVAILABLE (no CHANGES on record).
+ * `changes`: the fix round, overrule, or the waiver. `running`: wait for the report.
+ */
+function pendingStageRemedy(p: PendingStage): string {
+	const at = p.ticket !== null ? ` #${p.ticket}` : "";
+	if (p.state === "running") return `- ${p.stage} (running) on ${p.branch}${at}: available — wait for the child; devloop_status collects its report.`;
+	if (p.ticket === null) return `- ${p.stage} (${p.state}) on ${p.branch}: no ticket is bound to this branch — bind one before any remedy can name it.`;
+	const waive = `devloop_overrule {ticket: ${p.ticket}, stage: "${p.stage}", reason, waive: true} (the waiver: a recorded reason satisfies the stage the loop cannot — e.g. a role that emits no parsable verdict line)`;
+	if (p.state === "changes") {
+		return `- ${p.stage} (changes) on ${p.branch}${at}: available — the implementer's fix round, then re-review; devloop_overrule {ticket: ${p.ticket}, stage: "${p.stage}", reason}; ${waive}.`;
+	}
+	return `- ${p.stage} (${p.state}) on ${p.branch}${at}: available — devloop_dispatch {stage: "${p.stage}", ticket: ${p.ticket}}; ${waive}. unavailable — devloop_overrule (no CHANGES verdict on record).`;
 }
 
 /** How a stage state reads in the status (`changes (round n/max)`). */
@@ -850,6 +880,7 @@ function stageStateText(v: StageView): string {
 	const mode = v.record?.textMode && (v.state === "approve" || v.state === "changes") ? ` · ${TEXT_MODE_MARK}` : "";
 	if (v.state === "changes") return `changes (round ${v.record?.round ?? 1}/${v.stage.maxRounds})${mode}`;
 	if (v.state === "overruled") return `overruled (was changes, round ${v.record?.round ?? 1}/${v.stage.maxRounds})`;
+	if (v.state === "waived") return v.record?.round ? `waived (round ${v.record.round}/${v.stage.maxRounds})` : "waived";
 	return `${v.state}${mode}`;
 }
 
@@ -916,6 +947,9 @@ async function dispatchStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole
 	}
 	if (prev?.result === "OVERRULED" && prev.fingerprint === fp.fingerprint) {
 		return text(`STAGE ${stage.name} #${ticket}: overruled by the orchestrator for this content (judged at ${prev.sha.slice(0, 9)}). No child was spawned; the stage is satisfied until the content changes.`);
+	}
+	if (prev?.result === "WAIVED" && prev.fingerprint === fp.fingerprint) {
+		return text(`STAGE ${stage.name} #${ticket}: waived by the orchestrator for this content (waived at ${prev.sha.slice(0, 9)}). No child was spawned; the stage is satisfied until the content changes.`);
 	}
 
 	const entry: DispatchEntry = {
@@ -1004,7 +1038,13 @@ async function dispatchStage(ctx: ToolContext, stage: StageSpec, role: SpawnRole
 		}).promise;
 	};
 	attachCompletion(ctx, run(), key, entry, stageCompletion(stage, role, ticket, branch, fp, prev));
-	return dispatchReceipt(ctx, role.name, key, ticket, entry, {});
+	// The contract lint (ticket #478): the role's own template never states the terminal
+	// line its contract needs. The brief carries the contract, but a role that ignores the
+	// brief satisfies nothing — say so at dispatch, where the orchestrator can still act.
+	const gap = roleStatesContract(role)
+		? []
+		: [`WARNING role contract: the role '${role.name}' template never states the ${role.contract === "score" ? "score JSON line" : "VERDICT line"} its contract needs — the brief carries it, but a report without the line satisfies nothing; fix .pi/agents/${role.name}.md (doctor flags it)`];
+	return dispatchReceipt(ctx, role.name, key, ticket, entry, gap.length > 0 ? { warning: gap } : {});
 }
 
 /**
@@ -2227,10 +2267,12 @@ function canSignal(pid: number): boolean {
  * the ticket BEFORE it records anything (no audit trail, no overrule). It sets no label and
  * it cannot touch the batch gate, the scenario stage or the plan loop.
  */
-export async function overruleImpl(ctx: ToolContext, params: { ticket: number; stage?: string; reason: string }): Promise<AgentToolResult<undefined>> {
+export async function overruleImpl(ctx: ToolContext, params: { ticket: number; stage?: string; reason: string; waive?: boolean }): Promise<AgentToolResult<undefined>> {
 	const err = (m: string): AgentToolResult<undefined> => ({ ...text(m), isError: true });
 	const ticket = params.ticket;
 	const reason = (params.reason ?? "").replace(/\s+/g, " ").trim();
+	const waiving = params.waive === true;
+	if (waiving && params.stage === undefined) return err("WAIVE REFUSED — a waiver needs its stage: devloop_overrule {ticket, stage, reason, waive: true}. Only a review stage can be waived.");
 	if (reason.length < OVERRULE_REASON_MIN) return err(`OVERRULE REFUSED — the reason is too short (${reason.length} of at least ${OVERRULE_REASON_MIN} characters). Say why the verdict is set aside.`);
 	const state = reconcileState(ctx.stateDir).state;
 	if (state[String(ticket)]?.status === "running") return err(`OVERRULE REFUSED — the implementer of #${ticket} is running. Wait for its report.`);
@@ -2271,6 +2313,30 @@ export async function overruleImpl(ctx: ToolContext, params: { ticket: number; s
 	const view = reviewStageViews(ctx, branch, ticket, issue.labels, state, records, issue.body).find((v) => v.stage.name === stage.name);
 	if (!view) return err(`OVERRULE REFUSED — stage '${stage.name}' has no state for #${ticket}.`);
 	if (view.state === "overruled") return text(`OVERRULED already: stage ${stage.name} of #${ticket}, for this content. Nothing was changed.`);
+	if (waiving) {
+		// The waiver (ticket #478): the escape from a stage the loop cannot satisfy — a role
+		// that emits no parsable verdict line leaves the stage PENDING forever, and overrule
+		// (a CHANGES-only ground) cannot reach it. A ground distinct from overrule: the record
+		// reads WAIVED, and the comment says so.
+		if (view.state === "waived") return text(`WAIVED already: stage ${stage.name} of #${ticket}, for this content. Nothing was changed.`);
+		if (view.state !== "pending" && view.state !== "changes") {
+			return err(`WAIVE REFUSED — stage '${stage.name}' of #${ticket} is ${view.state}; a stage is waivable only from pending or changes (the dead-end shapes: no record on this content, or a verdict the content outlived).`);
+		}
+		// The waiver binds a reason to CONTENT. When the content cannot be fingerprinted — an
+		// unresolved stage placeholder, an unresolvable branch ref — the record would carry an
+		// empty fingerprint that no future state can ever match: the stage stays pending and
+		// the gate refuses every train pointing back at this waiver. Refuse instead (review #478).
+		if (view.fingerprint === undefined) {
+			return err(`WAIVE REFUSED — stage '${stage.name}' of #${ticket} cannot be waived: the branch content cannot be fingerprinted; fix the branch ref or the stage's variables first — a waiver cannot bind to content that does not resolve.`);
+		}
+		try {
+			addComment(ctx.repoSlug, ticket, `devloop: WAIVED — the orchestrator waived the review stage \`${stage.name}\` of #${ticket}: the loop cannot satisfy it from the reports on record (e.g. a role that emits no parsable verdict line).\n\nReason: ${reason}`);
+		} catch (e) {
+			return err(`WAIVE REFUSED — the ticket comment could not be written (${e instanceof Error ? e.message.split("\n")[0] : String(e)}). A waiver needs its record on the ticket; nothing was changed.`);
+		}
+		putStageRecord(ctx.stateDir, { stage: stage.name, ticket, branch, result: "WAIVED", round: view.record?.round ?? 0, sha: view.sha ?? "", fingerprint: view.fingerprint, ...(view.record?.report ? { report: view.record.report } : {}), reason, at: Date.now() });
+		return text(`WAIVED: stage ${stage.name} of #${ticket}. The stage is satisfied for this content; a change of the content makes it pending again. The reason is on the ticket. Next: if this stage set the ticket dl/blocked, set it back to dl/in-review; when every required stage is satisfied, label dl/approved.`);
+	}
 	if (view.state !== "changes" || !view.record) {
 		return err(`OVERRULE REFUSED — stage '${stage.name}' of #${ticket} is ${view.state}, not changes. Only a CHANGES result for the current content can be overruled${view.state === "pending" ? `; run it first: devloop_dispatch {stage: "${stage.name}", ticket: ${ticket}}` : ""}.`);
 	}
@@ -3001,11 +3067,14 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 			runBounded(TOOL_NAMES.gate, toolCtx, async (ctx) => {
 				// Hard enforcement of required review stages (spec 2026-12-09 §3.2): a local
 				// refusal that precedes the script, every check and every remote call of the gate.
-				const pending = pendingStageLines(ctx, params.branches);
+				const pending = pendingStages(ctx, params.branches);
 				if (pending.length > 0) {
-					const tail = pending.join("\n");
+					const tail = pending.map((p) => `${p.branch}: ${p.stage} (${p.state})`).join("\n");
+					// The remedies follow the state (ticket #478): every line says which escapes
+					// the current state offers, and which are impossible and why.
+					const remedies = pending.map(pendingStageRemedy).join("\n");
 					return {
-						...text(`GATE REFUSED — stage-pending: a required review stage is not satisfied for the current content of these branches. Nothing was checked.\n${tail}\nRun devloop_dispatch {stage, ticket} for each pending stage (a "changes" stage first needs the implementer's fix round, or devloop_overrule when its findings give no path forward), then gate again.`),
+						...text(`GATE REFUSED — stage-pending: a required review stage is not satisfied for the current content of these branches. Nothing was checked.\n${tail}\nRemedies — availability per state:\n${remedies}\nThen gate again.`),
 						details: { status: "error", tail, exitCode: 0, refusal: "stage-pending" } as GateOutcome,
 						isError: true,
 					};
@@ -3226,15 +3295,16 @@ export function makeTools(instructions?: string): Array<ToolDefinition<TSchema, 
 	});
 
 	const overruleSchema = Type.Object({
-		ticket: Type.Number({ description: "Ticket whose reviewer verdict is overruled" }),
-		stage: Type.Optional(Type.String({ description: "Name of the review stage to overrule; omit to overrule the code review" })),
-		reason: Type.String({ description: "Why the verdict is set aside (at least 20 characters; it is recorded on the ticket)" }),
+		ticket: Type.Number({ description: "Ticket whose reviewer verdict is overruled, or whose review stage is waived" }),
+		stage: Type.Optional(Type.String({ description: "Name of the review stage to overrule or waive; omit to overrule the code review" })),
+		reason: Type.String({ description: "Why the verdict is set aside, or the stage waived (at least 20 characters; it is recorded on the ticket)" }),
+		waive: Type.Optional(Type.Boolean({ description: "true: waive the stage instead of overruling a verdict — the recorded escape from a stage the loop cannot satisfy (e.g. a role that emits no parsable verdict line); needs the stage; waivable from pending or changes, but not when the branch content cannot be fingerprinted — fix the branch ref or the stage's variables first" })),
 	});
 	const overrule = defineTool({
 		name: TOOL_NAMES.overrule,
 		label: "Overrule a reviewer",
 		description:
-			"Overrule a CHANGES REQUIRED verdict of the code review (no stage) or of one review stage (stage) for a ticket, with a reason. Use it when the findings give no path forward (nothing to fix, or the content belongs to another ticket) or are not critical. Never use it for a correctness or security finding, or to save time. Needs an existing CHANGES verdict for the current content; records the reason as a comment on the ticket; the result reads OVERRULED and counts as passed until the content (stage) or the review report (code review) changes. Cannot overrule the batch gate, the scenario stage or the plan loop. Sets no label.",
+			"Overrule a CHANGES REQUIRED verdict of the code review (no stage) or of one review stage (stage) for a ticket, with a reason. Use it when the findings give no path forward (nothing to fix, or the content belongs to another ticket) or are not critical. Never use it for a correctness or security finding, or to save time. Needs an existing CHANGES verdict for the current content; records the reason as a comment on the ticket; the result reads OVERRULED and counts as passed until the content (stage) or the review report (code review) changes. With `waive: true` the tool WAIVES one review stage instead: the recorded escape from a stage the loop cannot satisfy (a role whose reports carry no parsable verdict line dead-ends the stage at pending, where overrule cannot reach). Never waive to save time: a waiver is the escape of a stage the loop cannot satisfy, never of a stage the loop has not tried. Waivable from pending or changes; the result reads WAIVED and satisfies the stage until the content changes. Cannot overrule the batch gate, the scenario stage or the plan loop. Sets no label.",
 		parameters: overruleSchema,
 		execute: (_id, params: Params<typeof overruleSchema>, _s, _u, toolCtx) => runBounded(TOOL_NAMES.overrule, toolCtx, (c) => overruleImpl(c, params)),
 	});

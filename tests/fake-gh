@@ -473,8 +473,11 @@ case "${1:-} ${2:-}" in
           # Newlines are encoded as literal \n AFTER the quote/backslash escaping: a comment
           # is a SINGLE JSON string, the same contract the issue BODY in `issue list` follows.
           body_nl=$(jesc "$(cat "$dir/comments/$n/$f")" | awk '{printf "%s%s", (NR>1?"\\n":""), $0}')
+          # createdAt (ticket #478): the file's mtime as UTC ISO — the smoke legs steer it
+          # with touch; the real CLI stamps the comment's creation time.
+          cm_iso=$(date -u -d "@$(stat -c %Y "$dir/comments/$n/$f")" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)
           [ "$first" = 1 ] || cmts="$cmts,"
-          cmts="$cmts{\"body\":\"$body_nl\"}"
+          cmts="$cmts{\"body\":\"$body_nl\",\"createdAt\":\"$cm_iso\"}"
           first=0
         done
         cmts="$cmts]"

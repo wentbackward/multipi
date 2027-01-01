@@ -1944,8 +1944,8 @@ expect "blocked dedupe step 2: the ledger still holds a single wake entry" "1" "
 LV_NOW=$((TB2 + 61000 + 25 * 3600000))
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_M" GH_REPO=owner/fixture MULTIPI_WATCH_BLOCKED_MS=60000
-expect "blocked dedupe step 3: 25h after the wake the window lapsed → woken again" \
-  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 25h1m — "Is the bound right?". Resume or drop it.' \
+expect "blocked dedupe step 3: 25h after the wake the window lapsed → woken again with the FALLBACK wording (#478)" \
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 25h1m — "Is the bound right?". No decision since the earlier nudge — take the least-degrading reversible step: record the assumption and proceed, or park the ticket with a comment naming the wait.' \
   "$(wk_msgs | wk_seqnorm | tail -1)"
 expect "blocked dedupe step 3: the ledger now carries TWO wake entries for the ticket" \
   "2" "$(grep -cF ' BLOCKED n=1 ' "$wl" 2>/dev/null)"
@@ -2149,8 +2149,8 @@ expect "blocked throttle: the ledger still carries exactly one BL-PROBE stamp" "
 LV_NOW=$((THR_T + 5 * 86400000 + 90060000))   # 25h+1m after the wake: 24h dedupe lapsed, throttle long past
 mkstate idle 1000 0 0
 lvwatch FAKE_GH_DIR="$BLGH_T" GH_REPO=owner/fixture
-expect "blocked throttle: 25h+1m later (dedupe lapsed) the second probe wakes again" \
-  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 6d — "Throttle me gently?". Resume or drop it.' \
+expect "blocked throttle: 25h+1m later (dedupe lapsed) the second probe wakes again with the FALLBACK wording (#478)" \
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 6d — "Throttle me gently?". No decision since the earlier nudge — take the least-degrading reversible step: record the assumption and proceed, or park the ticket with a comment naming the wait.' \
   "$(wk_msgs | wk_seqnorm | tail -1)"
 expect "blocked throttle: the inbox holds the fresh re-wake (the 25h-old first intent aged out and was TTL-swept)" "1" "$(wk_n)"
 expect "blocked throttle: the second probe stamped a second BL-PROBE line (and a second ledger entry)" \
@@ -2310,7 +2310,79 @@ expect "blocked dep cap: exactly 10 merged deps (fully verifiable) keep the clai
   "$(wk_first_msg | wk_seqnorm)"
 expect "blocked dep cap: the log flags resumed=1 at the exact cap" "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=1 approx=0' "$wl" 2>/dev/null)"
 
-rm -rf "$BLGH" "$BLGH_M" "$BLGH_M2" "$BLGH_R" "$BLGH_R2" "$BLGH_X" "$BLGH_CM" "$BLGH_F" "$BLGH_N" "$BLGH_O" "$BLGH_E" "$work/blgh-nox" "$BLGH_T" "$BLGH_C" "$BLGH_B" "$BLGH_P" "$BLGH_D" "$BLGH_K11" "$BLGH_K10"
+# (f17) (#478) the question with NUMBERED OPTIONS: a lead-in line ending in ":" above a
+# numbered option list (or a bare numbered option). The old extractor reported
+# "(no question found in issue)" for this well-formed shape.
+BLGH_OPT="$work/blgh-options"; mkdir -p "$BLGH_OPT"
+FAKE_GH_DIR="$BLGH_OPT" gh issue create "Options question" "Parked on a design call. The body holds no question." >/dev/null
+FAKE_GH_DIR="$BLGH_OPT" gh issue comment 1 --body "Decision needed:
+
+1. Keep the current design
+2. Rework the layout" >/dev/null
+FAKE_GH_DIR="$BLGH_OPT" gh issue edit 1 --add-label dl/blocked >/dev/null
+printf '%s dl/blocked\n' "$LV_BISO" >"$BLGH_OPT/timeline/1"
+LV_NOW=$((TB + 5 * 86400000))
+lvfresh
+mkstate idle 1000 0 0
+lvwatch FAKE_GH_DIR="$BLGH_OPT" GH_REPO=owner/fixture
+expect "blocked options (#478): a colon lead-in above numbered options IS the question" \
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "Decision needed:". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
+
+# (f17b) the bare numbered option, no lead-in: the first option line is the question.
+BLGH_OPT2="$work/blgh-options-2"; mkdir -p "$BLGH_OPT2"
+FAKE_GH_DIR="$BLGH_OPT2" gh issue create "Bare options" "Parked; the comment holds only the options." >/dev/null
+FAKE_GH_DIR="$BLGH_OPT2" gh issue comment 1 --body "1. Merge now
+2. Wait for the release" >/dev/null
+FAKE_GH_DIR="$BLGH_OPT2" gh issue edit 1 --add-label dl/blocked >/dev/null
+printf '%s dl/blocked\n' "$LV_BISO" >"$BLGH_OPT2/timeline/1"
+lvfresh
+mkstate idle 1000 0 0
+lvwatch FAKE_GH_DIR="$BLGH_OPT2" GH_REPO=owner/fixture
+expect "blocked options (#478): a bare numbered option line is the question" \
+  'BLOCKED [seq=<seq>] (multipi-watch): #1 has awaited a human decision for 5d — "1. Merge now". Resume or drop it.' \
+  "$(wk_first_msg | wk_seqnorm)"
+
+# (f18) (#478) the blocked timer RESETS on ticket activity: the dl/blocked label event is
+# old, but the newest comment is recent — the age is measured from the comment, the ticket
+# sits under the bound, and nothing wakes (the timer no longer counts worked-on time).
+BLGH_ACT="$work/blgh-activity"; mkdir -p "$BLGH_ACT"
+FAKE_GH_DIR="$BLGH_ACT" gh issue create "Acted on recently" "Parked a while ago." >/dev/null
+FAKE_GH_DIR="$BLGH_ACT" gh issue comment 1 --body "Operator pinged; work continues." >/dev/null
+FAKE_GH_DIR="$BLGH_ACT" gh issue edit 1 --add-label dl/blocked >/dev/null
+printf '%s dl/blocked\n' "$LV_BISO" >"$BLGH_ACT/timeline/1"
+LV_NOW=$((TB + 5 * 86400000))
+# The comment is 1 h old AT THE PINNED CLOCK (the fake stamps createdAt from the file mtime).
+touch -d "@$((LV_NOW / 1000 - 3600))" "$BLGH_ACT"/comments/1/*
+lvfresh
+mkstate idle 1000 0 0
+lvwatch FAKE_GH_DIR="$BLGH_ACT" GH_REPO=owner/fixture
+expect "blocked activity (#478): a recent comment resets the timer — 1h of waiting is not 5d" "0" "$LV_RC"
+[ -n "$(grep -F ' BLOCKED' "$wl" 2>/dev/null)" ] && fail "an actively-worked ticket woke anyway" \
+  || pass "blocked activity: a fresh comment leaves no BLOCKED log line"
+
+# (f19) (#478) the fallback wording: a nudge already delivered for the ticket and the 24h
+# window lapsed (no human response) — the nudge advises the least-degrading reversible
+# step instead of repeating "Resume or drop it." The FIRST nudge is delivered for real
+# (lvfresh cleared the ledger, so f17's earlier delivery is gone): the leg then guards the
+# ledger grep pattern " BLOCKED n=<num> " against a future log-format change.
+LV_NOW=$((TB + 5 * 86400000))
+lvfresh
+mkstate idle 1000 0 0
+lvwatch FAKE_GH_DIR="$BLGH_OPT" GH_REPO=owner/fixture
+expect "blocked fallback (#478): the first delivered nudge lands in the ledger" \
+  "1" "$(grep -cF ' BLOCKED n=1 age=432000000 resumed=0 approx=0' "$wl" 2>/dev/null)"
+# Clear the inbox but KEEP the ledger: the next tick is the repeat.
+rm -rf "$lvstate/wake-inbox"
+LV_NOW=$((TB + 5 * 86400000 + 25 * 3600000))
+mkstate idle 1000 0 0
+lvwatch FAKE_GH_DIR="$BLGH_OPT" GH_REPO=owner/fixture
+expect "blocked fallback (#478): the repeat nudge advises the least-degrading reversible step" \
+  "1" "$(wk_msgs | grep -cF 'least-degrading reversible step')"
+expect "blocked fallback (#478): the repeat nudge no longer says Resume or drop it" \
+  "0" "$(wk_msgs | tail -1 | grep -cF 'Resume or drop it')"
+
+rm -rf "$BLGH" "$BLGH_M" "$BLGH_M2" "$BLGH_R" "$BLGH_R2" "$BLGH_X" "$BLGH_CM" "$BLGH_F" "$BLGH_N" "$BLGH_O" "$BLGH_E" "$work/blgh-nox" "$BLGH_T" "$BLGH_C" "$BLGH_B" "$BLGH_P" "$BLGH_D" "$BLGH_K11" "$BLGH_K10" "$BLGH_OPT" "$BLGH_OPT2" "$BLGH_ACT"
 
 # Doc agreement (round-3 fold 4): the spec's --daemon sentence and the script header must
 # tell the same story — the script does NOT self-daemonize; the extension's detached spawn

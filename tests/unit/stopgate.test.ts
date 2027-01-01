@@ -827,6 +827,9 @@ test("stage work: a pending required stage blocks and names the dispatch call", 
 	assert.equal(d.bumpCounter, false, "loop drive never burns the bounded counter");
 	assert.match(d.message, /#7 awaiting stage design/);
 	assert.match(d.message, /devloop_dispatch \{stage: "design", ticket: 7\}/);
+	// The dead-end escape (ticket #478): a stage whose role emits no verdict line re-runs
+	// forever — the nudge names the waiver beside the dispatch.
+	assert.match(d.message, /devloop_overrule \{ticket: 7, stage: "design", reason, waive: true\}/);
 });
 
 test("stage work: a stage that asked for changes sends the implementer back, not the stage", () => {
@@ -834,6 +837,7 @@ test("stage work: a stage that asked for changes sends the implementer back, not
 	assert.equal(d.action, "block");
 	assert.match(d.message, /#7 \(stage design\)/);
 	assert.match(d.message, /re-dispatch the implementer/);
+	assert.match(d.message, /waive: true/, "the waiver rides the changes clause too (#478)");
 	assert.ok(!/devloop_dispatch \{stage/.test(d.message));
 });
 

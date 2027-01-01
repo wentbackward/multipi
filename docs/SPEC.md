@@ -122,10 +122,10 @@ registration, the bounded-run labels, the provider grammar probe and the pins be
 | `devloop_dispatch` | `{role?: "implementer"|"code-reviewer"|"verifier"|"analyst"|"scenario-writer"|"<project role>", stage?, ticket?, branch?, worktree?, task?, spec?, focus?}` | Spawns the role as an isolated headless child with its role prompt; the behaviour detail follows the table. Capacity: at most `implementers.max` in-flight implementers (default `heavy.slots`); a further dispatch is refused with the in-flight list. An unmerged dependency refuses the dispatch (`deps-unmerged`), resolved local-first and fail-closed, before any side effect. A drafted plan refuses implementers (`plan-pending`); a `stage` runs the configured review stage for the ticket or the plan. Fire-and-poll: a receipt lands at once; the report rides the next `devloop_status` late-report ledger. The `orchestrator.tool_timeout_minutes` bound remains as the preflight safety net only. |
 | `devloop_cancel` | `{ticket}` | Kills one running child (SIGTERM to its process group, SIGKILL after the grace); the worktree and branch survive, a re-dispatch resumes. A pid<=0 entry (the spawn placeholder that never landed) is never signalled — `process.kill(0, …)` would target the caller's own process group; the cancel simply marks it interrupted (the same reclaim `pruneDead`'s grace applies later) and the result says so (#171; `devloop_pause` guards its kill sites identically). |
 | `devloop_pause` | — | Operator checkpoint: terminates every running child (bounded 15 s kill-wait, laggards reported), writes `HANDOFF.md` to the notes dir (per-child positions + open-board snapshot), comments each interrupted ticket. Resume = fresh session reading the handoff. |
-| `devloop_gate` | `{branches: string[]}` (merge order) | Local refusal first — `stage-pending`: a branch whose REQUIRED review stage is not satisfied for its current content (§8) is named with its stages, and nothing runs (no script, no check, no remote call of the gate). Then wraps `scripts/gate-train.sh`: stacks the branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`) — plus, whenever `docs.prd` is set, the built-in `ledger` check on the stacked train (§6: a red ledger is a red check like any other, `ledger` in the failing list; unset ⇒ one skip line in the gate output and its log) — then the scenario stage (store on). Result: green / red (failing tail) / conflict (branch named) / error. |
+| `devloop_gate` | `{branches: string[]}` (merge order) | Local refusal first — `stage-pending`: a branch whose REQUIRED review stage is not satisfied for its current content (§8) is named with its stages, and nothing runs (no script, no check, no remote call of the gate). The refusal's remedy list follows the STATE (ticket #478): each pending stage names the escapes the current state offers — `pending`: re-dispatch, or the waiver; `overrule` is named UNAVAILABLE with its reason (no CHANGES verdict on record); `changes`: the implementer's fix round, `devloop_overrule`, or the waiver; `running`: wait for the report. Then wraps `scripts/gate-train.sh`: stacks the branches on the latest base in the gate worktree, runs every configured check once (heavy ones through `heavy.sh`) — plus, whenever `docs.prd` is set, the built-in `ledger` check on the stacked train (§6: a red ledger is a red check like any other, `ledger` in the failing list; unset ⇒ one skip line in the gate output and its log) — then the scenario stage (store on). Result: green / red (failing tail) / conflict (branch named) / error. |
 | `devloop_merge` | `{branches: string[]}` (same order as the gate) | Wraps `scripts/merge-train.sh`: replays each branch on the current base, asserts the replayed tree is exactly the gated tree, opens the PR from the notes file, squash-merges, deletes branches and worktrees (clean ones). The squash subject is chosen by merge-train (ticket #430): the PR title — the branch's Conventional subject by the child protocol — or the branch's own first (oldest) non-synthesis commit subject when the title is absent or wears the gate's `stack:` synthesis, or the notes file's first line when a resumed run's remote head is already the synthesis; the PR-number suffix is composed, so the synthesized `stack:` subject never reaches the base. Refusals: replay-conflict / tree-differs / notes-missing / branch-changed / pr-not-merged / not-gated-green. On success the tool books the merge itself (ticket #186): every merged branch's ticket is labelled `dl/merged` and closed (the result names it); a label/close failure is reported as `MERGE FOLLOW-UP #<n>` and ledgred in `<state>/merge-followups.json` — the merge outcome never changes; `devloop_status` retries the ledger. |
 | `devloop_status` | `{scope?: "focused"|"full"}` (default `"focused"`) | Derived snapshot for recovery and reporting: in-flight children, late reports (terminals since the last status, acked into the ledger), open tickets with `dl/` labels, dependencies, polish depth, last green gate record. Reclaims orphaned children (dead pid → `crashed`, slot freed) as it runs. Retries pending merge follow-ups (ticket #186) before rendering — each ledgred ticket is re-read from the tracker first (an operator's manual label/close completes it too), the missing bookkeeping is attempted, completed entries leave the ledger; the `## Merge follow-ups` section renders until the ledger is empty. The open-tickets table marks a merged dependency with `✓` (done = closed + `dl/merged`). The children TABLE renders per `scope` (ticket #167): `focused` (default) keeps current work only — in-flight children, anomalous terminals (`crashed`/`interrupted`/`blocked`, any age) and terminals within the last 48 h (legacy entries measure from `startedAt`) — with a note naming the hidden count; `full` renders the complete children history. An unknown scope is an error result (never a silent guess); every other section is identical, and the `dispatch.json` read path is untouched by either. The header prints the process-rules line `Loop rules: <path> (<n> entries)` — the `LOOP-RULES.md` path and its entry count; an absent file reads `(absent)` and never fails the status (ticket #452). |
-| `devloop_overrule` | `{ticket, stage?, reason}` | The orchestrator sets aside a `CHANGES REQUIRED` verdict of a reviewer (ticket #185): the code review (no `stage`) or one `review` stage. Refusals (error results, nothing changes): a reason under 20 characters; a running implementer, code review or stage child of the ticket; no stored review, a review with no verdict, an `APPROVE`; an unknown stage; a stage whose state is not `changes` for the current content (so a verdict that does not exist cannot be overruled); a ticket comment that cannot be written. Effect: one ticket comment (`devloop: OVERRULED — …` with the reason and the path of the report that was set aside), then the record — a stage record gets the result `OVERRULED` and the reason (same fingerprint: a content change makes the stage `pending` again); a code review gets an entry in `<state>/review-overrules.json` bound to the sha256 of the stored report (a new review report ends it; a `VERDICT: OVERRULED` line that a child writes in its own report is no verdict). An overruled review counts as passed wherever the stored verdict is read (the implementer mission, the stop gate, the gate pipeline); an overruled stage is satisfied (§8). The tool sets no label, and it cannot overrule the batch gate, the scenario stage or the plan loop. |
+| `devloop_overrule` | `{ticket, stage?, reason, waive?}` | The orchestrator sets aside a `CHANGES REQUIRED` verdict of a reviewer (ticket #185): the code review (no `stage`) or one `review` stage. Refusals (error results, nothing changes): a reason under 20 characters; a running implementer, code review or stage child of the ticket; no stored review, a review with no verdict, an `APPROVE`; an unknown stage; a stage whose state is not `changes` for the current content (so a verdict that does not exist cannot be overruled); a ticket comment that cannot be written. Effect: one ticket comment (`devloop: OVERRULED — …` with the reason and the path of the report that was set aside), then the record — a stage record gets the result `OVERRULED` and the reason (same fingerprint: a content change makes the stage `pending` again); a code review gets an entry in `<state>/review-overrules.json` bound to the sha256 of the stored report (a new review report ends it; a `VERDICT: OVERRULED` line that a child writes in its own report is no verdict). An overruled review counts as passed wherever the stored verdict is read (the implementer mission, the stop gate, the gate pipeline); an overruled stage is satisfied (§8). The tool sets no label, and it cannot overrule the batch gate, the scenario stage or the plan loop. With `waive: true` the tool WAIVES one review stage instead (ticket #478): the recorded escape from a stage the loop cannot satisfy — a role whose reports carry no parsable verdict line dead-ends the stage at `pending`, where overrule (a CHANGES-only ground) cannot reach. Refusals (error results, nothing changes): no `stage` (a waiver needs its stage); a stage whose state is not `pending` or `changes` for the current content; content that cannot be fingerprinted (an unresolved stage variable or an unresolvable branch ref — a waiver cannot bind to content that does not resolve, so fix the branch ref or the stage's variables first). Effect: one ticket comment (`devloop: WAIVED — …` with the reason), then the record — the stage record gets the result `WAIVED` and the reason (same fingerprint: a content change makes the stage `pending` again); the waived stage is satisfied (§8) and re-dispatch reads `waived by the orchestrator for this content`. |
 
 **The dispatch tool in detail (ticket #287).** `role` is a plain string validated in the handler, never a per-session enum (the provider grammar). Any discovered role (§8) is accepted; an unknown name is an error result listing the known names. `scenario-judge` is refused — the stage spawns it. A project role takes the generic path: `ticket`, `task`, `spec` or `focus`, the generic brief, and no implementer slot. Its key is `<role>-<ticket>`, or `<role>-<timestamp>` without a ticket.
 
@@ -199,7 +199,8 @@ child, a pushed branch) continue, and the text tells the operator how to reconci
   clause and expires only when the blocker ticket is closed; the board lists it with
   `until it is closed`. **Review stages** (§8): for a `dl/in-review` ticket whose
   stored review is APPROVE and whose branch is at rest, each REQUIRED stage that is `pending`
-  drives ("#n awaiting stage <name>", with the `devloop_dispatch {stage, ticket}` call), and
+  drives ("#n awaiting stage <name>", with the `devloop_dispatch {stage, ticket}` call, and the
+  waiver `devloop_overrule {ticket, stage, reason, waive: true}` named beside it — ticket #478), and
   one that asked for changes on the current content drives the implementer's fix round
   instead; each is its own drive clause. A ticket whose implementer finished AFTER
   its review landed while a stage record says CHANGES has a stale APPROVE: it leaves the gate
@@ -811,7 +812,11 @@ terminal-line contract stated verbatim. `scripts/doctor.sh` lists the roles and 
 **Review stages.** A `stages[]` entry with `at: "review"` (§6) places a role after the code
 review's `VERDICT: APPROVE` and before `dl/approved`; the ticket stays `dl/in-review` (no new
 label). The role's contract must be `verdict` or `score` (a `score` role needs the stage's
-`rubric`). `devloop_dispatch {stage, ticket}`:
+`rubric`), and the role's OWN template must state its contract line (ticket #478): a
+`verdict` role's prompt mentions `VERDICT:`, a `score` role's the score JSON. `scripts/doctor.sh`
+flags a stage role whose template never states the line — the setup-time catch of the #478
+dead end (a role that emits no verdict line satisfies the stage never) — and the dispatch
+receipt carries the same warning when the gap survives to runtime. `devloop_dispatch {stage, ticket}`:
 
 1. **Fingerprint** (`stages.ts`). A stage record is bound to CONTENT, not to a commit: take the
    files that differ between `merge-base(base, head)` and `head` (base = the remote-tracking
@@ -837,15 +842,19 @@ label). The role's contract must be `verdict` or `score` (a `score` role needs t
    record goes to `<state>/stages.json` (`<name>-<ticket>` → result, round, judged sha,
    fingerprint, report path). An interrupted, crashed or `no-status` child changes no record.
 
-A required stage is SATISFIED for a branch when its record is `APPROVE` or `OVERRULED` for
-the branch's current fingerprint, or the stage is skipped. `OVERRULED` is the orchestrator's
+A required stage is SATISFIED for a branch when its record is `APPROVE`, `OVERRULED` or
+`WAIVED` for the branch's current fingerprint, or the stage is skipped. `OVERRULED` is the orchestrator's
 decision to set a `CHANGES` result aside (`devloop_overrule`, §3): to judge a reviewer's
 verdict is the orchestrator's job — it overrules when the findings give no path forward or
-are not critical, never for a correctness or security finding. Enforcement: `devloop_gate` refuses with
+are not critical, never for a correctness or security finding. `WAIVED` (ticket #478) is the
+recorded waiver of a stage the loop cannot satisfy — the ground distinct from overrule: a
+stage role that emits no parsable verdict line leaves the stage `pending` forever, and the
+waiver (`devloop_overrule {ticket, stage, reason, waive: true}`) satisfies it until the
+content changes. Enforcement: `devloop_gate` refuses with
 `stage-pending` (§3); the stop gate names "#n awaiting stage <name>" with the dispatch call,
 or — when the stage asked for changes on the current content — sends the implementer back
 (§4); `devloop_status` lists each in-review ticket's stages as `pending`, `running`,
-`approve`, `changes (round n/max)`, `overruled (was changes, round n/max)` or `skipped`. A `CHANGES` result is the re-dispatched
+`approve`, `changes (round n/max)`, `overruled (was changes, round n/max)`, `waived` or `skipped`. A `CHANGES` result is the re-dispatched
 implementer's mission exactly like an outstanding review verdict (the #172 brief names the
 stage report); after the fix round the code review runs again, then each stage whose
 fingerprint changed. Budget: at `max_rounds` consecutive CHANGES rounds a required stage sets
@@ -1207,7 +1216,21 @@ wakes the orchestrator through Family B.
   LANDED` intent queued per report; an open `dl/blocked` ticket past 4 h (`MULTIPI_WATCH_BLOCKED_MS`)
   → at most one nudge per ticket per 24 h, naming the ticket and its question, with
   "now resumable" wording only when every `Depends on #k` is verifiably MERGED (closed +
-  `dl/merged`, #186 — closed alone is the hand-closed shape and never claims). Deduped: one
+  `dl/merged`, #186 — closed alone is the hand-closed shape and never claims). The blocked
+  timer RESETS on ticket activity (ticket #478): the age counts from the NEWEST of the
+  `dl/blocked` label event and the newest comment's `created_at` — time during which the
+  ticket was worked on is not waiting time, and a reset pulls the age under the bound the
+  nudge stays silent. The question reader is `dl_blocked_question_thread` (the board's same
+  reader): the newest text with a marker wins, else the newest with a `?` line, else the
+  newest with a numbered-options question — a lead-in line ending in `:` above a numbered
+  option, or a bare numbered option line (#478: the shape that read as "(no question found
+  in issue)"). A REPEAT nudge — one already delivered for the ticket and the 24 h window
+  lapsed — does not nag again (the wording says "no decision since the earlier nudge",
+  never "no response": a comment older than the blocked bound does not suppress the
+  nudge, #478): it advises the least-degrading
+  reversible step (record the assumption and proceed, or park the ticket with a comment
+  naming the wait), and the log line carries `activity=1` when a comment reset the start.
+  Deduped: one
   wake per tool-seq AND per 3600 s on the wall axis; blocked and report ledgers are the watch
   log itself. Targeting (ticket #153, retargeted by #163): every wake resolves its target
   FRESH per check — the sessions
@@ -1266,7 +1289,8 @@ wakes the orchestrator through Family B.
   watcher's blocked nudge uses the same reader, `dl_blocked_question_thread`) is read from
   the comments, newest to oldest, then the body: the newest text with a marker (a
   `## Questions` section or a `STATUS: BLOCKED` line) wins; with no marker in any text, the
-  newest text with a line ending in `?` wins. Declared holds (ticket #164) render as
+  newest text with a line ending in `?` wins; with neither, the newest text with a
+  numbered-options question wins (ticket #478). Declared holds (ticket #164) render as
   `holds: …` lines (ticket, age, reason, blocker) with the gate's expiry rule applied —
   an expired hold (blocker POSITIVELY closed on the tracker, or its dispatch entry
   terminal — a dead-running entry counts as terminal, the reconcileState reclaim) does

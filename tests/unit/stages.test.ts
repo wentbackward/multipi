@@ -130,6 +130,14 @@ test("stageState: skipped / running / approve / changes / pending", () => {
 	assert.deepEqual(["approve", "skipped", "pending", "changes", "running"].map((s) => stageSatisfied(s as never)), [true, true, false, false, false]);
 });
 
+test("stageState: a WAIVED record satisfies for its content; new content re-opens the stage (#478)", () => {
+	assert.equal(stageState({ applies: true, fingerprint: "F1", record: rec({ result: "WAIVED", round: 2, reason: "the role emits no verdict line" }) }), "waived");
+	assert.equal(stageState({ applies: true, fingerprint: "F2", record: rec({ result: "WAIVED" }) }), "pending", "new content is not covered by the waiver");
+	assert.equal(stageState({ applies: true, fingerprint: "", record: rec({ result: "WAIVED" }) }), "skipped", "a skipped stage stays skipped whatever the record");
+	assert.equal(stageState({ applies: true, fingerprint: "F1", running: true, record: rec({ result: "WAIVED" }) }), "running", "a child in flight outranks the record");
+	assert.equal(stageSatisfied("waived"), true, "a waived stage is satisfied like an overruled one");
+});
+
 test("labelsApply: unset = every ticket; set = at least one label", () => {
 	assert.equal(labelsApply({}, []), true);
 	assert.equal(labelsApply({ labels: ["ui"] }, ["dl/in-review", "ui"]), true);

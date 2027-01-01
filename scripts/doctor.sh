@@ -814,7 +814,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 const { loadConfig, allStages } = await import(process.env.ROLES_SRC + "/config.ts");
-const { discoverRoles, isPinnedRole } = await import(process.env.ROLES_SRC + "/roles.ts");
+const { discoverRoles, isPinnedRole, roleStatesContract } = await import(process.env.ROLES_SRC + "/roles.ts");
 const { resolveVars, placeholders, varFileProblem, isVarName, SPEC_VAR } = await import(process.env.ROLES_SRC + "/vars.ts");
 const cfg = loadConfig(process.cwd());
 if (cfg) {
@@ -850,6 +850,11 @@ if (cfg) {
     if (!role) { console.log("problem\t" + label + ": the role does not exist (known: " + names.join(", ") + ")"); continue; }
     if (role.contract === "status") { console.log("problem\t" + label + ": the role has contract status; a stage needs verdict or score"); continue; }
     if (role.contract === "score" && !st.rubric) { console.log("problem\t" + label + ": the role has contract score and the stage has no rubric"); continue; }
+    // The contract lint (ticket #478): the role template must state the terminal line its
+    // contract needs. A role that declares contract: verdict but never shows the model the
+    // VERDICT line dead-ends the stage at pending — caught here, at setup, not after six
+    // paid review rounds.
+    if (!roleStatesContract(role)) { console.log("problem\t" + label + ": the role template never states the " + (role.contract === "score" ? "score JSON line" : "VERDICT line") + " its contract needs — a report without the line satisfies nothing; add the contract to .pi/agents/" + role.name + ".md"); continue; }
     console.log("ok\t" + label);
     if (st.prepare && !st.trustedPaths) console.log("note\t" + "stage " + st.name + ": prepare is set without trusted_paths — a script it runs comes from the branch under review");
   }

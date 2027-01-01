@@ -11,7 +11,7 @@ import type { StageSpec } from "./config.ts";
 import { updateJsonFile } from "./state.ts";
 
 /** The outcome a stage record stores. */
-export type StageResult = "APPROVE" | "CHANGES" | "skipped" | "OVERRULED";
+export type StageResult = "APPROVE" | "CHANGES" | "skipped" | "OVERRULED" | "WAIVED";
 
 export interface StageRecord {
 	stage: string;
@@ -30,7 +30,7 @@ export interface StageRecord {
 	textMode?: boolean;
 	/** True once a NON-required stage reached max_rounds and its findings were parked. */
 	parked?: boolean;
-	/** The orchestrator's reason, when it overruled a CHANGES result (ticket #185). */
+	/** The orchestrator's reason, when it overruled a CHANGES result (ticket #185) or waived the stage (ticket #478). */
 	reason?: string;
 	/** Epoch ms of the record. */
 	at: number;
@@ -131,7 +131,7 @@ export function labelsApply(stage: Pick<StageSpec, "labels">, ticketLabels: read
 }
 
 /** The state of one stage for one branch, as the status shows it. */
-export type StageState = "skipped" | "approve" | "pending" | "changes" | "running" | "overruled";
+export type StageState = "skipped" | "approve" | "pending" | "changes" | "running" | "overruled" | "waived";
 
 /**
  * Decide a stage's state from its record and the branch's CURRENT fingerprint.
@@ -141,6 +141,9 @@ export type StageState = "skipped" | "approve" | "pending" | "changes" | "runnin
  *  - CHANGES for the current fingerprint → changes (the implementer owes a fix)
  *  - OVERRULED for the current fingerprint → overruled (the orchestrator set the CHANGES
  *    aside, ticket #185; a content change makes the stage pending again)
+ *  - WAIVED for the current fingerprint → waived (the orchestrator waived the stage with a
+ *    recorded reason — the escape from a role that cannot emit a verdict line, ticket #478;
+ *    a content change makes the stage pending again)
  *  - anything else (no record, or the judged content changed) → pending
  */
 export function stageState(o: { applies: boolean; fingerprint: string; record?: StageRecord; running?: boolean }): StageState {
@@ -150,12 +153,13 @@ export function stageState(o: { applies: boolean; fingerprint: string; record?: 
 		if (o.record.result === "APPROVE") return "approve";
 		if (o.record.result === "CHANGES") return "changes";
 		if (o.record.result === "OVERRULED") return "overruled";
+		if (o.record.result === "WAIVED") return "waived";
 	}
 	return "pending";
 }
 
-/** A stage is satisfied for a branch when it is approved or overruled for the current content, or skipped (§3.1). */
-export const stageSatisfied = (s: StageState): boolean => s === "approve" || s === "skipped" || s === "overruled";
+/** A stage is satisfied for a branch when it is approved, overruled or waived for the current content, or skipped (§3.1). */
+export const stageSatisfied = (s: StageState): boolean => s === "approve" || s === "skipped" || s === "overruled" || s === "waived";
 
 /** The configured stages of one hook point, in config order. */
 export function stagesAt(stages: readonly StageSpec[], at: StageSpec["at"]): StageSpec[] {

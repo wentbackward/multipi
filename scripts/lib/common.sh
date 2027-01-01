@@ -524,11 +524,33 @@ dl_question_plain() {
   printf '%s' "$q"
 }
 
+# dl_question_options TEXT -> the question of a text whose question carries NUMBERED
+# OPTIONS (ticket #478): a lead-in line ending in ":" whose next non-blank line is a
+# numbered option ("1." or "1)"), else the first numbered option line. rc 1 when the
+# text holds neither shape. The dead end this catches: a well-formed comment with
+# numbered options and no "?" line read as "(no question found in issue)".
+dl_question_options() {
+  local q
+  q=$(printf '%s\n' "$1" | awk '
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      if (line == "") next
+      if (prev ~ /:[[:space:]]*$/ && line ~ /^[0-9]+[.)][[:space:]]/) { print prev; found = 1; exit }
+      if (first == "" && line ~ /^[0-9]+[.)][[:space:]]/) first = line
+      prev = line
+    }
+    END { if (!found && first != "") print first }')
+  [ -n "$q" ] || return 1
+  printf '%s' "$q"
+}
+
 # dl_blocked_question TEXT -> the question of ONE text: the marker rule, else the plain
-# rule, else '(no question found in issue)'.
+# rule, else the numbered-options rule, else '(no question found in issue)'.
 dl_blocked_question() {
   dl_question_marked "$1" && return 0
   dl_question_plain "$1" && return 0
+  dl_question_options "$1" && return 0
   printf '(no question found in issue)'
 }
 
@@ -536,7 +558,8 @@ dl_blocked_question() {
 # VIEWJSON is the output of `gh issue view <n> --json comments` (may be empty); BODY is the
 # ticket body. The texts are read from the newest comment to the oldest, then the body:
 # the newest text with a marker wins; with no marker in any text, the newest text with a
-# line ending in "?" wins. A later comment with no question does not hide the question.
+# line ending in "?" wins; with neither, the newest text with a numbered-options question
+# wins (ticket #478). A later comment with no question does not hide the question.
 # At most the 50 newest comments are read.
 dl_blocked_question_thread() {
   local view=$1 body=$2 cc=0 i lo t
@@ -553,6 +576,7 @@ dl_blocked_question_thread() {
   texts+=("$body")
   for t in "${texts[@]}"; do dl_question_marked "$t" && return 0; done
   for t in "${texts[@]}"; do dl_question_plain "$t" && return 0; done
+  for t in "${texts[@]}"; do dl_question_options "$t" && return 0; done
   printf '(no question found in issue)'
 }
 

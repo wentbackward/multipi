@@ -294,7 +294,7 @@ bl_check() {
   # a silent skip: the nudge must never fail the check, never change the one-shot rc,
   # and never kill the daemon. Its own dedupe (per ticket per 24h, ledger: watch.log)
   # is independent of the WAKE/WEDGE dedupe axes.
-  local now sc pid lastprobe
+  local now sc pid lastprobe nudged tail_word
   now=$(lv_now) || return 0
   sc=$(lv_sidecar)
   [ -f "$sc" ] && lv_valid "$sc" || return 0
@@ -317,7 +317,7 @@ bl_check() {
   gh auth status >/dev/null 2>&1 || return 0
   local rows
   rows=$(gh issue list --state open --label dl/blocked --json number,title,labels,body,updatedAt --limit 500 2>/dev/null) || return 0
-  local ncount i num labs body upd tl iso approx t age last cview cc ctext q st deps ndeps d dview dlabs resumed=0 msg
+  local ncount i num labs body upd tl iso approx t age last cview cc ctext q st deps ndeps d dview dlabs resumed=0 msg lastc tc activity
   ncount=$(( $(printf '%s\n' "$rows" | grep -oE '"number"[[:space:]]*:' | wc -l) ))
   i=0
   while [ "$i" -lt "$ncount" ]; do
@@ -356,6 +356,20 @@ bl_check() {
     # resumable claim (every Depends-on verifiably MERGED — CLOSED + dl/merged, #186;
     # unverifiable ⇒ never claimed).
     cview=$(gh issue view "$num" --json comments 2>/dev/null || true)
+    # The activity reset (ticket #478): the blocked timer counts from the NEWEST of the
+    # dl/blocked label event and the newest comment — time during which the ticket was
+    # worked on is not waiting time. A comment stamped AFTER the clock in force (a fixture
+    # with a pinned LV_NOW) can never reset: only past activity counts.
+    activity=0
+    lastc=$(grep -oE '"createdAt"[[:space:]]*:[[:space:]]*"[^"]+"' <<<"$cview" | sed -E 's/.*"([^"]+)"$/\1/' | sort | tail -n 1)
+    if [ -n "$lastc" ]; then
+      tc=$(iso_to_ms "$lastc") || tc=""
+      if [ -n "$tc" ] && [ "$tc" -le "$now" ] && [ "$tc" -gt "$t" ]; then
+        t=$tc; activity=1; age=$((now - t)); [ "$age" -lt 0 ] && age=0
+      fi
+    fi
+    # The reset can pull the age under the bound: the ticket is being worked, not waiting.
+    [ "$age" -gt "$blocked_bound" ] || { i=$((i + 1)); continue; }
     cc=$(( $(printf '%s\n' "$cview" | grep -oE '"body"[[:space:]]*:' | wc -l) ))
     ctext=""
     [ "$cc" -gt 0 ] && ctext=$(json_get "comments.$((cc - 1)).body" <<<"$cview")
@@ -390,16 +404,26 @@ bl_check() {
         done
       fi
     fi
+    # The fallback (ticket #478): a nudge already delivered for this ticket and the 24h
+    # window lapsed — the repeat does NOT nag again; it advises the least-degrading
+    # reversible step (the absorb-or-block posture: proceed on a recorded assumption,
+    # or park the wait as a comment). The wording says "no decision", not "no response":
+    # a comment older than the blocked bound does not suppress the nudge, so the script
+    # cannot claim the human never answered (review #478).
+    nudged=0
+    [ -f "$log" ] && nudged=$(grep -cF " BLOCKED n=$num " "$log" 2>/dev/null) || nudged=0
+    tail_word="Resume or drop it."
+    [ "$nudged" -ge 1 ] && tail_word="No decision since the earlier nudge — take the least-degrading reversible step: record the assumption and proceed, or park the ticket with a comment naming the wait."
     msg="BLOCKED [seq=__SEQ__] (multipi-watch): #$num has awaited a human decision for $(lv_human_dur "$age") — \"$q\"."
     [ "$resumed" = 1 ] && msg="$msg Its dependencies are all merged — now resumable."
-    msg="$msg Resume or drop it."
+    msg="$msg $tail_word"
     resolve_target "$pid"
     # The nudge QUEUES an intent (ticket #163): delivered by whichever live session's
     # extension consumes the inbox next. No live session to target is the NO-TARGET
     # condition: log-only, and the 24h window does NOT start — the nudge is retried the
     # next tick a live session exists.
     if [ -n "$LV_TARGET_PID" ] && lv_write_intent blocked "$msg" >/dev/null; then
-      wlog "$now" "BLOCKED n=$num age=$age resumed=$resumed approx=$approx"
+      wlog "$now" "BLOCKED n=$num age=$age resumed=$resumed approx=$approx$( [ "$activity" = 1 ] && printf ' activity=1' )"
       echo "watch: queued BLOCKED n=$num intent (pid ${LV_TARGET_PID})"
     else
       # No live session to target: the informational log line still lands; the dedupe

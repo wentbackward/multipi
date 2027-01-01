@@ -668,14 +668,14 @@ export function evaluateStopGate(i: StopGateInputs): StopGateDecision {
 		clauses.push({
 			key: clauseKey("stage", stagePending.map((w) => `${w.ticket}.${w.stage}`)),
 			emit: true,
-			text: `${stagePending.length} required stage(s) await a run on a ticket whose code review is APPROVE: ${stagePending.map((w) => `#${w.ticket} awaiting stage ${w.stage}`).join(", ")}. Keep going: ${stagePending.map((w) => `devloop_dispatch {stage: "${w.stage}", ticket: ${w.ticket}}`).join("; ")}. The gate refuses a branch until its required stages are satisfied.`,
+			text: `${stagePending.length} required stage(s) await a run on a ticket whose code review is APPROVE: ${stagePending.map((w) => `#${w.ticket} awaiting stage ${w.stage}`).join(", ")}. Keep going: ${stagePending.map((w) => `devloop_dispatch {stage: "${w.stage}", ticket: ${w.ticket}}`).join("; ")}. A stage that keeps ending with no parsable verdict line will re-run forever — waive it instead: ${stagePending.map((w) => `devloop_overrule {ticket: ${w.ticket}, stage: "${w.stage}", reason, waive: true}`).join("; ")} (ticket #478). The gate refuses a branch until its required stages are satisfied.`,
 		});
 	}
 	if (stageChanges.length > 0) {
 		clauses.push({
 			key: clauseKey("stage-changes", stageChanges.map((w) => `${w.ticket}.${w.stage}`)),
 			emit: true,
-			text: `${stageChanges.length} required stage(s) asked for changes: ${stageChanges.map((w) => `#${w.ticket} (stage ${w.stage})`).join(", ")}. Keep going: re-dispatch the implementer for each ticket (the stage findings are its mission), then the code-reviewer, then the stage again. If the findings give no path forward, or are not critical, overrule the stage: devloop_overrule {ticket, stage, reason}.`,
+			text: `${stageChanges.length} required stage(s) asked for changes: ${stageChanges.map((w) => `#${w.ticket} (stage ${w.stage})`).join(", ")}. Keep going: re-dispatch the implementer for each ticket (the stage findings are its mission), then the code-reviewer, then the stage again. If the findings give no path forward, or are not critical, overrule the stage: devloop_overrule {ticket, stage, reason}. If the stage's role emits no parsable verdict line, waive it: devloop_overrule {ticket, stage, reason, waive: true} (ticket #478).`,
 		});
 	}
 	if (clsEff.approved.length > 0) {
